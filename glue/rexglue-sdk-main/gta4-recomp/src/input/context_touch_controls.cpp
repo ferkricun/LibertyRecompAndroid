@@ -484,9 +484,13 @@ ContextTouchViewport ReadViewport() {
   };
 }
 
+bool SkipPresentationVisible(const TouchContextSnapshot& context) {
+  return context.valid && context.cutscene_playing &&
+      !context.loading && !context.frontend && !context.map;
+}
+
 bool SkipAdmitted(const TouchContextSnapshot& context) {
-  return context.valid && context.input_user_known && context.cutscene_playing &&
-      !context.loading && !context.frontend && !context.map &&
+  return SkipPresentationVisible(context) && context.input_user_known &&
       context.presentation_revision == ContextTouchPresentationRevision();
 }
 
@@ -1634,7 +1638,7 @@ ContextTouchOverlaySnapshot GetContextTouchDrawableOverlaySnapshot(uint64_t mono
   FinishEditorFadeLocked(monotonic_ns);
   if (context.cutscene || context.loading) {
     HideGameplayLocked();
-    if (pointer_allowed && policy_visible && SkipAdmitted(context)) return SkipOverlay(viewport);
+    if (pointer_allowed && policy_visible && SkipPresentationVisible(context)) return SkipOverlay(viewport);
     return {};
   }
   const bool native_ui = context.frontend || context.map ||
