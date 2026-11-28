@@ -17,6 +17,10 @@ verify_archive() {
   [[ "$1" =~ ^[a-fA-F0-9]{64}$ ]] || { echo "Invalid SHA-256" >&2; exit 1; }
   printf '%s  %s\n' "$1" "$2" | sha256sum -c -
 }
+if [ "$ANDROID_HOST_TAG" != windows-x86_64 ]; then
+  echo "Linux host shader tool packaging is not yet validated; use the Windows build." >&2
+  exit 1
+fi
 mkdir -p "$DEST"
 cd "$DEST"
 
