@@ -141,6 +141,8 @@ VirtualKeySnapshot g_virtual_keys;
 
 gta4::touch::FrontendTransaction g_frontend_transaction;
 gta4::touch::TapTransaction g_minimap_transaction;
+gta4::touch::TapTransaction g_navigation_transaction;
+gta4::touch::FrontendNavigation g_navigation_action = gta4::touch::FrontendNavigation::kResume;
 uint64_t g_hud_presentation_revision = 0;
 gta4::touch::TapTransaction g_weapon_transaction;
 RadarGeometry g_weapon_geometry;
@@ -338,6 +340,42 @@ gta4::input::MapPanAction AccumulateMapOutput(const MapGestureOutput& output,
   return action;
 }
 
+// A navigation contact has a single owner and must not fall through to map
+// pan, pinch or row selection. The caller enables this only with visible UI.
+[[maybe_unused]] bool ProcessNavigationEvent(const AbsolutePointerEvent& event, uint32_t screen) {
+  using Navigation = gta4::touch::FrontendNavigation;
+  const Point point = NormalizedPoint(event);
+  if (event.phase == AbsolutePointerPhase::kDown) {
+    if (!std::isfinite(event.output_width) || !std::isfinite(event.output_height) ||
+        event.output_width <= 0 || event.output_height <= 0) return false;
+    for (const auto action : {Navigation::kPrevious, Navigation::kNext, Navigation::kResume}) {
+      const auto bounds = gta4::touch::FrontendNavigationBounds(
+          action, event.output_width / event.output_height);
+      if (!bounds.contains(point)) continue;
+      if (g_navigation_transaction.Begin(event.pointer_id, event.generation, screen, point,
+                                         1.0f, 1.0f, bounds)) {
+        g_navigation_action = action;
+      }
+      return true;
+    }
+    return false;
+  }
+  if (!g_navigation_transaction.active() ||
+      g_navigation_transaction.pointer_id() != event.pointer_id) return false;
+  if (event.phase == AbsolutePointerPhase::kMove) {
+    g_navigation_transaction.Move(event.pointer_id, event.generation, screen, point);
+  } else if (event.phase == AbsolutePointerPhase::kUp) {
+    if (g_navigation_transaction.End(event.pointer_id, event.generation, screen, point)) {
+      g_replay.previous |= g_navigation_action == Navigation::kPrevious;
+      g_replay.next |= g_navigation_action == Navigation::kNext;
+      g_replay.pause |= g_navigation_action == Navigation::kResume;
+    }
+  } else {
+    g_navigation_transaction.Reset();
+  }
+  return true;
+}
+
 void ProcessMapEvent(const AbsolutePointerEvent& event, uint64_t epoch) {
   MapGestureOutput output;
   const Point point{event.x, event.y};
@@ -490,6 +528,7 @@ bool ProcessWeaponHudEvent(const AbsolutePointerEvent& event, uint64_t epoch) {
 }
 
 void ResetTransactions() noexcept {
+  g_navigation_transaction.Reset();
   g_frontend_transaction.Reset();
   g_minimap_transaction.Reset();
   g_weapon_transaction.Reset();
