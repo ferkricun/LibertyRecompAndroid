@@ -309,7 +309,8 @@ public class LauncherActivity extends Activity {
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         Button importZip = button("Import driver (.zip)", false);
-        importZip.setOnClickListener(v -> pickDriverZip());
+        importZip.setEnabled(false);
+        importZip.setAlpha(0.4f);
         actions.addView(importZip, new LinearLayout.LayoutParams(0, dp(48), 1f));
         mRemove = button("Remove", false);
         mRemove.setOnClickListener(v -> removeSelectedDriver());
@@ -318,8 +319,8 @@ public class LauncherActivity extends Activity {
         actions.addView(mRemove, removeParams);
         right.addView(actions, matchWrap(dp(12)));
 
-        right.addView(text("Turnip packages for AdrenoTools (a zip with a .so and meta.json) "
-                + "work here. The game needs Vulkan 1.2; if a driver cannot start, the game "
+        right.addView(text("External drivers are disabled in this security baseline. "
+                + "The game needs Vulkan 1.2; if a driver cannot start, the game "
                 + "falls back to the device's own driver.", 12, R.color.picker_muted),
                 matchWrap(dp(10)));
 
@@ -783,20 +784,6 @@ public class LauncherActivity extends Activity {
                 "Recommended for Adreno 6xx/7xx");
         addDriver(DriverBridge.SYSTEM, "System driver",
                 "The device's own Vulkan driver (needs Vulkan 1.2)");
-        File[] packages = customRoot().listFiles();
-        if (packages != null) {
-            Arrays.sort(packages);
-            for (File dir : packages) {
-                if (!dir.isDirectory() || dir.getName().startsWith(".") || !hasLibrary(dir)) continue;
-                JSONObject meta = readMeta(dir);
-                String name = meta != null ? meta.optString("name", dir.getName()) : dir.getName();
-                String details = meta == null ? "Imported driver" : join(
-                        meta.optString("description"), meta.optString("driverVersion"),
-                        meta.optString("author").isEmpty() ? "" : "by " + meta.optString("author"));
-                addDriver(DriverBridge.CUSTOM_PREFIX + dir.getName(), name,
-                        details.isEmpty() ? "Imported driver" : details);
-            }
-        }
         int index = mDriverModes.indexOf(current);
         if (index < 0) index = 0;
         mDrivers.check(index + 1);
@@ -845,9 +832,6 @@ public class LauncherActivity extends Activity {
         if (line == null) return DriverBridge.TURNIP;
         String lower = line.toLowerCase(Locale.ROOT);
         if (lower.equals(DriverBridge.SYSTEM)) return DriverBridge.SYSTEM;
-        if (lower.startsWith(DriverBridge.CUSTOM_PREFIX)) {
-            return DriverBridge.CUSTOM_PREFIX + line.substring(DriverBridge.CUSTOM_PREFIX.length()).trim();
-        }
         return DriverBridge.TURNIP;
     }
 

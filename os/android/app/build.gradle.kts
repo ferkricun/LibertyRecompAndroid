@@ -44,7 +44,7 @@ android {
         }
         release {
             isMinifyEnabled = false
-            signingConfig   = signingConfigs.getByName("debug")
+            // Release APKs are unsigned until explicitly signed with an owner-controlled key.
         }
     }
 
@@ -65,7 +65,7 @@ android {
     }
 
     lint {
-        checkReleaseBuilds = false
-        abortOnError = false
+        checkReleaseBuilds = true
+        abortOnError = true
     }
 }

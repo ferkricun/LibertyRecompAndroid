@@ -10,18 +10,29 @@ set -euo pipefail
 DEST="$REPO/out/host-tools"
 DXC_URL="https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip"
 GLSLANG_URL="https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip"
+# Digests must be obtained from a trusted independent release reference.
+: "${DXC_SHA256:?Set verified DXC_SHA256}"
+: "${GLSLANG_SHA256:?Set verified GLSLANG_SHA256}"
+verify_archive() {
+  [[ "$1" =~ ^[a-fA-F0-9]{64}$ ]] || { echo "Invalid SHA-256" >&2; exit 1; }
+  printf '%s  %s\n' "$1" "$2" | sha256sum -c -
+}
 mkdir -p "$DEST"
 cd "$DEST"
 
-if [ ! -x dxc/bin/x64/dxc.exe ]; then
+if [ ! -f dxc.zip ]; then
   curl -fsSL -o dxc.zip "$DXC_URL"
+fi
+verify_archive "$DXC_SHA256" dxc.zip
+rm -rf dxc
   # The archive uses backslash separators, which unzip mangles.
   powershell -NoProfile -Command "Expand-Archive -Force dxc.zip dxc"
-fi
-if [ ! -x glslang/bin/glslangValidator.exe ]; then
+if [ ! -f glslang.zip ]; then
   curl -fsSL -o glslang.zip "$GLSLANG_URL"
+fi
+verify_archive "$GLSLANG_SHA256" glslang.zip
+rm -rf glslang
   unzip -q -o glslang.zip -d glslang
   cp glslang/bin/glslang.exe glslang/bin/glslangValidator.exe
-fi
 dxc/bin/x64/dxc.exe --version
 glslang/bin/glslangValidator.exe --version | head -1

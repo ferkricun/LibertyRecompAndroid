@@ -13,8 +13,6 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
     <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- The launcher's installer reads the disc image and title update by path
          wherever the player keeps them. Android 11+: "All files access",
          granted by the player in system settings; Android 10: legacy storage. -->

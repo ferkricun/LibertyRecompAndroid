@@ -74,6 +74,8 @@ final class DriverBridge {
         if (sInitialized) {
             return sStatus;
         }
+        // Offline baseline: only bundled or system drivers may execute.
+        if (!SYSTEM.equals(mode) && !TURNIP.equals(mode)) mode = TURNIP;
         String nativeDir = context.getApplicationInfo().nativeLibraryDir;
         // The bundled Turnip drives only Adreno (KGSL) GPUs. On anything else
         // (Mali, for example) go straight to the device's own driver instead
