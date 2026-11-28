@@ -7,6 +7,9 @@
 #include <rex/input/absolute_pointer.h>
 #include <rex/ui/image_decode.h>
 
+#include "gta4_touch_coordinator.h"
+#include "gta4_touch_policy.h"
+#include "input/context_touch_context.h"
 #include "input/context_touch_settings.h"
 #include "input/gamepad_touch_overlay.h"
 
@@ -69,6 +72,49 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
     return;
   }
   const auto snapshot = GetContextTouchDrawableOverlaySnapshot();
+  // Native menu navigation is drawn independently of the gameplay overlay.
+  // Keep it disabled until the corresponding pointer route is enabled.
+  const auto draw_navigation = [&]() {
+    rex::input::TouchPresentationState presentation;
+    const auto scene = GetTouchContextSnapshot();
+    if (!scene.valid || !scene.input_user_known || scene.loading || scene.cutscene ||
+        (!scene.frontend && !scene.map) || GTA4_TouchTitleInputOwned() ||
+        !rex::input::TouchPointerInputActive() || !rex::input::TouchControlsActive() ||
+        ContextTouchEditorCapturesInput() ||
+        !rex::input::GetTouchPresentationState(&presentation) ||
+        !presentation.valid || !presentation.focused ||
+        presentation.output_width <= 0 || presentation.output_height <= 0 ||
+        presentation.physical_surface_width <= 0 || presentation.physical_surface_height <= 0)
+      return false;
+    const float sx = io.DisplaySize.x / presentation.physical_surface_width;
+    const float sy = io.DisplaySize.y / presentation.physical_surface_height;
+    const float w = presentation.physical_output_width * sx;
+    const float h = presentation.physical_output_height * sy;
+    const float x = presentation.physical_output_x * sx;
+    const float y = presentation.physical_output_y * sy;
+    if (!(w > 0 && h > 0)) return false;
+    auto* draw = ImGui::GetForegroundDrawList();
+    using N = gta4::touch::FrontendNavigation;
+    for (const auto action : {N::kPrevious, N::kNext, N::kResume}) {
+      const auto b = gta4::touch::FrontendNavigationBounds(
+          action, float(presentation.output_width) / presentation.output_height);
+      if (!b.valid()) continue;
+      const ImVec2 lo(x + b.left * w, y + b.top * h);
+      const ImVec2 hi(x + b.right * w, y + b.bottom * h);
+      const float rounding = (hi.y - lo.y) * 0.24f;
+      draw->AddRectFilled(lo, hi, IM_COL32(15, 18, 22, 190), rounding);
+      draw->AddRect(lo, hi, IM_COL32(255, 255, 255, 190), rounding);
+      const char* label = action == N::kPrevious ? "<" : action == N::kNext ? ">" : "RESUME";
+      auto* font = ImGui::GetFont();
+      const float size = std::min(ImGui::GetFontSize(), (hi.y - lo.y) * 0.45f);
+      const auto extent = font->CalcTextSizeA(size, hi.x - lo.x, 0.0f, label);
+      draw->AddText(font, size, ImVec2((lo.x + hi.x - extent.x) * 0.5f,
+                                      (lo.y + hi.y - extent.y) * 0.5f),
+                    IM_COL32_WHITE, label);
+    }
+    return true;
+  };
+  (void)draw_navigation;
   repaint_needed_ = snapshot.visible && snapshot.layout.mode != ContextTouchMode::kFrontend &&
                     snapshot.layout.mode != ContextTouchMode::kMap;
   DrawContextTouchOverlay(ImGui::GetForegroundDrawList(), ImGui::GetFont(), ImGui::GetFontSize(),
