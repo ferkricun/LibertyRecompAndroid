@@ -530,7 +530,7 @@ public class LauncherActivity extends Activity {
             choose.setOnClickListener(v -> chooseSource(index));
             row.addView(choose, new LinearLayout.LayoutParams(0, dp(44), 1f));
             Button clear = button("Clear", false);
-            clear.setOnClickListener(v -> setSource(index, null));
+            clear.setOnClickListener(v -> { if (!mBusy && !Installer.running()) setSource(index, null); });
             LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(dp(100), dp(44));
             clearParams.leftMargin = dp(10);
             row.addView(clear, clearParams);
@@ -621,7 +621,7 @@ public class LauncherActivity extends Activity {
         boolean episodesOnly = mInstalled && mSources[SOURCE_GAME] == null
                 && mSources[SOURCE_UPDATE] == null
                 && (mSources[SOURCE_TLAD] != null || mSources[SOURCE_TBOGT] != null);
-        boolean canInstall = !running && !mInspecting && (gameReady || episodesOnly);
+        boolean canInstall = !mBusy && !running && !mInspecting && (gameReady || episodesOnly);
         mInstall.setEnabled(canInstall);
         mInstall.setAlpha(canInstall ? 1f : 0.4f);
         mInstall.setText(episodesOnly ? "Install episodes" : "Install");
@@ -654,7 +654,9 @@ public class LauncherActivity extends Activity {
     }
 
     private void setSource(int index, String path) {
+        String previous = mSources[index];
         mSources[index] = path;
+        if (previous != null && !previous.equals(path)) deleteStagedSource(previous);
         if (index == SOURCE_GAME) {
             mInspection = null;
             if (path != null) {
@@ -702,9 +704,23 @@ public class LauncherActivity extends Activity {
                 .show();
     }
 
+    private void deleteStagedSource(String path) {
+        if (path == null) return;
+        try {
+            File root = new File(getFilesDir(), "selected-sources").getCanonicalFile();
+            File source = new File(path).getCanonicalFile();
+            if (root.equals(source.getParentFile()) && source.getName().startsWith("source-")) {
+                if (!source.delete() && source.exists()) Log.w(TAG, "Could not remove staged source");
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "Could not resolve staged source", e);
+        }
+    }
+
     private void stageDocument(int index, Uri uri) {
         if (mBusy || Installer.running()) return;
         setBusy(true, "Copying selected file...");
+        updateInstallViews(null);
         new Thread(() -> {
             File target = null;
             try {
@@ -729,6 +745,7 @@ public class LauncherActivity extends Activity {
                 if (target != null) target.delete();
                 mMain.post(() -> {
                     setBusy(false, null);
+                    updateInstallViews(null);
                     toast("Copy failed: " + e.getMessage());
                 });
             }
@@ -736,6 +753,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void startInstall() {
+        if (mBusy || mInspecting || Installer.running()) return;
         boolean episodesOnly = mSources[SOURCE_GAME] == null;
         if (!Installer.start(mSources[SOURCE_GAME], mSources[SOURCE_UPDATE], mSources[SOURCE_TLAD],
                 mSources[SOURCE_TBOGT], mDataRoot)) {
@@ -772,6 +790,7 @@ public class LauncherActivity extends Activity {
         String result = Installer.takeResult();
         if (result != null && result.isEmpty()) {
             toast("Installation complete. Press Play.");
+            for (String source : mSources) deleteStagedSource(source);
             Arrays.fill(mSources, null);
             mInspection = null;
             mExpanded = false;
