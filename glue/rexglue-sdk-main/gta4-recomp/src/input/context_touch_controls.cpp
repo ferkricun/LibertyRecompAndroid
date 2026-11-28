@@ -529,6 +529,14 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
   const auto preferences = GetContextTouchPreferences();
   const auto viewport = ReadViewport();
   FinishEditorFadeLocked(MonotonicNanoseconds());
+  if (context.cutscene || context.loading) {
+    HideGameplayLocked();
+    SetContextTouchEditorOpen(false);
+    g_runtime.editor_pending = false;
+    g_runtime.editor_session = false;
+    g_runtime.editor_closing = false;
+    g_runtime.editing = false;
+  }
   if (g_runtime.editor_pending && viewport.valid && viewport.focused) {
     SetContextTouchEditorOpen(true);
     g_runtime.editor_pending = false;
@@ -1556,6 +1564,10 @@ ContextTouchOverlaySnapshot GetContextTouchOverlaySnapshot() noexcept {
   const auto context = GetTouchContextSnapshot();
   const bool policy_visible = rex::input::TouchControlsVisible();
   std::lock_guard lock(g_runtime.mutex);
+  if (context.cutscene || context.loading) {
+    HideGameplayLocked();
+    return {};
+  }
   if (g_runtime.editor_closing || ((context.frontend || context.map) && !g_runtime.editing)) return {};
   if (!g_runtime.editing && !GameplayPresentationAdmittedLocked(context)) {
     HideGameplayLocked();
@@ -1574,6 +1586,10 @@ ContextTouchOverlaySnapshot GetContextTouchDrawableOverlaySnapshot(uint64_t mono
   std::lock_guard lock(g_runtime.mutex);
   g_runtime.last_drawable_ns = std::max(monotonic_ns, g_runtime.last_drawable_ns);
   FinishEditorFadeLocked(monotonic_ns);
+  if (context.cutscene || context.loading) {
+    HideGameplayLocked();
+    return {};
+  }
   const bool native_ui = context.frontend || context.map ||
                          g_runtime.context.frontend || g_runtime.context.map;
   const bool editor_drawable = g_runtime.editor_session &&
