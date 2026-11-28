@@ -104,6 +104,8 @@ struct ReplaySnapshot {
   int32_t zoom_steps = 0;
   bool accept = false;
   bool pause = false;
+  bool previous = false;
+  bool next = false;
   bool frontend_active = false;
   bool map_active = false;
   bool context_controls_active = false;
@@ -691,6 +693,10 @@ void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base, uint32_t
     if (g_replay.map_active) {
       changed |= MergeSignedAction(base, control, Action::kMapX, g_replay.map_x);
       changed |= MergeSignedAction(base, control, Action::kMapY, g_replay.map_y);
+    }
+    if (g_replay.frontend_active || g_replay.map_active) {
+      changed |= MergeButton(base, control, Action::kFrontendLeft, g_replay.previous ? kPressed : 0);
+      changed |= MergeButton(base, control, Action::kFrontendRight, g_replay.next ? kPressed : 0);
     }
     changed |= MergeButton(base, control, Action::kFrontendAccept,
                            g_replay.accept ? kPressed : 0);
