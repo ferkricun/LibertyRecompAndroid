@@ -7,6 +7,68 @@
 namespace gta4::input {
 namespace {
 
+// Original procedural pictograms; no texture assets or per-frame allocations.
+bool DrawMobileGlyph(ImDrawList* d, const ContextTouchControl& control, ImVec2 center,
+                     float r, ImU32 ink, ImU32 shadow) {
+  using A = TouchAction;
+  const auto p = [&](float x, float y) { return ImVec2(center.x+x*r, center.y+y*r); };
+  const auto line = [&](float x,float y,float u,float v) {
+    d->AddLine(p(x,y),p(u,v),shadow,r*.17f);
+    d->AddLine(p(x,y),p(u,v),ink,r*.10f);
+  };
+  const auto ring = [&](float x,float y,float s) {
+    d->AddCircle(p(x,y),r*s,shadow,24,r*.17f);
+    d->AddCircle(p(x,y),r*s,ink,24,r*.10f);
+  };
+  const auto rect = [&](float x,float y,float u,float v) {
+    d->AddRect(p(x,y),p(u,v),shadow,r*.06f,0,r*.17f);
+    d->AddRect(p(x,y),p(u,v),ink,r*.06f,0,r*.10f);
+  };
+  const std::string_view label(control.label.data());
+  switch(control.action) {
+    case A::kRunSprint:
+    case A::kJumpClimb:
+      if(label=="BLOCK" || label=="KICK") return false;
+      ring(.12f,-.49f,.11f); line(.06f,-.33f,-.12f,.03f);
+      line(.02f,-.25f,.37f,-.12f); line(.37f,-.12f,.49f,-.32f);
+      line(.02f,-.25f,-.32f,-.13f); line(-.32f,-.13f,-.45f,-.30f);
+      line(-.12f,.03f,.19f,.20f); line(.19f,.20f,.42f,.48f);
+      line(-.12f,.03f,-.32f,.31f); line(-.32f,.31f,-.53f,.38f);
+      if(control.action==A::kJumpClimb){line(-.52f,.57f,.52f,.57f);}
+      return true;
+    case A::kAim: case A::kFreeAim: case A::kFire: case A::kVehicleFire: case A::kVehicleAltFire:
+      if(label=="PUNCH" || label=="ATTACK") {
+        rect(-.37f,-.30f,.37f,.20f); rect(-.18f,.20f,.22f,.51f);
+        line(-.13f,-.30f,-.13f,-.05f); line(.12f,-.30f,.12f,-.05f);
+      } else {
+        ring(0,0,.38f); line(-.58f,0,-.24f,0); line(.24f,0,.58f,0);
+        line(0,-.58f,0,-.24f); line(0,.24f,0,.58f);
+        if(control.action==A::kFire || control.action==A::kVehicleFire || control.action==A::kVehicleAltFire)
+          d->AddCircleFilled(center,r*.13f,ink,16);
+      } return true;
+    case A::kAccelerate: case A::kBrake: case A::kHandbrake: {
+      const bool gas=control.action==A::kAccelerate;
+      if(control.action==A::kHandbrake){ring(0,0,.40f);line(-.58f,-.30f,-.58f,.30f);line(.58f,-.30f,.58f,.30f);line(-.13f,-.23f,-.13f,.23f);line(-.13f,-.23f,.18f,-.23f);line(.18f,-.23f,.18f,0);line(.18f,0,-.13f,0);return true;}
+      const float x=gas?.24f:.51f, y=gas?.56f:.31f;
+      rect(-x,-y,x,y);
+      for(int i=-1;i<=1;++i) line(-x*.65f,i*y*.48f,x*.65f,i*y*.48f);
+      return true;
+    }
+    case A::kContext:
+      if(label!="ENTER" && label!="EXIT" && label!="ENTER VEHICLE" && label!="EXIT VEHICLE") return false;
+      rect(-.48f,-.25f,.48f,.27f); line(-.48f,-.25f,-.26f,-.49f);line(-.26f,-.49f,.26f,-.49f);line(.26f,-.49f,.48f,-.25f);
+      ring(-.30f,.37f,.10f);ring(.30f,.37f,.10f);return true;
+    case A::kPhone: rect(-.29f,-.54f,.29f,.54f);line(-.13f,.37f,.13f,.37f);return true;
+    case A::kPause: line(-.19f,-.43f,-.19f,.43f);line(.19f,-.43f,.19f,.43f);return true;
+    case A::kCover: rect(.04f,-.53f,.48f,.53f);ring(-.27f,-.25f,.12f);line(-.27f,-.09f,-.35f,.27f);line(-.35f,.27f,-.12f,.48f);return true;
+    case A::kReload: ring(0,0,.39f);line(.38f,-.05f,.55f,-.30f);line(.38f,-.05f,.15f,-.25f);return true;
+    case A::kHorn: line(-.49f,-.15f,-.23f,-.15f);line(-.49f,.15f,-.23f,.15f);line(-.49f,-.15f,-.49f,.15f);line(-.23f,-.15f,.15f,-.40f);line(-.23f,.15f,.15f,.40f);line(.15f,-.40f,.15f,.40f);line(.32f,-.25f,.53f,-.39f);line(.32f,.25f,.53f,.39f);return true;
+    case A::kCameraCycle: rect(-.48f,-.30f,.48f,.35f);ring(0,.02f,.19f);line(-.24f,-.30f,-.12f,-.46f);line(-.12f,-.46f,.12f,-.46f);return true;
+    case A::kMore: for(int i=-1;i<=1;++i)d->AddCircleFilled(p(i*.30f,0),r*.08f,ink,12);return true;
+    default: return false;
+  }
+}
+
 void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
                              const ContextTouchLayout& layout, const ContextTouchOverlaySnapshot* input, float fade_alpha,
                              float logical_width, float logical_height,
@@ -88,6 +150,8 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
                             radius * 0.34f, color(255, 255, 255, 210.0f), 32);
       continue; // Keep the moving thumb unobstructed by a static icon or label.
     }
+    if (DrawMobileGlyph(draw, control, center, radius, color(255,255,255,255.0f),
+                        color(0,0,0,240.0f))) continue;
     ContextTouchIcon icon;
     bool has_icon = false;
     if (resolver && control.icon_id[0]) {
