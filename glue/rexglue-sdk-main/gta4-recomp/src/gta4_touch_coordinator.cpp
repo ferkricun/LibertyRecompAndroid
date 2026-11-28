@@ -342,7 +342,7 @@ gta4::input::MapPanAction AccumulateMapOutput(const MapGestureOutput& output,
 
 // A navigation contact has a single owner and must not fall through to map
 // pan, pinch or row selection. The caller enables this only with visible UI.
-[[maybe_unused]] bool ProcessNavigationEvent(const AbsolutePointerEvent& event, uint32_t screen) {
+bool ProcessNavigationEvent(const AbsolutePointerEvent& event, uint32_t screen) {
   using Navigation = gta4::touch::FrontendNavigation;
   const Point point = NormalizedPoint(event);
   if (event.phase == AbsolutePointerPhase::kDown) {
@@ -638,6 +638,10 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
   }
 
   const bool frontend_navigation_active = frontend_active && !map_active && !editor_captures;
+  const bool navigation_buttons_active = frontend_active && !editor_captures &&
+      controls_active && touch_context.valid && touch_context.input_user_known &&
+      !touch_context.loading && !touch_context.cutscene;
+  if (!navigation_buttons_active) g_navigation_transaction.Reset();
   const bool context_controls_active = editor_captures || (!frontend_active && controls_active);
   if (context_controls_active && extension.begin_poll) {
     extension.begin_poll(context, base, epoch, frontend_active, map_active);
@@ -675,6 +679,7 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
       if (extension.on_pointer_event) extension.on_pointer_event(event, context, base, epoch);
       continue;
     }
+    if (navigation_buttons_active && ProcessNavigationEvent(event, screen)) continue;
     if (map_active) {
       ProcessMapEvent(event, epoch);
       continue;
