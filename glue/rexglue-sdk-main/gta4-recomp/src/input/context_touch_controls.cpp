@@ -499,6 +499,19 @@ void RecalculateAxesLocked() {
       dx *= scale;
       dy *= scale;
     }
+    // Road vehicles benefit from finer steering near the center, while
+    // retaining full lock at the edge. Leave flight and activity sticks alone.
+    const auto mode = g_runtime.layout.mode;
+    if (left && (mode == ContextTouchMode::kVehicleAutomobile ||
+                 mode == ContextTouchMode::kVehicleBike ||
+                 mode == ContextTouchMode::kVehicleBoat) &&
+        owner.control.radius > 0.0f && std::isfinite(dx)) {
+      const float n = std::clamp(dx / owner.control.radius, -1.0f, 1.0f);
+      constexpr float dead = 0.08f;
+      const float magnitude = std::max(0.0f, (std::abs(n) - dead) / (1.0f - dead));
+      const float response = 0.65f * magnitude + 0.35f * magnitude * magnitude;
+      dx = std::copysign(response * owner.control.radius, n);
+    }
     const int32_t x = ContextTouchAxis(dx, owner.control.radius);
     const int32_t y = ContextTouchAxis(dy, owner.control.radius);
     if (left) {
