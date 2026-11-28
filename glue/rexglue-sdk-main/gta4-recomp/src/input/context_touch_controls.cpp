@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <mutex>
 #include <numeric>
@@ -154,6 +155,7 @@ struct RuntimeState {
   bool awaiting_gameplay_poll = false;
   uint64_t skip_epoch = 0;
   uint64_t skip_generation = 0;
+  uint64_t skip_revision = 0;
   uint32_t presentation_transition_depth = 0;
   bool editing = false;
   bool editor_pending = false;
@@ -490,7 +492,8 @@ bool SkipAdmitted(const TouchContextSnapshot& context) {
 
 ContextTouchOverlaySnapshot SkipOverlay(const TouchContextViewport& viewport) {
   ContextTouchOverlaySnapshot s;
-  if (!viewport.valid || !viewport.focused) return s;
+  if (!viewport.valid || !viewport.focused || !std::isfinite(viewport.safe_width) ||
+      !std::isfinite(viewport.safe_height) || viewport.safe_width <= 0 || viewport.safe_height <= 0) return s;
   s.visible = true;
   s.layout.viewport = viewport;
   s.layout.mode = ContextTouchMode::kOnFoot;
@@ -528,7 +531,7 @@ void RecalculateAxesLocked() {
     // Road vehicles benefit from finer steering near the center, while
     // retaining full lock at the edge. Leave flight and activity sticks alone.
     const auto mode = g_runtime.layout.mode;
-    if (left && (mode == ContextTouchMode::kVehicleAutomobile ||
+    if (left && !g_runtime.context.activity.valid && (mode == ContextTouchMode::kVehicleAutomobile ||
                  mode == ContextTouchMode::kVehicleBike ||
                  mode == ContextTouchMode::kVehicleBoat) &&
         owner.control.radius > 0.0f && std::isfinite(dx)) {
@@ -973,6 +976,7 @@ bool OnPointerEvent(const rex::input::AbsolutePointerEvent& event, PPCContext&, 
         ContextTouchControlContains(overlay.layout.controls[0], viewport, x, y)) {
       g_runtime.skip_epoch = epoch;
       g_runtime.skip_generation = scene.generation;
+      g_runtime.skip_revision = scene.presentation_revision;
     }
     return true;
   }
@@ -1084,6 +1088,7 @@ void BeginPoll(PPCContext&, uint8_t* base, uint64_t epoch, bool frontend, bool m
   std::lock_guard lock(g_runtime.mutex);
   const bool new_poll = g_runtime.epoch != epoch;
   if (new_poll) {
+    g_runtime.skip_epoch = 0;
     if (!g_runtime.presentation_transition_depth &&
         GetTouchContextSnapshot().presentation_revision == ContextTouchPresentationRevision())
       g_runtime.awaiting_gameplay_poll = false;
@@ -1282,6 +1287,7 @@ void CollectVirtualKeys(uint64_t epoch, std::array<uint8_t, 256>& down,
 
 void OnControlsDisabled(PPCContext&, uint8_t*, uint64_t epoch) {
   std::lock_guard lock(g_runtime.mutex);
+  g_runtime.skip_epoch = 0;
   g_runtime.epoch = epoch;
   g_runtime.frozen_epoch = epoch;
   CancelAllLocked();
@@ -1354,8 +1360,10 @@ bool NativePadProvider(uint32_t user, rex::input::X_INPUT_GAMEPAD* output) noexc
   *output = {};
   const auto scene = GetTouchContextSnapshot();
   if (!owned && active && SkipAdmitted(scene) &&
-      g_runtime.skip_epoch == g_runtime.epoch &&
-      g_runtime.skip_generation == scene.generation) {
+      g_runtime.skip_epoch != 0 && g_runtime.skip_epoch == g_runtime.epoch &&
+      g_runtime.skip_generation == scene.generation &&
+      g_runtime.skip_revision == scene.presentation_revision &&
+      scene.input_user == user && ReadViewport().focused) {
     output->buttons = rex::input::X_INPUT_GAMEPAD_A;
     return true;
   }

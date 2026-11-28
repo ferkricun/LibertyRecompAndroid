@@ -426,6 +426,7 @@ uint64_t TouchContextGeneration::Advance(const TouchContextSnapshot& value) noex
       value.vehicle_identity != previous_.vehicle_identity || value.base_mode != previous_.base_mode ||
       value.input_user != previous_.input_user || value.loading != previous_.loading ||
       value.cutscene != previous_.cutscene ||
+      value.cutscene_playing != previous_.cutscene_playing ||
       value.frontend != previous_.frontend || value.map != previous_.map ||
       value.minigame_active != previous_.minigame_active ||
       value.input_user_known != previous_.input_user_known ||
