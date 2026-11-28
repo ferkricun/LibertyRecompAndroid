@@ -159,8 +159,6 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
                             radius * 0.34f, color(255, 255, 255, 210.0f), 32);
       continue; // Keep the moving thumb unobstructed by a static icon or label.
     }
-    if (DrawMobileGlyph(draw, control, center, radius, color(255,255,255,255.0f),
-                        color(0,0,0,240.0f))) continue;
     ContextTouchIcon icon;
     bool has_icon = false;
     if (resolver && control.icon_id[0]) {
@@ -174,6 +172,9 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
       draw->AddImage(icon.texture, ImVec2(center.x - half_width, center.y - half_height),
                      ImVec2(center.x + half_width, center.y + half_height), icon.uv_min,
                      icon.uv_max, color(255, 255, 255, 255.0f));
+    } else if (DrawMobileGlyph(draw, control, center, radius, color(255,255,255,255.0f),
+                               color(0,0,0,240.0f))) {
+      continue;
     } else if (control.label[0]) {
       const ImVec2 natural = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, control.label.data());
       const float fitted_size = natural.x > 0.0f
