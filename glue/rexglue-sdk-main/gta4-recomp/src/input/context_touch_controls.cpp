@@ -1616,6 +1616,7 @@ ContextTouchOverlaySnapshot GetContextTouchOverlaySnapshot() noexcept {
   std::lock_guard lock(g_runtime.mutex);
   if (context.cutscene || context.loading) {
     HideGameplayLocked();
+    if (policy_visible && SkipPresentationVisible(context)) return SkipOverlay(ReadViewport());
     return {};
   }
   if (g_runtime.editor_closing || ((context.frontend || context.map) && !g_runtime.editing)) return {};
