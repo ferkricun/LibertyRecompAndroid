@@ -73,7 +73,6 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
   }
   const auto snapshot = GetContextTouchDrawableOverlaySnapshot();
   // Native menu navigation is drawn independently of the gameplay overlay.
-  // Keep it disabled until the corresponding pointer route is enabled.
   const auto draw_navigation = [&]() {
     rex::input::TouchPresentationState presentation;
     const auto scene = GetTouchContextSnapshot();
@@ -114,9 +113,10 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
     }
     return true;
   };
-  (void)draw_navigation;
-  repaint_needed_ = snapshot.visible && snapshot.layout.mode != ContextTouchMode::kFrontend &&
-                    snapshot.layout.mode != ContextTouchMode::kMap;
+  const bool navigation_visible = draw_navigation();
+  repaint_needed_ = navigation_visible ||
+      (snapshot.visible && snapshot.layout.mode != ContextTouchMode::kFrontend &&
+       snapshot.layout.mode != ContextTouchMode::kMap);
   DrawContextTouchOverlay(ImGui::GetForegroundDrawList(), ImGui::GetFont(), ImGui::GetFontSize(),
                           snapshot, io.DisplaySize.x, io.DisplaySize.y,
                           icon_resolver_ ? icon_resolver_ : ResolveIcon,
