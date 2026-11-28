@@ -401,7 +401,7 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
   };
 
   {
-    const float stick_radius = edge * kStickRadiusRatio;
+    const float stick_radius = edge * (activity_sticks ? kStickRadiusRatio : 0.15f);
     auto& move = add(A::kMove, vehicle ? "STEER" : "MOVE", 0, 0,
                      viewport.safe_x + padding + stick_radius, bottom - padding - stick_radius,
                      stick_radius, true, K::kMovementStick);
@@ -436,6 +436,7 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       hidden(A::kAim, "AIM", 0, 1, V::kRButton);
       hidden(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, V::kShift);
       hidden(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, V::kSpace);
+      if (!options.melee) primary(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0, 4, V::kF);
       hidden(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0, V::kF);
       hidden(A::kReload, "RELOAD", X_INPUT_GAMEPAD_B, 0, V::kR);
       hidden(A::kCover, "COVER", X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, V::kQ);

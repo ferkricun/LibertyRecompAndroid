@@ -28,24 +28,32 @@ bool DrawMobileGlyph(ImDrawList* d, const ContextTouchControl& control, ImVec2 c
   const std::string_view label(control.label.data());
   switch(control.action) {
     case A::kRunSprint:
-    case A::kJumpClimb:
-      if(label=="BLOCK" || label=="KICK") return false;
-      ring(.12f,-.49f,.11f); line(.06f,-.33f,-.12f,.03f);
-      line(.02f,-.25f,.37f,-.12f); line(.37f,-.12f,.49f,-.32f);
-      line(.02f,-.25f,-.32f,-.13f); line(-.32f,-.13f,-.45f,-.30f);
-      line(-.12f,.03f,.19f,.20f); line(.19f,.20f,.42f,.48f);
-      line(-.12f,.03f,-.32f,.31f); line(-.32f,.31f,-.53f,.38f);
-      if(control.action==A::kJumpClimb){line(-.52f,.57f,.52f,.57f);}
+      if (label=="BLOCK") return false;
+      d->AddCircleFilled(p(.23f,-.47f),r*.15f,ink,24);
+      d->AddQuadFilled(p(.08f,-.32f),p(.31f,-.20f),p(-.02f,.18f),p(-.26f,.02f),ink);
+      d->AddQuadFilled(p(-.18f,.02f),p(.02f,.13f),p(-.25f,.49f),p(-.51f,.57f),ink);
+      d->AddQuadFilled(p(-.03f,.08f),p(.12f,.03f),p(.49f,.48f),p(.29f,.53f),ink);
+      d->AddQuadFilled(p(.12f,-.29f),p(.25f,-.18f),p(.53f,-.04f),p(.46f,.10f),ink);
+      d->AddQuadFilled(p(.04f,-.30f),p(-.04f,-.15f),p(-.48f,-.02f),p(-.52f,-.17f),ink);
       return true;
-    case A::kAim: case A::kFreeAim: case A::kFire: case A::kVehicleFire: case A::kVehicleAltFire:
+    case A::kJumpClimb:
+      if(label=="KICK") return false;
+      d->AddTriangleFilled(p(0,-.65f),p(-.48f,-.10f),p(.48f,-.10f),ink);
+      d->AddRectFilled(p(-.19f,-.12f),p(.19f,.53f),ink,r*.04f);
+      return true;
+    case A::kAim: case A::kFreeAim:
+      ring(0,0,.38f); line(-.58f,0,-.24f,0); line(.24f,0,.58f,0);
+      line(0,-.58f,0,-.24f); line(0,.24f,0,.58f); return true;
+    case A::kFire: case A::kVehicleFire: case A::kVehicleAltFire:
       if(label=="PUNCH" || label=="ATTACK") {
-        rect(-.37f,-.30f,.37f,.20f); rect(-.18f,.20f,.22f,.51f);
-        line(-.13f,-.30f,-.13f,-.05f); line(.12f,-.30f,.12f,-.05f);
+        d->AddRectFilled(p(-.46f,-.28f),p(.44f,.27f),ink,r*.14f);
+        for(int i=0;i<4;++i) d->AddCircleFilled(p(-.34f+i*.22f,-.27f),r*.13f,ink,20);
+        d->AddRectFilled(p(-.23f,.20f),p(.30f,.54f),ink,r*.08f);
+        d->AddLine(p(-.36f,.04f),p(.13f,.04f),shadow,r*.07f);
       } else {
-        ring(0,0,.38f); line(-.58f,0,-.24f,0); line(.24f,0,.58f,0);
-        line(0,-.58f,0,-.24f); line(0,.24f,0,.58f);
-        if(control.action==A::kFire || control.action==A::kVehicleFire || control.action==A::kVehicleAltFire)
-          d->AddCircleFilled(center,r*.13f,ink,16);
+        d->AddRectFilled(p(-.55f,-.32f),p(.56f,-.06f),ink,r*.04f);
+        d->AddQuadFilled(p(-.42f,-.08f),p(-.10f,-.08f),p(-.22f,.52f),p(-.55f,.52f),ink);
+        d->AddRect(p(-.12f,-.06f),p(.21f,.20f),ink,r*.08f,0,r*.09f);
       } return true;
     case A::kAccelerate: case A::kBrake: case A::kHandbrake: {
       const bool gas=control.action==A::kAccelerate;
