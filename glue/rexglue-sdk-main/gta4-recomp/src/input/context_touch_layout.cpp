@@ -436,7 +436,10 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       hidden(A::kAim, "AIM", 0, 1, V::kRButton);
       hidden(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, V::kShift);
       hidden(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, V::kSpace);
-      if (!options.melee) primary(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0, 4, V::kF);
+      if (!options.melee && !options.phone_visible && mode == ContextTouchMode::kOnFoot &&
+          (options.can_enter_vehicle || options.editing)) {
+        primary(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0, 4, V::kF);
+      }
       hidden(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0, V::kF);
       hidden(A::kReload, "RELOAD", X_INPUT_GAMEPAD_B, 0, V::kR);
       hidden(A::kCover, "COVER", X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, V::kQ);
@@ -455,6 +458,7 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       primary(A::kVehicleFire, "FIRE", X_INPUT_GAMEPAD_LEFT_SHOULDER, 0, 2, V::kLButton);
       primary(A::kBrake, "BRAKE", 0, 1, 1, V::kS);
       primary(A::kHandbrake, "HANDBRAKE", X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, 3, V::kSpace);
+      if (!options.phone_visible) primary(A::kContext, "EXIT", X_INPUT_GAMEPAD_Y, 0, 2, V::kF);
     } else if (mode == ContextTouchMode::kParachuteFreefall) {
       primary(A::kDeploy, "DEPLOY", 0, 0, 0, V::kLButton);
     } else if (mode == ContextTouchMode::kParachuteDeployed) {
