@@ -377,7 +377,16 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
     SetLabel(c, label);
     std::snprintf(c.accessible_name.data(), c.accessible_name.size(), "%s", label);
     // Stable filenames can be supplied later without changing input ownership.
-    std::snprintf(c.icon_id.data(), c.icon_id.size(), "%s", ActionIconId(action));
+    const char* icon_id = ActionIconId(action);
+    // Shared action identities must not imply shared visual meanings.
+    if (action == A::kFire && (std::strcmp(label, "PUNCH") == 0 ||
+                              std::strcmp(label, "ATTACK") == 0)) icon_id = "punch";
+    if (action == A::kContext && std::strcmp(label, "ENTER") == 0) icon_id = "enter_vehicle";
+    if (action == A::kContext && std::strcmp(label, "EXIT") == 0) icon_id = "exit_vehicle";
+    if (action == A::kContext && std::strcmp(label, "ALT") == 0) icon_id = "melee_alternate";
+    if (action == A::kRunSprint && std::strcmp(label, "BLOCK") == 0) icon_id = "melee_block";
+    if (action == A::kJumpClimb && std::strcmp(label, "KICK") == 0) icon_id = "melee_kick";
+    std::snprintf(c.icon_id.data(), c.icon_id.size(), "%s", icon_id);
     if (layout.control_count == layout.controls.size()) {
       overflow_control = c;
       overflow_control.visible = false;
