@@ -455,7 +455,7 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       primary(A::kCameraCycle, "CAMERA", X_INPUT_GAMEPAD_BACK, 0, 3, V::kV);
     } else if (vehicle) {
       primary(A::kAccelerate, "THROTTLE", 0, 2, 0, V::kW);
-      primary(A::kVehicleFire, "FIRE", X_INPUT_GAMEPAD_LEFT_SHOULDER, 0, 2, V::kLButton);
+      hidden(A::kVehicleFire, "FIRE", X_INPUT_GAMEPAD_LEFT_SHOULDER, 0, V::kLButton);
       primary(A::kBrake, "BRAKE", 0, 1, 1, V::kS);
       primary(A::kHandbrake, "HANDBRAKE", X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, 3, V::kSpace);
       if (!options.phone_visible) primary(A::kContext, "EXIT", X_INPUT_GAMEPAD_Y, 0, 2, V::kF);
@@ -676,6 +676,10 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
   }
   if (vehicle) {
     compact(A::kContext, "EXIT", X_INPUT_GAMEPAD_Y, 0, true, K::kNativeButton, V::kF);
+    if (mode != ContextTouchMode::kVehicleHelicopter && mode != ContextTouchMode::kVehiclePassenger) {
+      compact(A::kVehicleFire, "FIRE", X_INPUT_GAMEPAD_LEFT_SHOULDER, 0, !phone,
+              K::kNativeButton, V::kLButton);
+    }
     if (mode == ContextTouchMode::kVehicleHelicopter) {
       // KeyboardControllerBindings publishes these same native A/X buttons;
       // the native helicopter consumer owns weapon and vehicle-specific use.
