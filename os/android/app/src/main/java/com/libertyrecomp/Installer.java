@@ -1,18 +1,6 @@
 package com.libertyrecomp;
 
-import android.Manifest;
-import android.app.Activity;
-import android.content.ContentUris;
 import android.content.Context;
-import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.database.Cursor;
-import android.net.Uri;
-import android.os.Build;
-import android.os.Environment;
-import android.provider.DocumentsContract;
-import android.provider.MediaStore;
-import android.provider.Settings;
 import android.system.Os;
 import android.util.Log;
 
@@ -24,7 +12,7 @@ import java.io.File;
  * The game installer for the launcher: the same native code as the in-game
  * installer (libliberty_install.so, gta4-recomp/src/android/android_install_jni.cpp),
  * one installation per process at a time, plus what the launcher needs around
- * it - file permissions and turning picked documents into file paths.
+ * it - installation state and progress.
  */
 final class Installer {
 
@@ -152,94 +140,4 @@ final class Installer {
         return value == null ? "" : value;
     }
 
-    // ----------------------------------------------------------- permissions
-
-    /** Whether files outside the app's own folder can be opened by path. */
-    static boolean hasFileAccess(Context context) {
-        if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
-        return context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
-                == PackageManager.PERMISSION_GRANTED;
-    }
-
-    /** Opens the system screen (or prompt) that grants {@link #hasFileAccess}. */
-    static void requestFileAccess(Activity activity, int requestCode) {
-        if (Build.VERSION.SDK_INT >= 30) {
-            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:" + activity.getPackageName()));
-            try {
-                activity.startActivity(intent);
-            } catch (Exception e) {
-                activity.startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-            }
-        } else {
-            activity.requestPermissions(new String[] {Manifest.permission.READ_EXTERNAL_STORAGE},
-                    requestCode);
-        }
-    }
-
-    // ------------------------------------------------------- documents → paths
-
-    /**
-     * The file path behind a document picked in the system file picker, or
-     * null when it has none (cloud storage). The installer reads sources by
-     * path, which works for the device storage and SD cards once
-     * {@link #hasFileAccess} holds.
-     */
-    static String pathFromUri(Context context, Uri uri) {
-        if (uri == null) return null;
-        if ("file".equals(uri.getScheme())) return uri.getPath();
-        try {
-            if (DocumentsContract.isDocumentUri(context, uri)) {
-                String authority = uri.getAuthority();
-                String id = DocumentsContract.getDocumentId(uri);
-                if ("com.android.externalstorage.documents".equals(authority)) {
-                    int colon = id.indexOf(':');
-                    String volume = colon < 0 ? id : id.substring(0, colon);
-                    String relative = colon < 0 ? "" : id.substring(colon + 1);
-                    File base = "primary".equalsIgnoreCase(volume)
-                            ? Environment.getExternalStorageDirectory()
-                            : new File("/storage/" + volume);
-                    return new File(base, relative).getAbsolutePath();
-                }
-                if ("com.android.providers.downloads.documents".equals(authority)) {
-                    if (id.startsWith("raw:")) return id.substring(4);
-                    if (id.startsWith("msf:")) {
-                        return dataColumn(context, ContentUris.withAppendedId(
-                                MediaStore.Files.getContentUri("external"),
-                                Long.parseLong(id.substring(4))));
-                    }
-                    try {
-                        String path = dataColumn(context, ContentUris.withAppendedId(
-                                Uri.parse("content://downloads/public_downloads"), Long.parseLong(id)));
-                        if (path != null) return path;
-                    } catch (NumberFormatException ignored) {
-                    }
-                }
-                if ("com.android.providers.media.documents".equals(authority)) {
-                    int colon = id.indexOf(':');
-                    if (colon > 0) {
-                        return dataColumn(context, ContentUris.withAppendedId(
-                                MediaStore.Files.getContentUri("external"),
-                                Long.parseLong(id.substring(colon + 1))));
-                    }
-                }
-            }
-            return dataColumn(context, uri);
-        } catch (Exception e) {
-            Log.w(TAG, "no path for " + uri, e);
-            return null;
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    private static String dataColumn(Context context, Uri uri) {
-        try (Cursor cursor = context.getContentResolver().query(uri,
-                new String[] {MediaStore.MediaColumns.DATA}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
-                return cursor.getString(0);
-            }
-        } catch (Exception ignored) {
-        }
-        return null;
-    }
 }

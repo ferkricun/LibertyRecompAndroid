@@ -678,40 +678,20 @@ public class LauncherActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void chooseSource(int index) {
-        if (!Installer.hasFileAccess(this)) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Allow file access")
-                    .setMessage("To read the game files from anywhere on this device, Liberty "
-                            + "Recompiled needs access to all files. Android opens the setting "
-                            + "next; enable it and come back.\n\nWithout it, copy the files into "
-                            + "Android/data/" + getPackageName() + "/files/install/ instead.")
-                    .setPositiveButton("Open setting", (d, w) -> Installer.requestFileAccess(this, 2))
-                    .setNegativeButton("Cancel", null)
-                    .show();
-            return;
-        }
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
-        try {
-            startActivityForResult(intent, REQUEST_SOURCE + index);
-        } catch (Exception e) {
-            toast("No file picker is available on this device.");
-        }
+        onSourcePicked(index, null);
     }
 
     private void onSourcePicked(int index, Uri uri) {
-        String path = Installer.pathFromUri(this, uri);
-        if (path == null) {
-            toast("This file has no path on the device (cloud storage?). Pick it from the "
-                    + "device storage or an SD card.");
-            return;
-        }
-        if (!new File(path).canRead()) {
-            toast("Cannot read " + path + ". Check that file access is allowed.");
-            return;
-        }
-        setSource(index, path);
+        // The native installer needs a real path and recognizes the file by name.
+        // Until descriptor-based native input is implemented, use the app-owned
+        // install directory rather than requesting broad storage access.
+        new AlertDialog.Builder(this)
+                .setTitle("Use the app install folder")
+                .setMessage("Copy the ISO and title update using ADB into Android/data/"
+                        + getPackageName() + "/files/install/ and reopen the launcher. "
+                        + "Direct document installation is not yet supported in this build.")
+                .setPositiveButton("OK", null)
+                .show();
     }
 
     private void startInstall() {
