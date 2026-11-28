@@ -424,6 +424,10 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
         primary(A::kAim, "AIM", 0, 1, 1, V::kRButton);
         primary(A::kCover, options.in_cover ? "EXIT COVER" : "COVER", X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, 2, V::kQ);
         primary(A::kReload, "RELOAD", X_INPUT_GAMEPAD_B, 0, 3, V::kR);
+        if (!options.phone_visible && mode == ContextTouchMode::kOnFoot) {
+          primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 5, V::kShift);
+          primary(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, 6, V::kSpace);
+        }
       } else {
         // Retail attack remains RT before a melee task is active. The melee
         // task uses B/Y/X/A for punch/alternate/kick/block above.
@@ -455,8 +459,8 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       primary(A::kCameraCycle, "CAMERA", X_INPUT_GAMEPAD_BACK, 0, 3, V::kV);
     } else if (vehicle) {
       primary(A::kAccelerate, "THROTTLE", 0, 2, 0, V::kW);
-      hidden(A::kVehicleFire, "FIRE", X_INPUT_GAMEPAD_LEFT_SHOULDER, 0, V::kLButton);
       primary(A::kBrake, "BRAKE", 0, 1, 1, V::kS);
+      if (!options.phone_visible) primary(A::kVehicleFire, "FIRE", X_INPUT_GAMEPAD_LEFT_SHOULDER, 0, 4, V::kLButton);
       primary(A::kHandbrake, "HANDBRAKE", X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, 3, V::kSpace);
       if (!options.phone_visible) primary(A::kContext, "EXIT", X_INPUT_GAMEPAD_Y, 0, 2, V::kF);
     } else if (mode == ContextTouchMode::kParachuteFreefall) {
