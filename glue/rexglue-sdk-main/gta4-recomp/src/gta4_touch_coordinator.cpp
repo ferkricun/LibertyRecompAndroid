@@ -558,6 +558,13 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
   const uint32_t screen = LoadU32(base, kCurrentScreenAddress);
   const bool frontend_active = FrontendActive(context, base);
   const bool map_active = frontend_active && screen == kMapScreen;
+  // Native screens can change without leaving the frontend or changing the
+  // captured presentation mode. Never complete a tap on a different page.
+  static uint32_t previous_screen = screen;
+  if (previous_screen != screen) {
+    ResetTransactions();
+    previous_screen = screen;
+  }
   gta4::input::CaptureTouchContext(context, base, epoch, frontend_active, map_active);
   const uint64_t presentation_revision = gta4::input::ContextTouchPresentationRevision();
   if (g_hud_presentation_revision != presentation_revision) {
