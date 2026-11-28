@@ -678,20 +678,61 @@ public class LauncherActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void chooseSource(int index) {
-        onSourcePicked(index, null);
+        if (mBusy || Installer.running()) return;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQUEST_SOURCE + index);
+        } catch (Exception e) {
+            toast("No file picker is available.");
+        }
     }
 
     private void onSourcePicked(int index, Uri uri) {
-        // The native installer needs a real path and recognizes the file by name.
-        // Until descriptor-based native input is implemented, use the app-owned
-        // install directory rather than requesting broad storage access.
+        if (uri == null || !"content".equals(uri.getScheme()) || mBusy || Installer.running()) return;
+        if (index < 0 || index >= mSources.length) return;
         new AlertDialog.Builder(this)
-                .setTitle("Use the app install folder")
-                .setMessage("Copy the ISO and title update using ADB into Android/data/"
-                        + getPackageName() + "/files/install/ and reopen the launcher. "
-                        + "Direct document installation is not yet supported in this build.")
-                .setPositiveButton("OK", null)
+                .setTitle("Copy selected file")
+                .setMessage("The installer requires a local copy. Make sure there is enough free space. "
+                        + "You can avoid the extra copy by using ADB instead.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Copy", (dialog, which) -> stageDocument(index, uri))
                 .show();
+    }
+
+    private void stageDocument(int index, Uri uri) {
+        if (mBusy || Installer.running()) return;
+        setBusy(true, "Copying selected file...");
+        new Thread(() -> {
+            File target = null;
+            try {
+                File root = new File(getFilesDir(), "selected-sources");
+                if (!root.isDirectory() && !root.mkdirs()) throw new IOException("Cannot create staging directory");
+                target = File.createTempFile("source-", index == SOURCE_GAME ? ".iso" : ".bin", root);
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     OutputStream out = new FileOutputStream(target)) {
+                    if (in == null) throw new IOException("Cannot open selected document");
+                    byte[] buffer = new byte[1024 * 1024];
+                    int count;
+                    while ((count = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, count);
+                    }
+                }
+                final String path = target.getAbsolutePath();
+                mMain.post(() -> {
+                    setBusy(false, null);
+                    setSource(index, path);
+                });
+            } catch (Exception e) {
+                if (target != null) target.delete();
+                mMain.post(() -> {
+                    setBusy(false, null);
+                    toast("Copy failed: " + e.getMessage());
+                });
+            }
+        }, "StageDocument").start();
     }
 
     private void startInstall() {
