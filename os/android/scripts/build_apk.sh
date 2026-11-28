@@ -6,7 +6,7 @@ set -euo pipefail
 VARIANT="${1:-debug}"
 TASK="assemble$(tr '[:lower:]' '[:upper:]' <<< "${VARIANT:0:1}")${VARIANT:1}"
 
-[ -f "$JNILIBS/libmain.so" ] || { echo "no libmain.so staged - run build_native.sh"; exit 1; }
+python "$APP_DIR/scripts/native_bundle.py" verify
 
 cat > "$APP_DIR/local.properties" <<EOF
 sdk.dir=$(cygpath -m "$ANDROID_HOME" 2>/dev/null || echo "$ANDROID_HOME")
