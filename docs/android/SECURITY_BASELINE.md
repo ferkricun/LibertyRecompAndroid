@@ -1,7 +1,7 @@
 # Android security baseline
 
-This draft removes network and broad storage permissions. Installation currently requires ADB staging in the app-owned external files/install directory. The native installer uses path-based sources; direct SAF selection requires a descriptor-aware native reader and is not implemented. Do not merge until the picker workflow is restored and device tests pass.
+Offline Android app; broad storage permissions and custom driver loading disabled. SAF copies selected documents into private storage; ADB staging avoids the extra copy. Successful installs and replacement remove private staged copies. Interrupted copies may leave temporary files. Use only independently verified game images and updates.
 
-Release APKs are unsigned; use an owner-controlled signing key outside Git. Host shader archives require independently verified DXC_SHA256 and GLSLANG_SHA256. Never substitute a digest calculated from an untrusted download as proof of authenticity.
+Release APKs are unsigned; sign locally with an owner-controlled key outside Git. Host shader archives and Gradle distributions use published SHA-256 pins. All Actions are manual. Full native compilation and device smoke tests remain required before calling this baseline validated.
 
-Gradle 8.11.1 distribution and wrapper JAR SHA-256 values are pinned from https://gradle.org/release-checksums/. The document picker now stages selected content into internal storage; direct zero-copy is still pending, as are lifecycle and cleanup tests.
+Deferred: descriptor-based zero-copy installation, comprehensive SBOM/CVE audit, native parser fuzzing and cryptographic build attestations. These limitations are not claims that the corresponding components are safe.
