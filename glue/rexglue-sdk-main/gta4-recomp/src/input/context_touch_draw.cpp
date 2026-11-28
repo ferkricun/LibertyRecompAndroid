@@ -75,9 +75,9 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
       }
       continue;
     }
-    draw->AddCircleFilled(center, radius, active ? color(236, 135, 42, 255.0f)
-                                               : color(12, 18, 27, 210.0f), 48);
-    draw->AddCircle(center, radius, color(255, 255, 255, 255.0f), 48,
+    draw->AddCircleFilled(center, radius, active ? color(255, 255, 255, 100.0f)
+                                               : color(12, 18, 27, 95.0f), 48);
+    draw->AddCircle(center, radius, color(255, 255, 255, active ? 245.0f : 155.0f), 48,
                     std::max(1.0f, radius * 0.025f));
     if (control.kind == ContextTouchControlKind::kMovementStick || control.kind == ContextTouchControlKind::kRightStick) {
       const bool right = control.kind == ContextTouchControlKind::kRightStick;
@@ -86,6 +86,7 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
       draw->AddCircleFilled(ImVec2(center.x + x * radius * 0.55f,
                                   center.y + y * radius * 0.55f),
                             radius * 0.34f, color(255, 255, 255, 210.0f), 32);
+      continue; // Keep the moving thumb unobstructed by a static icon or label.
     }
     ContextTouchIcon icon;
     bool has_icon = false;
