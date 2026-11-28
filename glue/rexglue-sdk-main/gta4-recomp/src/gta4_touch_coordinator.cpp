@@ -562,9 +562,8 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
   const uint64_t presentation_revision = gta4::input::ContextTouchPresentationRevision();
   if (g_hud_presentation_revision != presentation_revision) {
     // A complete loading/cutscene transition may occur between input polls.
-    // An old HUD Down must never pair with a release in the resumed game.
-    g_minimap_transaction.Reset();
-    g_weapon_transaction.Reset();
+    // No HUD, frontend or map gesture may survive a presentation transition.
+    ResetTransactions();
     g_hud_presentation_revision = presentation_revision;
   }
   const auto touch_context = gta4::input::GetTouchContextSnapshot();
