@@ -428,9 +428,9 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
         // Retail attack remains RT before a melee task is active. The melee
         // task uses B/Y/X/A for punch/alternate/kick/block above.
         primary(A::kFire, "ATTACK", 0, 2, 0, V::kLButton);
-        primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 1, V::kShift);
+        primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 3, V::kShift);
         primary(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, 2, V::kSpace);
-        primary(A::kAim, "AIM", 0, 1, 3, V::kRButton);
+        primary(A::kAim, "AIM", 0, 1, 1, V::kRButton);
       }
       hidden(A::kFire, "FIRE", 0, 2, V::kLButton);
       hidden(A::kAim, "AIM", 0, 1, V::kRButton);
@@ -451,8 +451,8 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       primary(A::kCameraCycle, "CAMERA", X_INPUT_GAMEPAD_BACK, 0, 3, V::kV);
     } else if (vehicle) {
       primary(A::kAccelerate, "THROTTLE", 0, 2, 0, V::kW);
-      primary(A::kVehicleFire, "FIRE", X_INPUT_GAMEPAD_LEFT_SHOULDER, 0, 1, V::kLButton);
-      primary(A::kBrake, "BRAKE", 0, 1, 2, V::kS);
+      primary(A::kVehicleFire, "FIRE", X_INPUT_GAMEPAD_LEFT_SHOULDER, 0, 2, V::kLButton);
+      primary(A::kBrake, "BRAKE", 0, 1, 1, V::kS);
       primary(A::kHandbrake, "HANDBRAKE", X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, 3, V::kSpace);
     } else if (mode == ContextTouchMode::kParachuteFreefall) {
       primary(A::kDeploy, "DEPLOY", 0, 0, 0, V::kLButton);
