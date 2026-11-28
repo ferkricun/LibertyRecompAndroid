@@ -1,0 +1,38 @@
+name: Android native build (manual)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-native-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare dependencies
+        run: |
+          python3 tools/setup_repo.py
+          python3 tools/setup_repo.py --check
+          sdkmanager "ndk;29.0.14206865" "platforms;android-35"
+          cmake --version
+          ninja --version
+      - name: Build native bundle once
+        run: bash os/android/scripts/build_native_bundle.sh 2
+      - name: Package unsigned release
+        run: bash os/android/scripts/build_apk.sh release
+      - name: Retain native outputs and APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-native-${{ github.sha }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            out/android-native-manifest.json
+            os/android/app/src/main/jniLibs/arm64-v8a/*.so
+            os/android/app/src/main/assets/Resources/
+            os/android/app/build/outputs/apk/release/*.apk

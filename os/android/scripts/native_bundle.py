@@ -60,8 +60,17 @@ def outputs():
     files += [p for p in resources.rglob("*") if p.is_file()]
     return {str(p.relative_to(ROOT)): digest(p) for p in sorted(files)}
 
+def toolchain():
+    ndk = Path(os.environ["ANDROID_NDK"])
+    bin_dir = Path(os.environ["NDK_BIN"])
+    suffix = ".exe" if os.environ.get("ANDROID_HOST_TAG", "").startswith("windows") else ""
+    files = [ndk / "source.properties", bin_dir / ("clang" + suffix),
+             bin_dir / ("ld.lld" + suffix), bin_dir / ("llvm-strip" + suffix)]
+    return {p.name: digest(p) for p in files}
+
 def snapshot():
-    return {"schema": 1, "inputs": inputs(), "outputs": outputs(),
+    return {"schema": 2, "inputs": inputs(), "outputs": outputs(),
+            "toolchain": toolchain(),
             "config": {k: os.environ.get(k, default) for k, default in
                        {"NDK_VER": "29.0.14206865", "BUILD_TYPE": "RelWithDebInfo",
                         "STRIP": "0", "DIRECT_CALLS_ENABLE": "0",
