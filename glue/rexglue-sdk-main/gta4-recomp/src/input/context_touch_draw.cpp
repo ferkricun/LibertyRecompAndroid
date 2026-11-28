@@ -64,6 +64,17 @@ bool DrawMobileGlyph(ImDrawList* d, const ContextTouchControl& control, ImVec2 c
       return true;
     }
     case A::kContext:
+      if (label=="EXIT" || label=="EXIT VEHICLE") {
+        // Open car door and outward arrow distinguish exit from entry.
+        d->AddRectFilled(p(-.57f,-.23f),p(.18f,.22f),ink,r*.08f);
+        d->AddQuadFilled(p(-.42f,-.24f),p(-.22f,-.47f),p(.05f,-.47f),p(.18f,-.24f),ink);
+        d->AddQuadFilled(p(.04f,-.20f),p(.40f,-.42f),p(.40f,.08f),p(.04f,.25f),ink);
+        d->AddCircleFilled(p(-.37f,.29f),r*.12f,ink,20);
+        d->AddCircleFilled(p(.08f,.29f),r*.12f,ink,20);
+        line(.20f,.39f,.62f,.39f);
+        d->AddTriangleFilled(p(.67f,.39f),p(.43f,.22f),p(.43f,.56f),ink);
+        return true;
+      }
       if(label!="ENTER" && label!="EXIT" && label!="ENTER VEHICLE" && label!="EXIT VEHICLE") return false;
       rect(-.48f,-.25f,.48f,.27f); line(-.48f,-.25f,-.26f,-.49f);line(-.26f,-.49f,.26f,-.49f);line(.26f,-.49f,.48f,-.25f);
       ring(-.30f,.37f,.10f);ring(.30f,.37f,.10f);return true;
