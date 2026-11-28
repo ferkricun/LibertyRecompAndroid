@@ -356,6 +356,7 @@ TouchContextSnapshot ReadTouchContextFacts(const TouchContextMemory& memory,
   out.loading = !loading || *loading != 0;
   // sub_821E3788 tests the main state. sub_821EC8C8 also processes native
   // preparation when that state is zero, before playback has begun.
+  out.cutscene_playing = cutscene && *cutscene != 0;
   out.cutscene = !cutscene || !preparation || *cutscene != 0 || *preparation != 0;
   const auto threshold = read.U8(0x82AA1B0F), alternate = read.U8(0x82FD1E3C);
   if (threshold && alternate) {
