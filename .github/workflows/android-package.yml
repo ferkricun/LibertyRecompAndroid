@@ -1,0 +1,69 @@
+name: Android APK packaging (manual)
+on:
+  workflow_dispatch:
+    inputs:
+      native_run_id:
+        description: Successful native build run ID from this repository
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: android-package-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate selected native run
+        id: native
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.native_run_id }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || exit 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/native-run.json"
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          run = json.loads((Path(os.environ["RUNNER_TEMP"]) / "native-run.json").read_text())
+          assert run["conclusion"] == "success"
+          assert run["event"] == "workflow_dispatch"
+          assert run["path"] == ".github/workflows/android-native.yml"
+          assert run["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+          assert run["head_branch"] == "main", "Only reviewed main builds may be reused"
+          sha = run["head_sha"]
+          assert re.fullmatch(r"[0-9a-f]{40}", sha)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("sha=" + sha + "\n")
+          PY
+      - name: Prepare pinned dependencies
+        run: |
+          python3 tools/setup_repo.py
+          python3 tools/setup_repo.py --check
+          sdkmanager "ndk;29.0.14206865" "platforms;android-35"
+      - name: Restore reviewed native bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.native_run_id }}
+          NATIVE_SHA: ${{ steps.native.outputs.sha }}
+        run: |
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "android-native-$NATIVE_SHA" --dir "$RUNNER_TEMP/native"
+          test -f "$RUNNER_TEMP/native/out/android-native-manifest.json"
+          mkdir -p out os/android/app/src/main/jniLibs/arm64-v8a os/android/app/src/main/assets/Resources
+          cp "$RUNNER_TEMP/native/out/android-native-manifest.json" out/
+          cp "$RUNNER_TEMP/native/os/android/app/src/main/jniLibs/arm64-v8a/"*.so os/android/app/src/main/jniLibs/arm64-v8a/
+          cp -a "$RUNNER_TEMP/native/os/android/app/src/main/assets/Resources/." os/android/app/src/main/assets/Resources/
+      - name: Verify and package without native compilation
+        run: bash os/android/scripts/build_apk.sh release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-apk-${{ github.sha }}
+          retention-days: 7
+          if-no-files-found: error
+          path: os/android/app/build/outputs/apk/release/*.apk

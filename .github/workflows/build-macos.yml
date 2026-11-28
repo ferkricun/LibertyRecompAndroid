@@ -3,22 +3,6 @@ name: macOS Build
 # Builds the same Apple Silicon consumer and dependency setup as docs/BUILDING.md.
 
 on:
-  push:
-    branches: [main, beta]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'README*'
-      - 'LICENSE*'
-      - '.gitignore'
-  pull_request:
-    branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'README*'
-      - 'LICENSE*'
-      - '.gitignore'
   workflow_dispatch:
 
 permissions:

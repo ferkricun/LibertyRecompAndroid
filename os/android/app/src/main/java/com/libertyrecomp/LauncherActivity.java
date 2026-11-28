@@ -309,7 +309,8 @@ public class LauncherActivity extends Activity {
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         Button importZip = button("Import driver (.zip)", false);
-        importZip.setOnClickListener(v -> pickDriverZip());
+        importZip.setEnabled(false);
+        importZip.setAlpha(0.4f);
         actions.addView(importZip, new LinearLayout.LayoutParams(0, dp(48), 1f));
         mRemove = button("Remove", false);
         mRemove.setOnClickListener(v -> removeSelectedDriver());
@@ -318,8 +319,8 @@ public class LauncherActivity extends Activity {
         actions.addView(mRemove, removeParams);
         right.addView(actions, matchWrap(dp(12)));
 
-        right.addView(text("Turnip packages for AdrenoTools (a zip with a .so and meta.json) "
-                + "work here. The game needs Vulkan 1.2; if a driver cannot start, the game "
+        right.addView(text("External drivers are disabled in this security baseline. "
+                + "The game needs Vulkan 1.2; if a driver cannot start, the game "
                 + "falls back to the device's own driver.", 12, R.color.picker_muted),
                 matchWrap(dp(10)));
 
@@ -529,7 +530,7 @@ public class LauncherActivity extends Activity {
             choose.setOnClickListener(v -> chooseSource(index));
             row.addView(choose, new LinearLayout.LayoutParams(0, dp(44), 1f));
             Button clear = button("Clear", false);
-            clear.setOnClickListener(v -> setSource(index, null));
+            clear.setOnClickListener(v -> { if (!mBusy && !Installer.running()) setSource(index, null); });
             LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(dp(100), dp(44));
             clearParams.leftMargin = dp(10);
             row.addView(clear, clearParams);
@@ -620,7 +621,7 @@ public class LauncherActivity extends Activity {
         boolean episodesOnly = mInstalled && mSources[SOURCE_GAME] == null
                 && mSources[SOURCE_UPDATE] == null
                 && (mSources[SOURCE_TLAD] != null || mSources[SOURCE_TBOGT] != null);
-        boolean canInstall = !running && !mInspecting && (gameReady || episodesOnly);
+        boolean canInstall = !mBusy && !running && !mInspecting && (gameReady || episodesOnly);
         mInstall.setEnabled(canInstall);
         mInstall.setAlpha(canInstall ? 1f : 0.4f);
         mInstall.setText(episodesOnly ? "Install episodes" : "Install");
@@ -653,7 +654,9 @@ public class LauncherActivity extends Activity {
     }
 
     private void setSource(int index, String path) {
+        String previous = mSources[index];
         mSources[index] = path;
+        if (previous != null && !previous.equals(path)) deleteStagedSource(previous);
         if (index == SOURCE_GAME) {
             mInspection = null;
             if (path != null) {
@@ -677,43 +680,80 @@ public class LauncherActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void chooseSource(int index) {
-        if (!Installer.hasFileAccess(this)) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Allow file access")
-                    .setMessage("To read the game files from anywhere on this device, Liberty "
-                            + "Recompiled needs access to all files. Android opens the setting "
-                            + "next; enable it and come back.\n\nWithout it, copy the files into "
-                            + "Android/data/" + getPackageName() + "/files/install/ instead.")
-                    .setPositiveButton("Open setting", (d, w) -> Installer.requestFileAccess(this, 2))
-                    .setNegativeButton("Cancel", null)
-                    .show();
-            return;
-        }
+        if (mBusy || Installer.running()) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             startActivityForResult(intent, REQUEST_SOURCE + index);
         } catch (Exception e) {
-            toast("No file picker is available on this device.");
+            toast("No file picker is available.");
         }
     }
 
     private void onSourcePicked(int index, Uri uri) {
-        String path = Installer.pathFromUri(this, uri);
-        if (path == null) {
-            toast("This file has no path on the device (cloud storage?). Pick it from the "
-                    + "device storage or an SD card.");
-            return;
+        if (uri == null || !"content".equals(uri.getScheme()) || mBusy || Installer.running()) return;
+        if (index < 0 || index >= mSources.length) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Copy selected file")
+                .setMessage("The installer requires a local copy. Make sure there is enough free space. "
+                        + "You can avoid the extra copy by using ADB instead.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Copy", (dialog, which) -> stageDocument(index, uri))
+                .show();
+    }
+
+    private void deleteStagedSource(String path) {
+        if (path == null) return;
+        try {
+            File root = new File(getFilesDir(), "selected-sources").getCanonicalFile();
+            File source = new File(path).getCanonicalFile();
+            if (root.equals(source.getParentFile()) && source.getName().startsWith("source-")) {
+                if (!source.delete() && source.exists()) Log.w(TAG, "Could not remove staged source");
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "Could not resolve staged source", e);
         }
-        if (!new File(path).canRead()) {
-            toast("Cannot read " + path + ". Check that file access is allowed.");
-            return;
-        }
-        setSource(index, path);
+    }
+
+    private void stageDocument(int index, Uri uri) {
+        if (mBusy || Installer.running()) return;
+        setBusy(true, "Copying selected file...");
+        updateInstallViews(null);
+        new Thread(() -> {
+            File target = null;
+            try {
+                File root = new File(getFilesDir(), "selected-sources");
+                if (!root.isDirectory() && !root.mkdirs()) throw new IOException("Cannot create staging directory");
+                target = File.createTempFile("source-", index == SOURCE_GAME ? ".iso" : ".bin", root);
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     OutputStream out = new FileOutputStream(target)) {
+                    if (in == null) throw new IOException("Cannot open selected document");
+                    byte[] buffer = new byte[1024 * 1024];
+                    int count;
+                    while ((count = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, count);
+                    }
+                }
+                final String path = target.getAbsolutePath();
+                mMain.post(() -> {
+                    setBusy(false, null);
+                    setSource(index, path);
+                });
+            } catch (Exception e) {
+                if (target != null) target.delete();
+                mMain.post(() -> {
+                    setBusy(false, null);
+                    updateInstallViews(null);
+                    toast("Copy failed: " + e.getMessage());
+                });
+            }
+        }, "StageDocument").start();
     }
 
     private void startInstall() {
+        if (mBusy || mInspecting || Installer.running()) return;
         boolean episodesOnly = mSources[SOURCE_GAME] == null;
         if (!Installer.start(mSources[SOURCE_GAME], mSources[SOURCE_UPDATE], mSources[SOURCE_TLAD],
                 mSources[SOURCE_TBOGT], mDataRoot)) {
@@ -750,6 +790,7 @@ public class LauncherActivity extends Activity {
         String result = Installer.takeResult();
         if (result != null && result.isEmpty()) {
             toast("Installation complete. Press Play.");
+            for (String source : mSources) deleteStagedSource(source);
             Arrays.fill(mSources, null);
             mInspection = null;
             mExpanded = false;
@@ -783,20 +824,6 @@ public class LauncherActivity extends Activity {
                 "Recommended for Adreno 6xx/7xx");
         addDriver(DriverBridge.SYSTEM, "System driver",
                 "The device's own Vulkan driver (needs Vulkan 1.2)");
-        File[] packages = customRoot().listFiles();
-        if (packages != null) {
-            Arrays.sort(packages);
-            for (File dir : packages) {
-                if (!dir.isDirectory() || dir.getName().startsWith(".") || !hasLibrary(dir)) continue;
-                JSONObject meta = readMeta(dir);
-                String name = meta != null ? meta.optString("name", dir.getName()) : dir.getName();
-                String details = meta == null ? "Imported driver" : join(
-                        meta.optString("description"), meta.optString("driverVersion"),
-                        meta.optString("author").isEmpty() ? "" : "by " + meta.optString("author"));
-                addDriver(DriverBridge.CUSTOM_PREFIX + dir.getName(), name,
-                        details.isEmpty() ? "Imported driver" : details);
-            }
-        }
         int index = mDriverModes.indexOf(current);
         if (index < 0) index = 0;
         mDrivers.check(index + 1);
@@ -845,9 +872,6 @@ public class LauncherActivity extends Activity {
         if (line == null) return DriverBridge.TURNIP;
         String lower = line.toLowerCase(Locale.ROOT);
         if (lower.equals(DriverBridge.SYSTEM)) return DriverBridge.SYSTEM;
-        if (lower.startsWith(DriverBridge.CUSTOM_PREFIX)) {
-            return DriverBridge.CUSTOM_PREFIX + line.substring(DriverBridge.CUSTOM_PREFIX.length()).trim();
-        }
         return DriverBridge.TURNIP;
     }
 

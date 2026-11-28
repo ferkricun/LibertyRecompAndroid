@@ -1,0 +1,7 @@
+# Android build cost policy
+
+All GitHub Actions workflows are manual-only (workflow_dispatch), including static checks and inherited desktop workflows. Run lightweight static checks once the accumulated PR is ready for validation. Do not compile the native engine automatically on every push or PR. Full native builds must be explicitly dispatched, with a bounded timeout. Reuse verified native artifacts only when the complete native source, toolchain, dependency, flags and resource fingerprint matches. Java-only changes should package against matching native artifacts without recompiling the engine. Native changes invalidate the corresponding artifacts. Release signing is separate and owner-controlled. No untrusted PR may publish trusted build artifacts. Do not silently skip a required native validation before release.
+
+A manual Linux ARM64 workflow now builds and retains a native bundle and unsigned APK for seven days. It has not been executed. Local packaging verifies the native manifest; cross-run restore and trusted provenance validation are still pending. Do not treat a downloaded manifest as independent proof of authenticity.
+
+Manual packaging accepts a successful native workflow run ID from this repository on main only. It restores native outputs and invokes the manifest-checked APK script, never CMake. This workflow is untested; GitHub run metadata is a provenance gate, not a cryptographic attestation. Retention is seven days, so preserve reviewed bundles locally if needed longer.

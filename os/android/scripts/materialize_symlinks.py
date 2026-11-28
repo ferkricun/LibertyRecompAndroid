@@ -34,9 +34,13 @@ def materialize(repo):
             continue
         rel = row.split(b'\t', 1)[1].decode()
         link = repo / rel
-        if not link.is_file() or link.stat().st_size > 4096:
+        if link.is_symlink() or not link.is_file() or link.stat().st_size > 4096:
             continue
-        target = (link.parent / link.read_text(encoding='utf-8', errors='replace').strip()).resolve()
+        raw = link.read_bytes()
+        expected = git(repo, 'show', ':' + rel)
+        if raw != expected:
+            continue
+        target = (link.parent / raw.decode('utf-8')).resolve()
         if target.is_dir():
             link.unlink()
             shutil.copytree(target, link)

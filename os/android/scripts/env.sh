@@ -18,13 +18,20 @@ export ANDROID_HOME
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export NDK_VER="${NDK_VER:-29.0.14206865}"
 export ANDROID_NDK="${ANDROID_NDK:-$ANDROID_HOME/ndk/$NDK_VER}"
-export JAVA_HOME="${JAVA_HOME:-/c/Program Files/Android/Android Studio/jbr}"
+if [ -z "${JAVA_HOME:-}" ]; then
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) JAVA_HOME="/c/Program Files/Android/Android Studio/jbr" ;;
+    *) JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")" ;;
+  esac
+fi
+export JAVA_HOME
 
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) _host=windows-x86_64 ;;
   Darwin)               _host=darwin-x86_64 ;;
   *)                    _host=linux-x86_64 ;;
 esac
+export ANDROID_HOST_TAG="$_host"
 export NDK_BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/$_host/bin"
 export NDK_SYSROOT_LIB="$ANDROID_NDK/toolchains/llvm/prebuilt/$_host/sysroot/usr/lib/aarch64-linux-android"
 
@@ -50,8 +57,8 @@ export GAME_DIR="$FILES/LibertyRecomp/game"
 export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 
 # Whichever single device is attached, unless SERIAL is set.
-if [ -z "${SERIAL:-}" ]; then
-  _ready=$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}')
+if [ -z "${SERIAL:-}" ] && command -v adb >/dev/null 2>&1; then
+  _ready=$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}' || true)
   if [ "$(printf '%s\n' "$_ready" | grep -c .)" = "1" ]; then
     SERIAL="$_ready"
   fi

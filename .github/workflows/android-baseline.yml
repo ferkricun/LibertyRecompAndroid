@@ -1,0 +1,36 @@
+name: Android baseline checks
+on:
+  workflow_dispatch:
+concurrency:
+  group: android-baseline-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check shell syntax
+        run: |
+          for script in os/android/scripts/*.sh; do bash -n "$script"; done
+      - name: Check restricted manifest
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('os/android/app/src/main/AndroidManifest.xml').getroot()
+          ns = '{http://schemas.android.com/apk/res/android}'
+          forbidden = {'INTERNET', 'ACCESS_NETWORK_STATE', 'MANAGE_EXTERNAL_STORAGE', 'READ_EXTERNAL_STORAGE'}
+          for node in root:
+              if node.tag.startswith('uses-permission'):
+                  assert node.get(ns+'name', '').split('.')[-1] not in forbidden
+          app = root.find('application')
+          assert app.get(ns+'allowBackup') == 'false'
+          assert app.get(ns+'requestLegacyExternalStorage') != 'true'
+          PY
+      - name: Verify Gradle wrapper JAR
+        run: |
+          echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  os/android/gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
