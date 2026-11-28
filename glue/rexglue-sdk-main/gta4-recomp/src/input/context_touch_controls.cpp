@@ -490,7 +490,7 @@ bool SkipAdmitted(const TouchContextSnapshot& context) {
       context.presentation_revision == ContextTouchPresentationRevision();
 }
 
-ContextTouchOverlaySnapshot SkipOverlay(const TouchContextViewport& viewport) {
+ContextTouchOverlaySnapshot SkipOverlay(const ContextTouchViewport& viewport) {
   ContextTouchOverlaySnapshot s;
   if (!viewport.valid || !viewport.focused || !std::isfinite(viewport.safe_width) ||
       !std::isfinite(viewport.safe_height) || viewport.safe_width <= 0 || viewport.safe_height <= 0) return s;
