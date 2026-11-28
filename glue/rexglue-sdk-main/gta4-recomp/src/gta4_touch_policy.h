@@ -75,6 +75,21 @@ struct FrontendRow {
   return true;
 }
 
+// Normalized native-menu navigation geometry. Keep this independent of
+// gameplay layouts so pointer routing and rendering can share the same bounds.
+enum class FrontendNavigation : uint8_t { kPrevious, kNext, kResume };
+
+inline Rect FrontendNavigationBounds(FrontendNavigation action, float aspect) noexcept {
+  if (!std::isfinite(aspect) || aspect <= 0.0f) return {};
+  const float half_width = std::min(0.065f, 0.055f / aspect);
+  constexpr float half_height = 0.055f;
+  const float center_x = action == FrontendNavigation::kPrevious ? 0.5f - 3.0f * half_width :
+                         action == FrontendNavigation::kNext ? 0.5f + 3.0f * half_width :
+                         1.0f - 1.5f * half_width;
+  return {center_x - half_width, 0.92f - half_height,
+          center_x + half_width, 0.92f + half_height};
+}
+
 class FrontendTransaction {
  public:
   struct MoveResult {
