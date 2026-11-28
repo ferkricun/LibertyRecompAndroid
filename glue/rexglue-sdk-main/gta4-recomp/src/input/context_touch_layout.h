@@ -222,6 +222,8 @@ bool ContextTouchControlContains(const ContextTouchControl& control,
 bool ContextTouchLayoutEquivalent(const ContextTouchLayout& left,
                                   const ContextTouchLayout& right) noexcept;
 
+ContextTouchLayout BuildCutsceneSkipLayout(const ContextTouchViewport& viewport) noexcept;
+
 int32_t ContextTouchAxis(float displacement, float radius) noexcept;
 
 ContextTouchOverlayTransform BuildContextTouchOverlayTransform(const ContextTouchViewport& viewport,

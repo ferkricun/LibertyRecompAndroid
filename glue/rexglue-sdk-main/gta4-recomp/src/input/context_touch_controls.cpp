@@ -495,17 +495,8 @@ ContextTouchOverlaySnapshot SkipOverlay(const TouchContextViewport& viewport) {
   if (!viewport.valid || !viewport.focused || !std::isfinite(viewport.safe_width) ||
       !std::isfinite(viewport.safe_height) || viewport.safe_width <= 0 || viewport.safe_height <= 0) return s;
   s.visible = true;
-  s.layout.viewport = viewport;
-  s.layout.mode = ContextTouchMode::kOnFoot;
-  s.layout.opacity = 0.65f;
-  s.layout.control_count = 1;
-  auto& b = s.layout.controls[0];
-  b.radius = std::min(viewport.safe_width, viewport.safe_height) * 0.065f;
-  b.center_x = viewport.safe_x + viewport.safe_width - b.radius * 1.6f;
-  b.center_y = viewport.safe_y + viewport.safe_height - b.radius * 1.6f;
-  b.minimum_x = b.center_x - b.radius; b.maximum_x = b.center_x + b.radius;
-  b.minimum_y = b.center_y - b.radius; b.maximum_y = b.center_y + b.radius;
-  std::snprintf(b.label.data(), b.label.size(), "SKIP");
+  s.layout = BuildCutsceneSkipLayout(viewport);
+  s.visible = s.layout.control_count == 1;
   return s;
 }
 

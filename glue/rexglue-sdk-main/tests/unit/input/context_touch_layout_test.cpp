@@ -107,6 +107,24 @@ TEST_CASE("context touch layout is hidden for invalid presentation", "[input][to
   CHECK(BuildContextTouchLayout(M::kOnFoot, viewport, {}, {.contextual = true}).control_count == 0);
 }
 
+TEST_CASE("cutscene skip layout contains exactly one safe touch target", "[input][touch][layout]") {
+  auto viewport = TestViewport();
+  const auto layout = BuildCutsceneSkipLayout(viewport);
+  REQUIRE(layout.control_count == 1);
+  const auto& button = layout.controls[0];
+  CHECK(button.visible);
+  CHECK(std::string_view(button.label.data()) == "SKIP");
+  CHECK(ContextTouchControlContains(button, viewport, button.center_x, button.center_y));
+  CHECK_FALSE(ContextTouchControlContains(button, viewport, viewport.safe_x, viewport.safe_y));
+  CHECK(button.maximum_x <= viewport.safe_x + viewport.safe_width);
+  CHECK(button.maximum_y <= viewport.safe_y + viewport.safe_height);
+  viewport.focused = false;
+  CHECK(BuildCutsceneSkipLayout(viewport).control_count == 0);
+  viewport.focused = true;
+  viewport.safe_width = 0;
+  CHECK(BuildCutsceneSkipLayout(viewport).control_count == 0);
+}
+
 TEST_CASE("native pause and map never receive an overlay layout", "[input][touch][layout]") {
   for (const auto mode : {M::kFrontend, M::kMap}) {
     for (const bool contextual : {false, true}) {

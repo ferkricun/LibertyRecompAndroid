@@ -943,6 +943,25 @@ bool ContextTouchControlContains(const ContextTouchControl& control,
   return std::isfinite(radius) && radius > 0.0f && dx * dx + dy * dy <= radius * radius;
 }
 
+ContextTouchLayout BuildCutsceneSkipLayout(const ContextTouchViewport& viewport) noexcept {
+  ContextTouchLayout layout;
+  if (!viewport.valid || !viewport.focused || !std::isfinite(viewport.safe_width) ||
+      !std::isfinite(viewport.safe_height) || !std::isfinite(viewport.safe_x) ||
+      !std::isfinite(viewport.safe_y) || viewport.safe_width <= 0 || viewport.safe_height <= 0) return layout;
+  layout.viewport = viewport;
+  layout.mode = ContextTouchMode::kOnFoot;
+  layout.opacity = 0.65f;
+  layout.control_count = 1;
+  auto& b = layout.controls[0];
+  b.radius = std::min(viewport.safe_width, viewport.safe_height) * 0.065f;
+  b.center_x = viewport.safe_x + viewport.safe_width - b.radius * 1.6f;
+  b.center_y = viewport.safe_y + viewport.safe_height - b.radius * 1.6f;
+  b.minimum_x = b.center_x - b.radius; b.maximum_x = b.center_x + b.radius;
+  b.minimum_y = b.center_y - b.radius; b.maximum_y = b.center_y + b.radius;
+  b.label = {'S', 'K', 'I', 'P', '\0'};
+  return layout;
+}
+
 int32_t ContextTouchAxis(float displacement, float radius) noexcept {
   if (!std::isfinite(displacement) || !std::isfinite(radius) || radius <= 0.0f) {
     return 0;
