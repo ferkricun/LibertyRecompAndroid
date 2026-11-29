@@ -115,7 +115,8 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
       draw->AddCircleFilled(center, radius * 0.42f, IM_COL32(255, 255, 255, 120), 32);
     }
     using N = gta4::touch::FrontendNavigation;
-    for (const auto action : {N::kPrevious, N::kNext, N::kResume}) {
+    for (const auto action : {N::kPrevious, N::kNext, N::kResume, N::kMarker}) {
+      if (action == N::kMarker && !scene.map) continue;
       const auto b = gta4::touch::FrontendNavigationBounds(
           action, float(presentation.output_width) / presentation.output_height);
       if (!b.valid()) continue;
@@ -124,7 +125,7 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
       const float rounding = (hi.y - lo.y) * 0.24f;
       draw->AddRectFilled(lo, hi, IM_COL32(15, 18, 22, 190), rounding);
       draw->AddRect(lo, hi, IM_COL32(255, 255, 255, 190), rounding);
-      const char* label = action == N::kPrevious ? "<" : action == N::kNext ? ">" : "RESUME";
+      const char* label = action == N::kPrevious ? "<" : action == N::kNext ? ">" : action == N::kMarker ? "PIN" : "RESUME";
       auto* font = ImGui::GetFont();
       const float size = std::min(ImGui::GetFontSize(), (hi.y - lo.y) * 0.45f);
       const auto extent = font->CalcTextSizeA(size, hi.x - lo.x, 0.0f, label);
