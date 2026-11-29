@@ -5,6 +5,7 @@
 #include <fstream>
 #include <vector>
 #include <rex/input/absolute_pointer.h>
+#include <rex/logging.h>
 #include <rex/ui/image_decode.h>
 
 #include "gta4_touch_coordinator.h"
@@ -55,6 +56,8 @@ bool ContextTouchOverlay::ResolveIcon(void* context, std::string_view id, Contex
         }
       }
     }
+    if (texture) REXLOG_INFO("touch-icons: loaded {}", key);
+    else REXLOG_WARN("touch-icons: unavailable {}", (self.icon_directory_ / (key + ".png")).string());
     found = self.icons_.emplace(key, std::move(texture)).first;
   }
   if (!found->second) return false;

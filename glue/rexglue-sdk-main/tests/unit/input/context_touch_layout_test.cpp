@@ -145,7 +145,7 @@ TEST_CASE("on foot controls use native actions for the observed combat state", "
     CHECK(VisibleAction(layout, A::kCamera).kind == K::kLookSurface);
     CheckButton(layout, A::kRunSprint, X_INPUT_GAMEPAD_A);
     CheckButton(layout, A::kJumpClimb, X_INPUT_GAMEPAD_X);
-    CheckTrigger(layout, A::kFire, 2);
+    CheckButton(layout, A::kFire, X_INPUT_GAMEPAD_B);
     CHECK(std::string_view(VisibleAction(layout, A::kFire).label.data()) == "ATTACK");
     const auto* enter = FindAction(layout, A::kContext);
     REQUIRE(enter);
@@ -338,7 +338,7 @@ TEST_CASE("an accepted analogue prompt exposes both script sticks", "[input][tou
                             ContextTouchLayoutOptions{.phone_visible = true},
                             ContextTouchLayoutOptions{.melee = true}}) {
     const auto on_foot = SemanticLayout(M::kOnFoot, options, accepted);
-    if (options.melee) CheckButton(on_foot, A::kFire, X_INPUT_GAMEPAD_B);
+    if (options.melee || (!options.armed && !options.phone_visible)) CheckButton(on_foot, A::kFire, X_INPUT_GAMEPAD_B);
     else CheckTrigger(on_foot, A::kFire, 2);
     CHECK(VisibleAction(on_foot, A::kActivityRightStick).kind == K::kRightStick);
   }

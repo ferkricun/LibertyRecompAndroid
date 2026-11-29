@@ -430,17 +430,19 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
         primary(A::kRunSprint, "BLOCK", X_INPUT_GAMEPAD_A, 0, 3);
       } else if (options.armed || options.aiming || options.in_cover) {
         primary(A::kFire, options.armed ? "FIRE" : "ATTACK",
-                options.armed ? 0 : X_INPUT_GAMEPAD_B, options.armed ? 2 : 0, 0, V::kLButton);
+                (options.armed || options.phone_visible || mode == ContextTouchMode::kPhone) ? 0 : X_INPUT_GAMEPAD_B,
+                (options.armed || options.phone_visible || mode == ContextTouchMode::kPhone) ? 2 : 0, 0, V::kLButton);
         primary(A::kAim, "AIM", 0, 1, 1, V::kRButton);
         primary(A::kCover, options.in_cover ? "EXIT COVER" : "COVER", X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, 2, V::kQ);
-        primary(A::kReload, "RELOAD", X_INPUT_GAMEPAD_B, 0, 3, V::kR);
+        if (options.armed) primary(A::kReload, "RELOAD", X_INPUT_GAMEPAD_B, 0, 3, V::kR);
         if (!options.phone_visible && mode == ContextTouchMode::kOnFoot) {
           primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 5, V::kShift);
           primary(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, 6, V::kSpace);
         }
       } else {
         // Use the native melee punch button even before a melee task is active.
-        primary(A::kFire, "ATTACK", X_INPUT_GAMEPAD_B, 0, 0, V::kLButton);
+        const bool phone = options.phone_visible || mode == ContextTouchMode::kPhone;
+        primary(A::kFire, "ATTACK", phone ? 0 : X_INPUT_GAMEPAD_B, phone ? 2 : 0, 0, V::kLButton);
         primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 3, V::kShift);
         primary(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, 2, V::kSpace);
         primary(A::kAim, "AIM", 0, 1, 1, V::kRButton);

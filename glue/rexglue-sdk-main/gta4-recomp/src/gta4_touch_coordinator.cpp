@@ -86,6 +86,7 @@ enum class Action : uint32_t {
 };
 
 struct FrontendGeometry {
+  uint32_t screen = UINT32_MAX;
   std::vector<FrontendRow> rows;
   uint64_t generation = 1;
 };
@@ -118,6 +119,7 @@ struct VirtualKeySnapshot {
 };
 
 struct RowCapture {
+  uint32_t screen = UINT32_MAX;
   uint32_t channel_object = 0;
   std::vector<FrontendRow> rows;
   bool active = false;
@@ -246,8 +248,9 @@ GTA4TouchExtension ReadExtension() noexcept {
   return g_extension;
 }
 
-FrontendGeometry ReadFrontendGeometry() {
+FrontendGeometry ReadFrontendGeometry(uint32_t screen) {
   std::lock_guard lock(g_geometry_mutex);
+  if (g_frontend_geometry.screen != screen) return {};
   return g_frontend_geometry;
 }
 
@@ -256,7 +259,7 @@ RadarGeometry ReadRadarGeometry() noexcept {
   return g_radar_geometry;
 }
 
-void PublishFrontendGeometry(std::vector<FrontendRow> rows) {
+void PublishFrontendGeometry(uint32_t screen, std::vector<FrontendRow> rows) {
   std::sort(rows.begin(), rows.end(), [](const FrontendRow& left, const FrontendRow& right) {
     if (left.channel != right.channel) {
       return left.channel < right.channel;
@@ -269,9 +272,10 @@ void PublishFrontendGeometry(std::vector<FrontendRow> rows) {
              rows.end());
 
   std::lock_guard lock(g_geometry_mutex);
-  if (gta4::touch::SameFrontendRows(g_frontend_geometry.rows, rows)) {
+  if (g_frontend_geometry.screen == screen && gta4::touch::SameFrontendRows(g_frontend_geometry.rows, rows)) {
     return;
   }
+  g_frontend_geometry.screen = screen;
   g_frontend_geometry.rows = std::move(rows);
   ++g_frontend_geometry.generation;
   if (REXCVAR_GET(gta4_touch_trace)) {
@@ -652,7 +656,7 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
   g_replay.map_active = map_active && !editor_captures;
   g_replay.context_controls_active = context_controls_active;
   const FrontendGeometry frontend =
-      frontend_navigation_active ? ReadFrontendGeometry() : FrontendGeometry{};
+      frontend_navigation_active ? ReadFrontendGeometry(screen) : FrontendGeometry{};
   const RadarGeometry radar = gameplay_active ? ReadRadarGeometry() : RadarGeometry{};
   UpdateWeaponGeometry(touch_context, gameplay_active &&
       gta4::input::ContextTouchWeaponCycleAdmitted());
@@ -901,12 +905,13 @@ void GTA4_TouchCaptureFrontendDraw(PPCContext& context, uint8_t* base,
   g_row_capture = {};
   if (context.r3.u32 == kFrontendChannel) {
     g_row_capture.active = true;
+    g_row_capture.screen = LoadU32(base, kCurrentScreenAddress);
     g_row_capture.channel_object =
         LoadU32(base, kFrontendChannelTableAddress + context.r3.u32 * sizeof(uint32_t));
   }
   draw_function(context, base);
   if (g_row_capture.active) {
-    PublishFrontendGeometry(std::move(g_row_capture.rows));
+    PublishFrontendGeometry(g_row_capture.screen, std::move(g_row_capture.rows));
   }
   g_row_capture = std::move(previous);
 }
