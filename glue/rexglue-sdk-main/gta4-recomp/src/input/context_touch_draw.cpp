@@ -171,7 +171,9 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
       const bool right = control.kind == ContextTouchControlKind::kRightStick;
       const float x = std::clamp(right ? (input ? input->right_x : 0.0f) : (input ? input->movement_x : 0.0f), -255.0f, 255.0f) / 255.0f;
       const float y = std::clamp(right ? (input ? input->right_y : 0.0f) : (input ? input->movement_y : 0.0f), -255.0f, 255.0f) / 255.0f;
-      const ImVec2 thumb(center.x + x * radius * 0.55f, center.y + y * radius * 0.55f);
+      const float magnitude = std::max(1.0f, std::hypot(x, y));
+      const ImVec2 thumb(center.x + x / magnitude * radius * 0.55f,
+                         center.y + y / magnitude * radius * 0.55f);
       if (!draw_texture("joystick_base", center, radius, active ? 255.0f : 210.0f)) {
         draw->AddCircleFilled(center, radius, active ? color(255, 255, 255, 100.0f)
                                                    : color(12, 18, 27, 95.0f), 48);
@@ -182,19 +184,16 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
         draw->AddCircleFilled(thumb, radius * 0.34f, color(255,255,255,210.0f), 32);
       continue; // Keep the moving thumb unobstructed by a static icon or label.
     }
-    ContextTouchIcon icon;
-    bool has_icon = false;
-    if (resolver && control.icon_id[0]) {
-      has_icon = resolver(icon_context, control.icon_id.data(), &icon) && icon.texture &&
-                 std::isfinite(icon.aspect) && icon.aspect > 0.0f;
-    }
-    if (has_icon) {
-      const float bound = radius;
-      const float half_width = icon.aspect >= 1.0f ? bound : bound * icon.aspect;
-      const float half_height = icon.aspect >= 1.0f ? bound / icon.aspect : bound;
-      draw->AddImage(icon.texture, ImVec2(center.x - half_width, center.y - half_height),
-                     ImVec2(center.x + half_width, center.y + half_height), icon.uv_min,
-                     icon.uv_max, color(255, 255, 255, active ? 255.0f : 210.0f));
+    if (control.icon_id[0] &&
+        draw_texture(control.icon_id.data(), center, radius, active ? 255.0f : 210.0f)) {
+      using A = TouchAction;
+      if (control.action == A::kRadioPrevious || control.action == A::kRadioNext) {
+        const char* sign = control.action == A::kRadioPrevious ? "-" : "+";
+        const float size = radius * 0.48f;
+        const ImVec2 pos(center.x + radius * 0.40f, center.y + radius * 0.32f);
+        draw->AddText(font, size, ImVec2(pos.x+1,pos.y+1), color(0,0,0,255.0f), sign);
+        draw->AddText(font, size, pos, color(255,255,255,255.0f), sign);
+      }
       continue;
     }
     draw->AddCircleFilled(center, radius, active ? color(255, 255, 255, 100.0f)
