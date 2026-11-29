@@ -22,6 +22,7 @@
 #include <rex/logging.h>
 
 #include "gta4_init.h"
+#include "gta4_input_action_routing.h"
 #include "gta4_map_pan_policy.h"
 #include "gta4_touch_policy.h"
 #include "input/gamepad_touch_overlay.h"
@@ -42,6 +43,9 @@ using rex::input::AbsolutePointerEvent;
 using rex::input::AbsolutePointerPhase;
 
 constexpr uint32_t kMapScreen = 3;
+// Retail IS_PAUSE_MENU_ACTIVE, shared with keyboard input routing.
+constexpr uint32_t kPauseMenuVisibleAddress = 0x82BFA144;
+constexpr uint32_t kPauseMenuTransitionAddress = 0x82BFA13C;
 constexpr uint32_t kCurrentScreenAddress = 0x82BFA124;
 constexpr uint32_t kMapZoomLevelAddress = 0x82BF9D88;
 constexpr uint32_t kMapZoomMinimum = 0;
@@ -309,6 +313,12 @@ Point NormalizedPoint(const AbsolutePointerEvent& event) noexcept {
 }
 
 bool FrontendActive(PPCContext& context, uint8_t* base) {
+  const bool pause_visible = LoadU8(base, kPauseMenuVisibleAddress) != 0;
+  if (pause_visible) {
+    return gta4::input::RetailPauseMenuActive(
+        pause_visible, LoadU32(base, kPauseMenuTransitionAddress));
+  }
+  // Other frontend widgets retain their original activation check.
   PPCContext nested = context;
   nested.r3.u32 = kFrontendChannel;
   __imp__sub_8224EEF8(nested, base);
