@@ -409,8 +409,7 @@ void ProcessMapEvent(const AbsolutePointerEvent& event, uint64_t epoch) {
       break;
   }
   const gta4::input::MapPanAction action = AccumulateMapOutput(output, event);
-  if (REXCVAR_GET(gta4_touch_trace) &&
-      (output.consumed || output.cancelled || output.waypoint || output.zoom_steps)) {
+  if (output.consumed || output.cancelled || output.waypoint || output.zoom_steps) {
     REXLOG_INFO(
         "gta4-touch: epoch={} event={} pointer={} generation={} owner=map phase={} "
         "pointer-pan={:.7g},{:.7g} action={}/{} accumulated={}/{} zoom-steps={} "
@@ -773,6 +772,17 @@ void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base, uint32_t
     g_replay.accept = false;
   }
 
+  if (g_replay.map_active && (g_replay.map_x || g_replay.map_y)) {
+    REXLOG_WARN("touch-map-axis: epoch={} replay_epoch={} enabled={} control={:08X} user={} expected={} x={} y={} type={}/{} before={}/{} nav={}",
+                epoch, g_replay.epoch, touch_replay_enabled, control,
+                LoadU32(base, control + 3412), g_replay.input_user,
+                g_replay.map_x, g_replay.map_y,
+                LoadU8(base, ActionAddress(control, Action::kMapX)),
+                LoadU8(base, ActionAddress(control, Action::kMapY)),
+                LoadU8(base, ActionAddress(control, Action::kMapX) + kActionCurrentOffset),
+                LoadU8(base, ActionAddress(control, Action::kMapY) + kActionCurrentOffset),
+                controller_navigation);
+  }
   bool changed = false;
   if (touch_replay_enabled) {
     if (g_replay.map_active) {
