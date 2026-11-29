@@ -157,6 +157,21 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
       }
       continue;
     }
+    ContextTouchIcon icon;
+    bool has_icon = false;
+    if (resolver && control.icon_id[0]) {
+      has_icon = resolver(icon_context, control.icon_id.data(), &icon) && icon.texture &&
+                 std::isfinite(icon.aspect) && icon.aspect > 0.0f;
+    }
+    if (has_icon) {
+      const float bound = radius;
+      const float half_width = icon.aspect >= 1.0f ? bound : bound * icon.aspect;
+      const float half_height = icon.aspect >= 1.0f ? bound / icon.aspect : bound;
+      draw->AddImage(icon.texture, ImVec2(center.x - half_width, center.y - half_height),
+                     ImVec2(center.x + half_width, center.y + half_height), icon.uv_min,
+                     icon.uv_max, color(255, 255, 255, active ? 255.0f : 210.0f));
+      continue;
+    }
     draw->AddCircleFilled(center, radius, active ? color(255, 255, 255, 100.0f)
                                                : color(12, 18, 27, 95.0f), 48);
     draw->AddCircle(center, radius, color(255, 255, 255, active ? 245.0f : 155.0f), 48,
@@ -170,20 +185,7 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
                             radius * 0.34f, color(255, 255, 255, 210.0f), 32);
       continue; // Keep the moving thumb unobstructed by a static icon or label.
     }
-    ContextTouchIcon icon;
-    bool has_icon = false;
-    if (resolver && control.icon_id[0]) {
-      has_icon = resolver(icon_context, control.icon_id.data(), &icon) && icon.texture &&
-                 std::isfinite(icon.aspect) && icon.aspect > 0.0f;
-    }
-    if (has_icon) {
-      const float bound = radius * 0.62f;
-      const float half_width = icon.aspect >= 1.0f ? bound : bound * icon.aspect;
-      const float half_height = icon.aspect >= 1.0f ? bound / icon.aspect : bound;
-      draw->AddImage(icon.texture, ImVec2(center.x - half_width, center.y - half_height),
-                     ImVec2(center.x + half_width, center.y + half_height), icon.uv_min,
-                     icon.uv_max, color(255, 255, 255, 255.0f));
-    } else if (DrawMobileGlyph(draw, control, center, radius, color(255,255,255,255.0f),
+    if (DrawMobileGlyph(draw, control, center, radius, color(255,255,255,255.0f),
                                color(0,0,0,240.0f))) {
       continue;
     } else if (control.label[0]) {
