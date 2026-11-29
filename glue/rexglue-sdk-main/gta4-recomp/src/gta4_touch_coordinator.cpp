@@ -154,6 +154,14 @@ gta4::touch::TapTransaction g_weapon_transaction;
 RadarGeometry g_weapon_geometry;
 uint64_t g_weapon_context_generation = 0;
 gta4::touch::MapGesture g_map_gesture;
+std::optional<uint64_t> g_map_stick_pointer;
+uint64_t g_map_stick_generation = 0;
+int32_t g_map_stick_x = 0, g_map_stick_y = 0;
+
+void ResetMapStick() {
+  g_map_stick_pointer.reset();
+  g_map_stick_x = g_map_stick_y = 0;
+}
 ReplaySnapshot g_replay;
 bool g_context_controls_were_active = false;
 std::atomic<bool> g_title_input_owned{false};
@@ -390,6 +398,31 @@ bool ProcessNavigationEvent(const AbsolutePointerEvent& event, uint32_t screen) 
   return true;
 }
 
+bool ProcessMapStick(const AbsolutePointerEvent& event) {
+  if (event.output_width <= 0 || event.output_height <= 0) return false;
+  const Point p = NormalizedPoint(event);
+  const float aspect = event.output_width / event.output_height;
+  const float dx = (p.x - 0.12f) * aspect / 0.11f;
+  const float dy = (p.y - 0.78f) / 0.11f;
+  if (event.phase == AbsolutePointerPhase::kDown) {
+    if (g_map_stick_pointer || std::hypot(dx, dy) > 1.0f) return false;
+    g_map_stick_pointer = event.pointer_id;
+    g_map_stick_generation = event.generation;
+  }
+  if (!g_map_stick_pointer || *g_map_stick_pointer != event.pointer_id) return false;
+  if (event.generation != g_map_stick_generation ||
+      event.phase == AbsolutePointerPhase::kUp ||
+      event.phase == AbsolutePointerPhase::kCancel) {
+    ResetMapStick();
+    return true;
+  }
+  const float length = std::hypot(dx, dy);
+  const float gain = length > 0.15f ? std::min(1.0f, (length - 0.15f) / 0.85f) / length : 0.0f;
+  g_map_stick_x = static_cast<int32_t>(std::lround(dx * gain * 255));
+  g_map_stick_y = static_cast<int32_t>(std::lround(dy * gain * 255));
+  return true;
+}
+
 void ProcessMapEvent(const AbsolutePointerEvent& event, uint64_t epoch) {
   MapGestureOutput output;
   const Point point{event.x, event.y};
@@ -547,6 +580,7 @@ void ResetTransactions() noexcept {
   g_minimap_transaction.Reset();
   g_weapon_transaction.Reset();
   g_map_gesture.Reset();
+  ResetMapStick();
 }
 
 void ApplyMapZoom(uint8_t* base, uint64_t epoch) noexcept {
@@ -698,6 +732,7 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
     }
     if (navigation_buttons_active && ProcessNavigationEvent(event, screen)) continue;
     if (map_active) {
+      if (ProcessMapStick(event)) continue;
       // A contact starting on a selectable native row belongs to the menu,
       // not the map. Keep ownership until release or cancellation.
       const bool row_contact = g_frontend_transaction.active() &&
@@ -727,6 +762,12 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
     }
   }
 
+  if (map_active) {
+    g_replay.map_x = g_map_stick_x;
+    g_replay.map_y = g_map_stick_y;
+  } else {
+    ResetMapStick();
+  }
   ApplyMapZoom(base, epoch);
   if (context_controls_active) {
     g_context_controls_were_active = true;
