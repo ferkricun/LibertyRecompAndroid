@@ -1950,11 +1950,6 @@ void ApplyMapEpoch(const PPCContext& entry_context, uint8_t* base) {
     return;
   }
 
-  // Replay touch pan and accept on the exact control consumed by the map.
-  PPCContext touch_context = entry_context;
-  GTA4_TouchObserveControlReplay(touch_context, base, control, entry_context.lr,
-                                epoch.sequence);
-
   const bool waypoint = IsPressed(epoch, VirtualKey::kRButton);
   const bool dragging = IsDown(epoch.state, VirtualKey::kLButton);
   bool changed = false;
@@ -2495,6 +2490,14 @@ extern "C" void sub_82252488(PPCContext& ctx, uint8_t* base) {
   if (ctx.r3.u32) {
     gta4::input::ApplyMapEpoch(entry_context, base);
   }
+  // Touch has its own admission and epoch; do not gate it on mouse input.
+  PPCContext touch_context = entry_context;
+  touch_context.r3.u32 = 1;
+  __imp__sub_821B42B8(touch_context, base);
+  const uint32_t touch_control = touch_context.r3.u32;
+  touch_context = entry_context;
+  GTA4_TouchObserveControlReplay(touch_context, base, touch_control,
+                                 entry_context.lr, GTA4_TouchCurrentEpoch());
   __imp__sub_82252488(ctx, base);
 }
 
