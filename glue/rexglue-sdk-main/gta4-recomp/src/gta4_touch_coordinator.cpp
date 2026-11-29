@@ -625,6 +625,22 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
   const bool controls_active = rex::input::TouchControlsActive();
   const bool title_input_owned = GTA4_TouchTitleInputOwned();
   const bool editor_captures = gta4::input::ContextTouchEditorCapturesInput();
+
+  // Report transitions only: useful even when the paused frontend rejects input.
+  const std::array<uint32_t, 11> diagnostic_state{
+      screen, frontend_active, map_active, touch_context.valid,
+      touch_context.input_user_known, touch_context.loading, touch_context.cutscene,
+      pointer_input_active, controls_active, title_input_owned, editor_captures};
+  static std::optional<std::array<uint32_t, 11>> previous_diagnostic_state;
+  if (previous_diagnostic_state != diagnostic_state) {
+    previous_diagnostic_state = diagnostic_state;
+    REXLOG_WARN("touch-menu: screen={} frontend={} map={} valid={} user_known={} "
+                "loading={} cutscene={} pointer={} controls={} title={} editor={}",
+                screen, frontend_active, map_active, touch_context.valid,
+                touch_context.input_user_known, touch_context.loading, touch_context.cutscene,
+                pointer_input_active, controls_active, title_input_owned, editor_captures);
+  }
+
   // Native menu rows stay directly touchable when the gameplay overlay is
   // Off, including the native setting needed to turn it back on. Focus and
   // host/title modal ownership still gate every guest pointer transaction.
