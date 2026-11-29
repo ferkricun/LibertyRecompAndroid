@@ -358,7 +358,7 @@ gta4::input::MapPanAction AccumulateMapOutput(const MapGestureOutput& output,
   g_replay.map_x = std::clamp(g_replay.map_x + action.horizontal, -255, 255);
   g_replay.map_y = std::clamp(g_replay.map_y + action.vertical, -255, 255);
   g_replay.zoom_steps += output.zoom_steps;
-  g_replay.accept |= output.waypoint;
+  // Waypoints are explicitly requested by the map marker button.
   return action;
 }
 
@@ -370,7 +370,8 @@ bool ProcessNavigationEvent(const AbsolutePointerEvent& event, uint32_t screen) 
   if (event.phase == AbsolutePointerPhase::kDown) {
     if (!std::isfinite(event.output_width) || !std::isfinite(event.output_height) ||
         event.output_width <= 0 || event.output_height <= 0) return false;
-    for (const auto action : {Navigation::kPrevious, Navigation::kNext, Navigation::kResume}) {
+    for (const auto action : {Navigation::kPrevious, Navigation::kNext, Navigation::kResume, Navigation::kMarker}) {
+      if (action == Navigation::kMarker && screen != kMapScreen) continue;
       const auto bounds = gta4::touch::FrontendNavigationBounds(
           action, event.output_width / event.output_height);
       if (!bounds.contains(point)) continue;
@@ -391,6 +392,7 @@ bool ProcessNavigationEvent(const AbsolutePointerEvent& event, uint32_t screen) 
       g_replay.previous |= g_navigation_action == Navigation::kPrevious;
       g_replay.next |= g_navigation_action == Navigation::kNext;
       g_replay.pause |= g_navigation_action == Navigation::kResume;
+      g_replay.accept |= g_navigation_action == Navigation::kMarker;
     }
   } else {
     g_navigation_transaction.Reset();
