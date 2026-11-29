@@ -409,7 +409,8 @@ void ProcessMapEvent(const AbsolutePointerEvent& event, uint64_t epoch) {
       break;
   }
   const gta4::input::MapPanAction action = AccumulateMapOutput(output, event);
-  if (output.consumed || output.cancelled || output.waypoint || output.zoom_steps) {
+  if (REXCVAR_GET(gta4_touch_trace) &&
+      (output.consumed || output.cancelled || output.waypoint || output.zoom_steps)) {
     REXLOG_INFO(
         "gta4-touch: epoch={} event={} pointer={} generation={} owner=map phase={} "
         "pointer-pan={:.7g},{:.7g} action={}/{} accumulated={}/{} zoom-steps={} "
@@ -635,20 +636,7 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
   const bool title_input_owned = GTA4_TouchTitleInputOwned();
   const bool editor_captures = gta4::input::ContextTouchEditorCapturesInput();
 
-  // Report transitions only: useful even when the paused frontend rejects input.
-  const std::array<uint32_t, 11> diagnostic_state{
-      screen, frontend_active, map_active, touch_context.valid,
-      touch_context.input_user_known, touch_context.loading, touch_context.cutscene,
-      pointer_input_active, controls_active, title_input_owned, editor_captures};
-  static std::optional<std::array<uint32_t, 11>> previous_diagnostic_state;
-  if (previous_diagnostic_state != diagnostic_state) {
-    previous_diagnostic_state = diagnostic_state;
-    REXLOG_WARN("touch-menu: screen={} frontend={} map={} valid={} user_known={} "
-                "loading={} cutscene={} pointer={} controls={} title={} editor={}",
-                screen, frontend_active, map_active, touch_context.valid,
-                touch_context.input_user_known, touch_context.loading, touch_context.cutscene,
-                pointer_input_active, controls_active, title_input_owned, editor_captures);
-  }
+
 
   // Native menu rows stay directly touchable when the gameplay overlay is
   // Off, including the native setting needed to turn it back on. Focus and
@@ -765,24 +753,15 @@ void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base, uint32_t
       ReadAction(base, control, Action::kFrontendUp) ||
       ReadAction(base, control, Action::kFrontendLeft) ||
       ReadAction(base, control, Action::kFrontendRight);
-  if (controller_navigation && touch_replay_enabled && g_replay.frontend_active) {
+  if (controller_navigation && touch_replay_enabled && g_replay.frontend_active &&
+      !g_replay.previous && !g_replay.next) {
     ResetTransactions();
     // Navigation observed during the same immutable replay wins over a touch
     // selection, including a complete Down+Up transaction drained this poll.
     g_replay.accept = false;
   }
 
-  if (g_replay.map_active && (g_replay.map_x || g_replay.map_y)) {
-    REXLOG_WARN("touch-map-axis: epoch={} replay_epoch={} enabled={} control={:08X} user={} expected={} x={} y={} type={}/{} before={}/{} nav={}",
-                epoch, g_replay.epoch, touch_replay_enabled, control,
-                LoadU32(base, control + 3412), g_replay.input_user,
-                g_replay.map_x, g_replay.map_y,
-                LoadU8(base, ActionAddress(control, Action::kMapX)),
-                LoadU8(base, ActionAddress(control, Action::kMapY)),
-                LoadU8(base, ActionAddress(control, Action::kMapX) + kActionCurrentOffset),
-                LoadU8(base, ActionAddress(control, Action::kMapY) + kActionCurrentOffset),
-                controller_navigation);
-  }
+
   bool changed = false;
   if (touch_replay_enabled) {
     if (g_replay.map_active) {
