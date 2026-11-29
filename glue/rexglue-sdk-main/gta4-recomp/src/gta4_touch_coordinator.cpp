@@ -220,56 +220,6 @@ bool MergeSignedAction(uint8_t* base, uint32_t control, Action action,
   return true;
 }
 
-// Invert the retail centered-axis response only for touchscreen map motion.
-bool MergeTouchMapAxis(PPCContext& context, uint8_t* base, uint32_t control,
-                       Action action, int32_t requested) {
-#if defined(GTA4_TOUCH_LEGACY_HOST)
-  return MergeSignedAction(base, control, action, requested);
-#else
-  if (!requested || !control) return false;
-  const uint32_t address = ActionAddress(control, action);
-  const uint8_t polarity = LoadU8(base, address);
-  const uint8_t current = LoadU8(base, address + kActionCurrentOffset);
-  // The retail decoder reads the first and third bytes of its packed r3.
-  const auto decode = [&](uint8_t magnitude) {
-    PPCContext nested = context;
-    nested.r3.u64 = uint64_t{magnitude} << 40;
-    nested.r4.u64 = 0;
-    __imp__sub_822B7958(nested, base);
-    return nested.r3.s32;
-  };
-  static thread_local const uint8_t* table_base = nullptr;
-  static thread_local std::array<int32_t, 256> response{};
-  if (table_base != base) {
-    for (unsigned i = 0; i < response.size(); ++i)
-      response[i] = decode(static_cast<uint8_t>(i));
-    table_base = base;
-  }
-  const int32_t endpoint = requested > 0 ? response.back() : response.front();
-  if ((requested > 0 && endpoint <= 0) || (requested < 0 && endpoint >= 0))
-    return MergeSignedAction(base, control, action, requested);
-  const double target = double(endpoint) *
-      std::min(255, std::abs(requested)) / 255.0;
-  const int32_t existing = response[polarity ^ current];
-  if (existing != 0 && std::abs(double(existing)) >= std::abs(target))
-    return false;
-  unsigned best = 128;
-  double error = std::numeric_limits<double>::infinity();
-  for (unsigned i = 0; i < response.size(); ++i) {
-    if ((requested > 0 && response[i] <= 0) ||
-        (requested < 0 && response[i] >= 0)) continue;
-    const double candidate = std::abs(double(response[i]) - target);
-    if (candidate < error) { error = candidate; best = i; }
-  }
-  if (!std::isfinite(error))
-    return MergeSignedAction(base, control, action, requested);
-  const uint8_t encoded = polarity ^ static_cast<uint8_t>(best);
-  if (encoded == current) return false;
-  StoreU8(base, address + kActionCurrentOffset, encoded);
-  return true;
-#endif
-}
-
 bool RectNearlyEqual(const Rect& left, const Rect& right) noexcept {
   if (left.valid() != right.valid()) {
     return false;
@@ -836,8 +786,8 @@ void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base, uint32_t
   bool changed = false;
   if (touch_replay_enabled) {
     if (g_replay.map_active) {
-      changed |= MergeTouchMapAxis(context, base, control, Action::kMapX, g_replay.map_x);
-      changed |= MergeTouchMapAxis(context, base, control, Action::kMapY, g_replay.map_y);
+      changed |= MergeSignedAction(base, control, Action::kMapX, g_replay.map_x);
+      changed |= MergeSignedAction(base, control, Action::kMapY, g_replay.map_y);
     }
     if (g_replay.frontend_active || g_replay.map_active) {
       changed |= MergeButton(base, control, Action::kFrontendLeft, g_replay.previous ? kPressed : 0);
