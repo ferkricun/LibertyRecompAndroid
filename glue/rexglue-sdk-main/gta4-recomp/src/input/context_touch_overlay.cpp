@@ -107,6 +107,13 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
     const float y = presentation.physical_output_y * sy;
     if (!(w > 0 && h > 0)) return false;
     auto* draw = ImGui::GetForegroundDrawList();
+    if (scene.map) {
+      const ImVec2 center(x + 0.12f * w, y + 0.78f * h);
+      const float radius = 0.11f * h;
+      draw->AddCircleFilled(center, radius, IM_COL32(15, 18, 22, 150), 48);
+      draw->AddCircle(center, radius, IM_COL32(255, 255, 255, 190), 48, 2.0f);
+      draw->AddCircleFilled(center, radius * 0.42f, IM_COL32(255, 255, 255, 120), 32);
+    }
     using N = gta4::touch::FrontendNavigation;
     for (const auto action : {N::kPrevious, N::kNext, N::kResume}) {
       const auto b = gta4::touch::FrontendNavigationBounds(
