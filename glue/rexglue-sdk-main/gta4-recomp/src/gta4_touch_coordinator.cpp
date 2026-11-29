@@ -777,6 +777,13 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
   FreezeVirtualKeys(extension, epoch, context_controls_active);
 }
 
+int GTA4_TouchTakePauseTabDirection(uint64_t epoch) {
+  if (g_replay.epoch != epoch || !g_replay.frontend_active) return 0;
+  const int direction = int(g_replay.next) - int(g_replay.previous);
+  g_replay.previous = g_replay.next = false;
+  return direction;
+}
+
 void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base, uint32_t control,
                                     uint32_t caller, uint64_t epoch) {
   if (!base || !control || uint64_t{control} + 3412 + sizeof(uint32_t) >
