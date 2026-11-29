@@ -157,10 +157,12 @@ gta4::touch::MapGesture g_map_gesture;
 std::optional<uint64_t> g_map_stick_pointer;
 uint64_t g_map_stick_generation = 0;
 int32_t g_map_stick_x = 0, g_map_stick_y = 0;
+std::atomic<uint32_t> g_map_stick_visual{0};
 
 void ResetMapStick() {
   g_map_stick_pointer.reset();
   g_map_stick_x = g_map_stick_y = 0;
+  g_map_stick_visual.store(0, std::memory_order_relaxed);
 }
 ReplaySnapshot g_replay;
 bool g_context_controls_were_active = false;
@@ -422,6 +424,8 @@ bool ProcessMapStick(const AbsolutePointerEvent& event) {
   const float gain = length > 0.15f ? std::min(1.0f, (length - 0.15f) / 0.85f) / length : 0.0f;
   g_map_stick_x = static_cast<int32_t>(std::lround(dx * gain * 255));
   g_map_stick_y = static_cast<int32_t>(std::lround(dy * gain * 255));
+  g_map_stick_visual.store((uint32_t(g_map_stick_x + 255) << 10) |
+      uint32_t(g_map_stick_y + 255) | (1u << 20), std::memory_order_relaxed);
   return true;
 }
 
@@ -777,6 +781,10 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
   FreezeVirtualKeys(extension, epoch, context_controls_active);
 }
 
+uint32_t GTA4_TouchMapStickVisual() noexcept {
+  return g_map_stick_visual.load(std::memory_order_relaxed);
+}
+
 int GTA4_TouchTakePauseTabDirection(uint64_t epoch) {
   if (g_replay.epoch != epoch || !g_replay.frontend_active) return 0;
   const int direction = int(g_replay.next) - int(g_replay.previous);
@@ -819,8 +827,8 @@ void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base, uint32_t
       changed |= MergeSignedAction(base, control, Action::kMapY, g_replay.map_y);
     }
     if (g_replay.frontend_active || g_replay.map_active) {
-      changed |= MergeButton(base, control, Action::kFrontendLeft, g_replay.previous ? kPressed : 0);
-      changed |= MergeButton(base, control, Action::kFrontendRight, g_replay.next ? kPressed : 0);
+
+
     }
     changed |= MergeButton(base, control, Action::kFrontendAccept,
                            g_replay.accept ? kPressed : 0);
