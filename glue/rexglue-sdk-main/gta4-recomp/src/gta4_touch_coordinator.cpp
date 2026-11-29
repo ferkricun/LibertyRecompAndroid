@@ -637,7 +637,7 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
     return;
   }
 
-  const bool frontend_navigation_active = frontend_active && !map_active && !editor_captures;
+  const bool frontend_navigation_active = frontend_active && !editor_captures;
   const bool navigation_buttons_active = frontend_active && !editor_captures &&
       controls_active && touch_context.valid && touch_context.input_user_known &&
       !touch_context.loading && !touch_context.cutscene;
@@ -681,7 +681,18 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
     }
     if (navigation_buttons_active && ProcessNavigationEvent(event, screen)) continue;
     if (map_active) {
-      ProcessMapEvent(event, epoch);
+      // A contact starting on a selectable native row belongs to the menu,
+      // not the map. Keep ownership until release or cancellation.
+      const bool row_contact = g_frontend_transaction.active() &&
+          g_frontend_transaction.pointer_id() == event.pointer_id;
+      const bool row_down = event.phase == AbsolutePointerPhase::kDown &&
+          !g_frontend_transaction.active() &&
+          gta4::touch::HitTestFrontendRow(frontend.rows, NormalizedPoint(event)).has_value();
+      if (frontend_navigation_active && (row_contact || row_down)) {
+        ProcessFrontendEvent(context, base, event, epoch, frontend);
+      } else {
+        ProcessMapEvent(event, epoch);
+      }
       continue;
     }
     if (frontend_navigation_active) {
