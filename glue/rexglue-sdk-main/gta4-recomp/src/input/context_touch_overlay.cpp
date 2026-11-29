@@ -15,6 +15,8 @@
 #include "input/context_touch_settings.h"
 #include "input/gamepad_touch_overlay.h"
 
+uint32_t GTA4_TouchMapStickVisual() noexcept;
+
 namespace gta4::input {
 
 ContextTouchOverlay::ContextTouchOverlay(rex::ui::ImGuiDrawer* drawer,
@@ -112,7 +114,13 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
       const float radius = 0.11f * h;
       draw->AddCircleFilled(center, radius, IM_COL32(15, 18, 22, 150), 48);
       draw->AddCircle(center, radius, IM_COL32(255, 255, 255, 190), 48, 2.0f);
-      draw->AddCircleFilled(center, radius * 0.42f, IM_COL32(255, 255, 255, 120), 32);
+      const uint32_t stick = GTA4_TouchMapStickVisual();
+      ImVec2 thumb = center;
+      if (stick & (1u << 20)) {
+        thumb.x += radius * 0.58f * (int((stick >> 10) & 1023u) - 255) / 255.0f;
+        thumb.y += radius * 0.58f * (int(stick & 1023u) - 255) / 255.0f;
+      }
+      draw->AddCircleFilled(thumb, radius * 0.42f, IM_COL32(255, 255, 255, 120), 32);
     }
     using N = gta4::touch::FrontendNavigation;
     for (const auto action : {N::kPrevious, N::kNext, N::kResume, N::kMarker}) {
