@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <fstream>
 #include <vector>
 #include <rex/input/absolute_pointer.h>
@@ -37,6 +38,10 @@ bool ContextTouchOverlay::ResolveIcon(void* context, std::string_view id, Contex
   auto found = self.icons_.find(key);
   if (found == self.icons_.end()) {
     if (self.icons_.size() >= 256) return false;
+    // Share a bounded upload retry cooldown on the render thread. Missing or
+    // invalid files are still negatively cached below.
+    static thread_local std::chrono::steady_clock::time_point upload_retry_after{};
+    if (std::chrono::steady_clock::now() < upload_retry_after) return false;
     std::unique_ptr<rex::ui::ImmediateTexture> texture;
     std::ifstream file(self.icon_directory_ / (key + ".png"), std::ios::binary | std::ios::ate);
     if (file) {
@@ -51,7 +56,13 @@ bool ContextTouchOverlay::ResolveIcon(void* context, std::string_view id, Contex
               rgba.size() <= 33554432 - self.decoded_icon_bytes_) {
             texture = self.immediate_->CreateTexture(static_cast<uint32_t>(width),
                 static_cast<uint32_t>(height), rex::ui::ImmediateTextureFilter::kLinear, false, rgba.data());
-            if (texture) self.decoded_icon_bytes_ += rgba.size();
+            if (texture) {
+              self.decoded_icon_bytes_ += rgba.size();
+            } else {
+              upload_retry_after = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+              REXLOG_WARN("touch-icons: texture upload failed for {}; retry deferred", key);
+              return false;
+            }
           }
         }
       }
