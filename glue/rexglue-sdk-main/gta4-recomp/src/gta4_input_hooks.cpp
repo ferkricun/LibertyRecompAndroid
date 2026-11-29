@@ -1951,7 +1951,8 @@ void ApplyMapEpoch(const PPCContext& entry_context, uint8_t* base) {
   }
 
   // Replay touch pan and accept on the exact control consumed by the map.
-  GTA4_TouchObserveControlReplay(entry_context, base, control, entry_context.lr,
+  PPCContext touch_context = entry_context;
+  GTA4_TouchObserveControlReplay(touch_context, base, control, entry_context.lr,
                                 epoch.sequence);
 
   const bool waypoint = IsPressed(epoch, VirtualKey::kRButton);
