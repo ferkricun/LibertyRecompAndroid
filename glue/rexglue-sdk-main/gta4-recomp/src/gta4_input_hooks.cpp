@@ -2321,6 +2321,10 @@ extern "C" void sub_8224FFC8(PPCContext& ctx, uint8_t* base) {
         gta4::input::g_interface_after_trace);
   }
 
+  if (interface_user_matches && epoch.frontend_active) {
+    GTA4_TouchObserveControlReplay(ctx, base, interface_control, caller, epoch.sequence);
+  }
+
   __imp__sub_8224FFC8(ctx, base);
 
   gta4::input::GtaActionTraceSnapshot frontend_after{};
