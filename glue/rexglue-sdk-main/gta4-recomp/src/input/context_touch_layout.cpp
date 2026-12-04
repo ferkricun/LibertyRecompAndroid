@@ -377,7 +377,16 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
     SetLabel(c, label);
     std::snprintf(c.accessible_name.data(), c.accessible_name.size(), "%s", label);
     // Stable filenames can be supplied later without changing input ownership.
-    std::snprintf(c.icon_id.data(), c.icon_id.size(), "%s", ActionIconId(action));
+    const char* icon_id = ActionIconId(action);
+    // Shared action identities must not imply shared visual meanings.
+    if (action == A::kFire && (std::strcmp(label, "PUNCH") == 0 ||
+                              std::strcmp(label, "ATTACK") == 0)) icon_id = "punch";
+    if (action == A::kContext && std::strcmp(label, "ENTER") == 0) icon_id = "enter_vehicle";
+    if (action == A::kContext && std::strcmp(label, "EXIT") == 0) icon_id = "exit_vehicle";
+    if (action == A::kContext && std::strcmp(label, "ALT") == 0) icon_id = "melee_alternate";
+    if (action == A::kRunSprint && std::strcmp(label, "BLOCK") == 0) icon_id = "melee_block";
+    if (action == A::kJumpClimb && std::strcmp(label, "KICK") == 0) icon_id = "melee_kick";
+    std::snprintf(c.icon_id.data(), c.icon_id.size(), "%s", icon_id);
     if (layout.control_count == layout.controls.size()) {
       overflow_control = c;
       overflow_control.visible = false;
@@ -401,7 +410,7 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
   };
 
   {
-    const float stick_radius = edge * kStickRadiusRatio;
+    const float stick_radius = edge * (activity_sticks ? kStickRadiusRatio : 0.15f);
     auto& move = add(A::kMove, vehicle ? "STEER" : "MOVE", 0, 0,
                      viewport.safe_x + padding + stick_radius, bottom - padding - stick_radius,
                      stick_radius, true, K::kMovementStick);
@@ -420,22 +429,32 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
         primary(A::kJumpClimb, "KICK", X_INPUT_GAMEPAD_X, 0, 2);
         primary(A::kRunSprint, "BLOCK", X_INPUT_GAMEPAD_A, 0, 3);
       } else if (options.armed || options.aiming || options.in_cover) {
-        primary(A::kFire, options.armed ? "FIRE" : "ATTACK", 0, 2, 0, V::kLButton);
+        primary(A::kFire, options.armed ? "FIRE" : "ATTACK",
+                (options.armed || options.phone_visible || mode == ContextTouchMode::kPhone) ? 0 : X_INPUT_GAMEPAD_B,
+                (options.armed || options.phone_visible || mode == ContextTouchMode::kPhone) ? 2 : 0, 0, V::kLButton);
         primary(A::kAim, "AIM", 0, 1, 1, V::kRButton);
         primary(A::kCover, options.in_cover ? "EXIT COVER" : "COVER", X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, 2, V::kQ);
-        primary(A::kReload, "RELOAD", X_INPUT_GAMEPAD_B, 0, 3, V::kR);
+        if (options.armed) primary(A::kReload, "RELOAD", X_INPUT_GAMEPAD_B, 0, 3, V::kR);
+        if (!options.phone_visible && mode == ContextTouchMode::kOnFoot) {
+          primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 5, V::kShift);
+          primary(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, 6, V::kSpace);
+        }
       } else {
-        // Retail attack remains RT before a melee task is active. The melee
-        // task uses B/Y/X/A for punch/alternate/kick/block above.
-        primary(A::kFire, "ATTACK", 0, 2, 0, V::kLButton);
-        primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 1, V::kShift);
+        // Use the native melee punch button even before a melee task is active.
+        const bool phone = options.phone_visible || mode == ContextTouchMode::kPhone;
+        primary(A::kFire, "ATTACK", phone ? 0 : X_INPUT_GAMEPAD_B, phone ? 2 : 0, 0, V::kLButton);
+        primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 3, V::kShift);
         primary(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, 2, V::kSpace);
-        primary(A::kAim, "AIM", 0, 1, 3, V::kRButton);
+        primary(A::kAim, "AIM", 0, 1, 1, V::kRButton);
       }
       hidden(A::kFire, "FIRE", 0, 2, V::kLButton);
       hidden(A::kAim, "AIM", 0, 1, V::kRButton);
       hidden(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, V::kShift);
       hidden(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, V::kSpace);
+      if (!options.melee && !options.phone_visible && mode == ContextTouchMode::kOnFoot &&
+          (options.can_enter_vehicle || options.editing)) {
+        primary(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0, 4, V::kF);
+      }
       hidden(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0, V::kF);
       hidden(A::kReload, "RELOAD", X_INPUT_GAMEPAD_B, 0, V::kR);
       hidden(A::kCover, "COVER", X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, V::kQ);
@@ -451,9 +470,10 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       primary(A::kCameraCycle, "CAMERA", X_INPUT_GAMEPAD_BACK, 0, 3, V::kV);
     } else if (vehicle) {
       primary(A::kAccelerate, "THROTTLE", 0, 2, 0, V::kW);
-      primary(A::kVehicleFire, "FIRE", X_INPUT_GAMEPAD_LEFT_SHOULDER, 0, 1, V::kLButton);
-      primary(A::kBrake, "BRAKE", 0, 1, 2, V::kS);
+      primary(A::kBrake, "BRAKE", 0, 1, 1, V::kS);
+      if (!options.phone_visible) primary(A::kVehicleFire, "FIRE", X_INPUT_GAMEPAD_LEFT_SHOULDER, 0, 4, V::kLButton);
       primary(A::kHandbrake, "HANDBRAKE", X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, 3, V::kSpace);
+      if (!options.phone_visible) primary(A::kContext, "EXIT", X_INPUT_GAMEPAD_Y, 0, 2, V::kF);
     } else if (mode == ContextTouchMode::kParachuteFreefall) {
       primary(A::kDeploy, "DEPLOY", 0, 0, 0, V::kLButton);
     } else if (mode == ContextTouchMode::kParachuteDeployed) {
@@ -671,6 +691,10 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
   }
   if (vehicle) {
     compact(A::kContext, "EXIT", X_INPUT_GAMEPAD_Y, 0, true, K::kNativeButton, V::kF);
+    if (mode != ContextTouchMode::kVehicleHelicopter && mode != ContextTouchMode::kVehiclePassenger) {
+      compact(A::kVehicleFire, "FIRE", X_INPUT_GAMEPAD_LEFT_SHOULDER, 0, !phone,
+              K::kNativeButton, V::kLButton);
+    }
     if (mode == ContextTouchMode::kVehicleHelicopter) {
       // KeyboardControllerBindings publishes these same native A/X buttons;
       // the native helicopter consumer owns weapon and vehicle-specific use.
@@ -941,6 +965,25 @@ bool ContextTouchControlContains(const ContextTouchControl& control,
   const float dy = (y - control.center_y) * sy;
   const float radius = control.radius * std::min(sx, sy);
   return std::isfinite(radius) && radius > 0.0f && dx * dx + dy * dy <= radius * radius;
+}
+
+ContextTouchLayout BuildCutsceneSkipLayout(const ContextTouchViewport& viewport) noexcept {
+  ContextTouchLayout layout;
+  if (!viewport.valid || !viewport.focused || !std::isfinite(viewport.safe_width) ||
+      !std::isfinite(viewport.safe_height) || !std::isfinite(viewport.safe_x) ||
+      !std::isfinite(viewport.safe_y) || viewport.safe_width <= 0 || viewport.safe_height <= 0) return layout;
+  layout.viewport = viewport;
+  layout.mode = ContextTouchMode::kOnFoot;
+  layout.opacity = 0.65f;
+  layout.control_count = 1;
+  auto& b = layout.controls[0];
+  b.radius = std::min(viewport.safe_width, viewport.safe_height) * 0.065f;
+  b.center_x = viewport.safe_x + viewport.safe_width - b.radius * 1.6f;
+  b.center_y = viewport.safe_y + viewport.safe_height - b.radius * 1.6f;
+  b.minimum_x = b.center_x - b.radius; b.maximum_x = b.center_x + b.radius;
+  b.minimum_y = b.center_y - b.radius; b.maximum_y = b.center_y + b.radius;
+  b.label = {'S', 'K', 'I', 'P', '\0'};
+  return layout;
 }
 
 int32_t ContextTouchAxis(float displacement, float radius) noexcept {

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <mutex>
 #include <unordered_set>
 #include <vector>
@@ -1332,9 +1333,15 @@ void GTA4App::TitleProfileSyncWorkerMain() {
 
 void GTA4App::OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) {
   gta4::game_center::Initialize();
+  auto icon_directory = native_config_path_.parent_path() / "touch-icons";
+#if REX_PLATFORM_ANDROID
+  if (const char* resources = std::getenv("REX_RESOURCES_DIR"); resources && *resources)
+    icon_directory = std::filesystem::path(resources) / "touch-icons";
+  REXLOG_WARN("touch-icons: native overlay resource directory '{}'", icon_directory.string());
+#endif
   context_touch_overlay_ =
       std::make_unique<gta4::input::ContextTouchOverlay>(
-          drawer, immediate_drawer(), native_config_path_.parent_path() / "touch-icons", window());
+          drawer, immediate_drawer(), icon_directory, window());
   text_chat_dialog_ = std::make_unique<gta4::input::TextChatDialog>(
       drawer, [this](bool captured) {
         SetTitleInputCaptured(captured);

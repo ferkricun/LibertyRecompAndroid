@@ -34,6 +34,8 @@
 #include <mutex>
 #include <unordered_map>
 
+int GTA4_TouchTakePauseTabDirection(uint64_t epoch);
+
 REXCVAR_DEFINE_BOOL(gta4_native_input_trace, false, "GTA IV/Input",
                     "Trace native keyboard/mouse poll epochs and action injection");
 REXCVAR_DEFINE_BOOL(gta4_mouse_aim_toggle, false, "GTA IV/Input",
@@ -2106,7 +2108,17 @@ extern "C" void sub_828CCD60(PPCContext& ctx, uint8_t* base) {
   const gta4::input::InputEpoch epoch =
       gta4::input::CaptureEpoch(ctx, base, caller, helicopter_controls);
   GTA4_SonyEndPoll(ctx, base);
-  gta4::input::ProcessPauseTabShoulders(ctx, base, epoch);
+  const int touch_tab = GTA4_TouchTakePauseTabDirection(touch_epoch);
+  if (touch_tab != 0) {
+    uint32_t previous_screen = 0, target_screen = 0;
+    const auto direction = touch_tab < 0
+        ? gta4::frontend_menu::policy::PauseTabDirection::kPrevious
+        : gta4::frontend_menu::policy::PauseTabDirection::kNext;
+    gta4::frontend_menu::SwitchPauseTab(ctx, base, direction,
+                                       &previous_screen, &target_screen);
+  } else {
+    gta4::input::ProcessPauseTabShoulders(ctx, base, epoch);
+  }
   gta4::GTA4MotionBridge::Get().SetReloadContextActive(
       !epoch.frontend_active && !epoch.phone_visible && !GTA4_TouchTitleInputOwned() &&
       gta4::input::LoadU32(base, 0x82BA1D40) == 0 &&
@@ -2321,6 +2333,10 @@ extern "C" void sub_8224FFC8(PPCContext& ctx, uint8_t* base) {
         gta4::input::g_interface_after_trace);
   }
 
+  if (interface_user_matches && epoch.frontend_active) {
+    GTA4_TouchObserveControlReplay(ctx, base, interface_control, caller, epoch.sequence);
+  }
+
   __imp__sub_8224FFC8(ctx, base);
 
   gta4::input::GtaActionTraceSnapshot frontend_after{};
@@ -2486,6 +2502,14 @@ extern "C" void sub_82252488(PPCContext& ctx, uint8_t* base) {
   if (ctx.r3.u32) {
     gta4::input::ApplyMapEpoch(entry_context, base);
   }
+  // Touch has its own admission and epoch; do not gate it on mouse input.
+  PPCContext touch_context = entry_context;
+  touch_context.r3.u32 = 1;
+  __imp__sub_821B42B8(touch_context, base);
+  const uint32_t touch_control = touch_context.r3.u32;
+  touch_context = entry_context;
+  GTA4_TouchObserveControlReplay(touch_context, base, touch_control,
+                                 entry_context.lr, GTA4_TouchCurrentEpoch());
   __imp__sub_82252488(ctx, base);
 }
 
