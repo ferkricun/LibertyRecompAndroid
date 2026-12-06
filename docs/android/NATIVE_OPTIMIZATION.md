@@ -712,3 +712,33 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   -o /tmp/native_buffer_arena_index_test && /tmp/native_buffer_arena_index_test
 ```
 Full runtime build and hardware verification remain required.
+
+Follow-up benchmark showed that unconditional indexing adds overhead for small
+arenas. Use the original scan below 128 free ranges, build the index at that
+threshold, and disable it at 64 or fewer ranges to avoid frequent switching.
+The index is updated only while active; the free-range count is always
+maintained. These thresholds are based on synthetic host results, not device
+profiles. The 80,000-operation regression was compiled and passed with
+AddressSanitizer and UndefinedBehaviorSanitizer for both index versions.
+A separate host microbenchmark (100,000 operations, 16 MiB logical block size,
+3 repetitions per workload, -O3 -DNDEBUG, no GPU allocations) compares the
+original 8614f60 source to the hybrid implementation:
+
+| Active target | Peak blocks | Original median ms | Hybrid median ms |
+| --- | ---: | ---: | ---: |
+| 128 | 3 | 16.220 | 15.765 |
+| 2000 | 19 | 48.954 | 38.173 |
+| 6000 | 51 | 104.595 | 51.273 |
+
+Checksums of allocation choices, final free bytes, peak block counts and
+active counts matched in every run. This is CPU allocator time only; it is
+not an FPS benchmark or evidence of those gains on Snapdragon.
+
+```sh
+c++ -std=c++20 -O3 -DNDEBUG \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/src/graphics/gta4_native/native_buffer_arena.cpp \
+  glue/rexglue-sdk-main/tests/regression/native_buffer_arena_benchmark.cpp \
+  -o /tmp/native_buffer_arena_bench
+for n in 128 2000 6000; do /tmp/native_buffer_arena_bench "$n"; done
+```

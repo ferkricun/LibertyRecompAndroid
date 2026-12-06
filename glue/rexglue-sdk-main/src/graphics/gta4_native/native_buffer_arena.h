@@ -113,6 +113,7 @@ class NativeBufferArena final {
   };
 
   bool AlignSize(uint64_t size, uint64_t& aligned_size) const;
+  void UpdateFreeRangeIndex();
   void IndexRange(const Block& block, const Range& range);
   void UnindexRange(const Block& block, const Range& range);
   void InsertAndCoalesce(Block& block, Range range);
@@ -129,6 +130,8 @@ class NativeBufferArena final {
   // Exact best fit in size, block ID, offset order, independent of the number
   // of loaded meshes. The block's offset-ordered vector still coalesces neighbors.
   std::set<std::tuple<uint64_t, uint64_t, uint64_t>> free_by_size_;
+  size_t free_range_count_ = 0;
+  bool free_index_active_ = false;
   std::map<uint64_t, AllocationRecord> allocations_;
 };
 

@@ -48,17 +48,45 @@ NativeBufferArenaResult NativeBufferArena::Reserve(uint64_t size) {
   Block* best_block = nullptr;
   size_t best_range_index = 0;
   if (reserved_size <= config_.block_capacity) {
-    const auto fit = free_by_size_.lower_bound({reserved_size, 0, 0});
-    if (fit != free_by_size_.end()) {
-      const auto [range_size, block_id, range_offset] = *fit;
-      best_block = &blocks_.at(block_id);
-      assert(best_block->backing_ready && !best_block->dedicated);
-      const auto range = std::lower_bound(
-          best_block->free_ranges.begin(), best_block->free_ranges.end(), range_offset,
-          [](const Range& candidate, uint64_t offset) { return candidate.offset < offset; });
-      assert(range != best_block->free_ranges.end() &&
-             range->offset == range_offset && range->size == range_size);
-      best_range_index = size_t(range - best_block->free_ranges.begin());
+    UpdateFreeRangeIndex();
+    if (free_index_active_) {
+      const auto fit = free_by_size_.lower_bound({reserved_size, 0, 0});
+      if (fit != free_by_size_.end()) {
+        const auto [range_size, block_id, range_offset] = *fit;
+        best_block = &blocks_.at(block_id);
+        assert(best_block->backing_ready && !best_block->dedicated);
+        const auto range = std::lower_bound(
+            best_block->free_ranges.begin(), best_block->free_ranges.end(), range_offset,
+            [](const Range& candidate, uint64_t offset) { return candidate.offset < offset; });
+        assert(range != best_block->free_ranges.end() &&
+               range->offset == range_offset && range->size == range_size);
+        best_range_index = size_t(range - best_block->free_ranges.begin());
+      }
+    } else {
+      // With few ranges, scanning contiguous vectors is cheaper than keeping
+      // a second tree hot. Preserve the exact original best-fit ordering.
+      uint64_t best_waste = std::numeric_limits<uint64_t>::max();
+      for (auto& [block_id, block] : blocks_) {
+        (void)block_id;
+        if (block.dedicated || !block.backing_ready) {
+          continue;
+        }
+        for (size_t range_index = 0; range_index < block.free_ranges.size(); ++range_index) {
+          const Range& range = block.free_ranges[range_index];
+          if (range.size < reserved_size) {
+            continue;
+          }
+          const uint64_t waste = range.size - reserved_size;
+          if (!best_block || waste < best_waste ||
+              (waste == best_waste && block.id < best_block->id) ||
+              (waste == best_waste && block.id == best_block->id &&
+               range.offset < best_block->free_ranges[best_range_index].offset)) {
+            best_block = &block;
+            best_range_index = range_index;
+            best_waste = waste;
+          }
+        }
+      }
     }
   }
 
@@ -138,14 +166,42 @@ NativeBufferArenaStatus NativeBufferArena::Commit(uint64_t allocation_id) {
   return NativeBufferArenaStatus::kSuccess;
 }
 
+void NativeBufferArena::UpdateFreeRangeIndex() {
+  // Hysteresis avoids rebuilding the index when streaming hovers near the
+  // crossover. Switch only before a reservation, never mid-coalescing.
+  constexpr size_t kEnableRanges = 128;
+  constexpr size_t kDisableRanges = 64;
+  if (free_index_active_) {
+    if (free_range_count_ <= kDisableRanges) {
+      free_by_size_.clear();
+      free_index_active_ = false;
+    }
+    return;
+  }
+  if (free_range_count_ < kEnableRanges) return;
+  for (const auto& [id, block] : blocks_) {
+    if (block.dedicated || !block.backing_ready) continue;
+    for (const Range& range : block.free_ranges) {
+      free_by_size_.emplace(range.size, id, range.offset);
+    }
+  }
+  assert(free_by_size_.size() == free_range_count_);
+  free_index_active_ = true;
+}
+
 void NativeBufferArena::IndexRange(const Block& block, const Range& range) {
   assert(block.backing_ready && !block.dedicated && range.size);
+  ++free_range_count_;
+  if (!free_index_active_) return;
   const bool inserted = free_by_size_.emplace(range.size, block.id, range.offset).second;
   assert(inserted);
   (void)inserted;
 }
 
 void NativeBufferArena::UnindexRange(const Block& block, const Range& range) {
+  assert(free_range_count_ != 0);
+  --free_range_count_;
+  if (!free_index_active_) return;
   const size_t erased = free_by_size_.erase({range.size, block.id, range.offset});
   assert(erased == 1);
   (void)erased;
