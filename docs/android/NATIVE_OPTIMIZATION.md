@@ -404,3 +404,50 @@ its result; 82163CE0 is a rising-edge predicate and 822D3230 a falling-edge
 predicate. The new logs distinguish native record delivery from admission.
 Regression tests cover mask gating, user/epoch isolation, short tap/hold/release,
 cancel and absence of late mutation. Device/build verification still required.
+
+
+## Performance-first checkpoint (Galaxy Z Flip 6)
+
+The latest melee trace delivered kick/block to the native consumer but showed
+`admitted=0`; defer that issue without modifying map or gameplay touch input.
+The Android SDL backend held the producer mutex across conversion, SDL submission,
+logging and semaphore release. The producer also slept 500 ms after a 500 ms
+WaitAny timeout. Narrow the critical sections, remove the redundant timeout sleep,
+return credits for dequeued blocks even on submission failure, and keep audio
+health counters per stream. These are code-level fixes, not measured FPS gains.
+The default audio queue stays at 32 blocks; no low-latency mode or thermal override.
+
+Before rebuilding, collect the old version with touch tracing disabled and ordinary
+Play, not Play (Debug Log). Back up args.txt, change only relevant flags, and use
+the same save, driver, graphics settings and refresh rate. After rebuilding add
+`--audio_report_health=true` to args.txt for the new build only (restart required).
+The collector now includes observed audio health windows and keeps missing data
+explicit. These are guest producer starvation counts, not hardware underrun counts.
+Run from the root:
+
+```sh
+python3 os/android/scripts/native_baseline.py --scene save-idle --seconds 60 --out /tmp/gta4-idle-before
+bash os/android/scripts/cpu_frame.sh 10
+bash os/android/scripts/rec_profile.sh GtaRecorder 8
+```
+
+For the new build use a fresh output directory. Repeat the same 60-second test
+at least three times and compare median FPS, p95 frame time and audio reports.
+Then repeat while driving. Collect CPU/GPU traces separately; profiling itself
+can perturb performance. The 1000 Hz simpleperf default is intentionally lower
+than the previous 4000 Hz; override SAMPLE_HZ only when needed. The host profiler
+now selects llvm-addr2line with the correct executable suffix on Linux/Windows.
+
+For GPU attribution, compare the same scene at two in-game resolution settings
+(720p output then a lower supported setting) and compare system vs supported
+Turnip driver separately. Keep other display settings constant and do not use
+an old perf.txt as a wholesale replacement: the launcher migrates legacy flags.
+If resolution makes little difference, compare shadow/reflection update rates and
+CPU thread time per frame. Existing FSR1, draw-distance and density controls are
+already implemented; do not add a duplicate renderer or force graphics changes
+without a baseline. Test audio_maxqframes=48 separately if starvation remains;
+this adds buffering/latency and is not a throughput fix.
+
+Host tests: `python3 -m unittest discover -s os/android/scripts -p test_native_baseline.py`.
+Native compilation, Android device A/B results, GPU bottleneck attribution and
+sustained thermal performance remain required.

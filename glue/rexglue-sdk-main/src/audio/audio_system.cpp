@@ -233,7 +233,9 @@ void AudioSystem::WorkerThreadMain() {
       break;
     }
 
-    if (!pumped) {
+    // WaitAny already slept on timeout. Sleeping again would delay a new
+    // producer credit by up to another 500 ms if it arrived just afterwards.
+    if (!pumped && result.first != rex::thread::WaitResult::kTimeout) {
       SCOPE_profile_cpu_i("apu", "Sleep");
       rex::thread::Sleep(std::chrono::milliseconds(500));
     }
