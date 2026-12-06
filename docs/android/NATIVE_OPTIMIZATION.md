@@ -83,6 +83,55 @@ axes rather than forcing a guest flag. The PIN button still uses the
 retail selected position; tap-to-world waypoint placement is not yet
 implemented. Disable tracing before collecting baseline performance.
 
+## Fourth milestone: map focus without manual SELECT
+
+The device trace from 2026-12-06 shows valid MapX/MapY encodings reaching the
+retail map consumer without coordinate changes before the explicit SELECT
+action (epoch 814). Later map movement updates both coordinate pairs.
+Fourteen direct tab requests in the same trace reached their requested
+screens. The duplicate bottom navigation and map stick are intentionally
+unchanged in this milestone.
+
+The original map consumer `sub_82252488` (generated file 10) queries
+`sub_8229C4B8` before reading the axis records. If the current widget is
+inactive, control flow skips the axis decode. The original widget activation
+helper `sub_8229C478` (generated file 12) sets widget offsets 3109 and 3108.
+The primary frontend channel stores its widget slot at 0x82BFA10C; the
+three-slot object table and allocation flags are at 0x82CC7BD0 and
+0x82CC7BDC. These are retail-derived addresses, not inferred from the image.
+
+After touch navigation arbitration, the coordinator now invokes the retail
+activation helper on the guest input thread for a pending pan or zoom while
+the Map pause screen is admitted. It checks the input scope, controls,
+pointer ownership, slot bounds, allocation flag, non-null object and active
+state. It does not synthesize Accept/SELECT, alter the map coordinate pairs,
+or force the consumer predicate. No activation is requested for a plain tap,
+a marker action, an exit, a tab request, or an already active widget.
+
+The standalone regression covers the decision policy and prior frontend
+gestures. It does not emulate guest memory or prove that the retail state
+persists through the full frame; that requires a device test.
+
+### Block 1 hardware acceptance
+
+With touch trace enabled and INFO logging, open the map from gameplay.
+Without touching PIN, drag horizontally and vertically, then pinch.
+Repeat after a tab switch and after resuming and reopening the pause menu.
+A normal tap must not create a waypoint; PIN remains an explicit action.
+The virtual stick is still available for comparison.
+
+Expected diagnostic on an initially inactive map:
+
+```text
+owner=map-activation ... active=false->true ... accept=false
+```
+
+Correlate it with the subsequent map-replay and map-consumer records.
+Activation alone is not a success criterion: the coordinates and visible
+map must actually move in both directions. If no activation is recorded,
+the widget may already be active or the request may have been rejected.
+Direct tab geometry and overlay removal remain separate follow-up blocks.
+
 ### Repeatable device baseline (no root)
 
 Build and install the same branch with the established Android build scripts.
