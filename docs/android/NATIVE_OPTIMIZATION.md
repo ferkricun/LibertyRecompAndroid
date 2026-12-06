@@ -8,6 +8,41 @@ preserved for the current epoch. The stick remains a fallback. This still
 feeds the existing retail MapX/MapY action records; it is not yet a native
 world-coordinate waypoint implementation.
 
+## Second milestone: screen-scoped frontend input
+
+The coordinator now scopes replay to the poll epoch, current screen,
+presentation revision and pause visibility. Resume takes precedence over a
+tab request; a single tab request takes precedence over pan, zoom and row
+acceptance. Opposite tab requests cancel. Physical controller shoulder edges
+are still updated during touch navigation. Map movement coalesced into the
+release event is retained, and cancelled gestures clear pending map output.
+Tab selection still uses the existing relative guest navigation function.
+
+### Lightweight regression (host, no game assets)
+
+From the repository root:
+
+```sh
+c++ -std=c++20 -Wall -Wextra -Werror -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_frontend_input_test.cpp \
+  -o /tmp/native_frontend_input_test
+/tmp/native_frontend_input_test
+```
+
+This also runs in the manual Android baseline checks workflow. It exercises
+the pure input policies and gesture state machine, not the complete guest
+runtime or Android application.
+
+### Hardware debugging
+
+Set `--gta4_touch_trace=true` in the existing args.txt for a short diagnostic
+run only. Map replay logs include the requested signed axes, raw encoded
+values before and after injection, control identity and rejected scope/user
+checks. With native input tracing enabled via the existing input trace
+configuration, pause-tab logs include the requested and observed screen.
+Disable tracing before performance measurements. The traces do not establish
+that the original game consumes the axes or transforms the map correctly.
+
 ### Repeatable device baseline (no root)
 
 Build and install the same branch with the established Android build scripts.
