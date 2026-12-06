@@ -589,7 +589,7 @@ void ActivateTouchMapWidget(PPCContext& context, uint8_t* base, uint64_t epoch,
       !g_replay.actions.WantsMapInteraction() ||
       !rex::input::TouchPointerInputActive() || !rex::input::TouchControlsActive() ||
       GTA4_TouchTitleInputOwned() || gta4::input::ContextTouchEditorCapturesInput() ||
-      rex::input::GamepadTouchLayoutSelected()) return;
+      gta4::input::GamepadTouchLayoutSelected()) return;
   const uint32_t slot = LoadU32(base, kPrimaryFrontendWidgetSlotAddress);
   if (!gta4::touch::ValidMapWidgetSlot(slot)) return;
   const bool allocated = LoadU8(base, kFrontendWidgetAllocatedTableAddress + slot) != 0;
