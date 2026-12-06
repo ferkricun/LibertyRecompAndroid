@@ -121,10 +121,10 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
       }
       if (selected) {
         const float underline = std::max(2.0f, (hi.y - lo.y) * 0.045f);
-        draw->AddRectFilled(ImVec2(lo.x, hi.y - underline), hi, IM_COL32_WHITE);
+        draw->AddRectFilled(ImVec2(lo.x, hi.y - underline), hi, IM_COL32(239, 176, 45, 255));
       }
       auto* font = ImGui::GetFont();
-      float size = std::min(ImGui::GetFontSize() * 1.15f, (hi.y - lo.y) * 0.43f);
+      float size = std::min(ImGui::GetFontSize() * 1.70f, (hi.y - lo.y) * 0.32f);
       const float available = (hi.x - lo.x) * 0.86f;
       auto extent = font->CalcTextSizeA(size, 10000.0f, 0.0f, label);
       if (extent.x > available && extent.x > 0.0f) {
@@ -133,7 +133,8 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
       }
       draw->AddText(font, size, ImVec2((lo.x + hi.x - extent.x) * 0.5f,
                                       (lo.y + hi.y - extent.y) * 0.5f),
-                    selected || action ? IM_COL32_WHITE : IM_COL32(205, 209, 214, 255), label);
+                    selected ? IM_COL32(239, 176, 45, 255) :
+                        action ? IM_COL32_WHITE : IM_COL32(205, 209, 214, 255), label);
     };
     if (pause_screen) {
       draw->AddRectFilled(ImVec2(x, y),

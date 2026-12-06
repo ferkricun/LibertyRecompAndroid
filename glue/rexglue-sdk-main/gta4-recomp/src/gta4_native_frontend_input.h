@@ -27,7 +27,10 @@ struct FrontendInputScope {
 // Opposite tab requests cancel one another.
 // Shared output-space geometry for the only visible pause navigation strip.
 // Seven tabs stay fixed; PIN is map-only and RESUME uses the last slot(s).
-inline constexpr float kPauseHeaderHeight = 0.13f;
+// Retail TOP_position_of_top_line defaults to 0.192; cover the old title
+// glyphs and the divider, not just the upper 13% of the image.
+inline constexpr float kPauseHeaderHeight = 0.20f;
+inline constexpr float kMapCanvasBottom = 0.81f;
 inline constexpr float kPauseHeaderSlots = 9.0f;
 inline constexpr std::array<const char*, 7> kPauseTabLabels{
     "MAP", "BRIEF", "STATS", "CONTROLS", "AUDIO", "DISPLAY", "GAME"};

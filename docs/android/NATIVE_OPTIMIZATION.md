@@ -202,3 +202,27 @@ continued motion, switch all seven tabs, reopen Map, and use PIN after positioni
 the native cursor. Verify no duplicate navigation, unintended waypoint or movement
 from a plain tap. Compare map-activation, map-replay and map-consumer traces.
 Full Android compilation and device validation remain necessary.
+
+
+## Device trace follow-up: direct map coordinates
+
+The 2026-12-06 device trace confirmed activation and direct tab selection but
+only three coordinate-changing pan polls. Retail controller decoding is
+nonlinear and insufficient for small touch deltas. The prior header covered
+only 13% of the output and left the retail title row partly visible; the new
+header covers the authored divider (19.2%) with a 20% band.
+
+The direct map path observes the original map tile/overview vertex projection
+(sub_82333CD0, return addresses 0x8233A9B8 and 0x82254E10). Four same-view
+world/output samples determine and verify the inverse; no fixed guessed
+world/screen scale is used. Stale, degenerate or inconsistent data is rejected.
+Direct drag updates the two coordinate pairs written by sub_82252488, with
+retail bounds and once-per-poll arbitration. A valid single canvas tap uses
+the original waypoint remove/create routines (sub_8224F9D0/sub_8224F8A8),
+passing r6=0 to avoid snapping to the selected blip. Native PIN remains an
+explicit cursor action. When projection is unavailable, drag uses a bounded
+dead-band-compensated fallback, while a tap cannot place an inaccurate pin.
+
+Device verification must check owner=map-projection, owner=map-direct-pan and
+owner=map-direct-pin logs; their actual on-screen correspondence and native
+Android build have not been established by the isolated policy regression.

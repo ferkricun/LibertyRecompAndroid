@@ -1,0 +1,109 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+
+namespace gta4::touch {
+
+// Coordinates observed at retail's map projection, in normalized output space.
+struct MapCoordinate {
+  double x = 0, y = 0;
+};
+struct MapProjectionSample {
+  MapCoordinate world, screen;
+};
+inline bool FiniteMapCoordinate(MapCoordinate p) noexcept {
+  return std::isfinite(p.x) && std::isfinite(p.y);
+}
+inline bool BoundedMapWorld(MapCoordinate p) noexcept {
+  return FiniteMapCoordinate(p) && std::abs(p.x) <= 50000 && std::abs(p.y) <= 50000;
+}
+
+struct MapProjection {
+  MapCoordinate origin_world{}, origin_screen{};
+  // Columns of inverse linear transform (world units per normalized screen).
+  MapCoordinate along_x{}, along_y{};
+
+  [[nodiscard]] MapCoordinate Delta(MapCoordinate screen) const noexcept {
+    return {along_x.x * screen.x + along_y.x * screen.y,
+            along_x.y * screen.x + along_y.y * screen.y};
+  }
+  [[nodiscard]] MapCoordinate WorldAt(MapCoordinate screen) const noexcept {
+    const auto delta = Delta({screen.x - origin_screen.x, screen.y - origin_screen.y});
+    return {origin_world.x + delta.x, origin_world.y + delta.y};
+  }
+
+  // Four points from the same tile/view. Use the most stable triangle and
+  // independently verify the fourth; reject perspective/degenerate/stale data.
+  [[nodiscard]] static std::optional<MapProjection> Fit(
+      const std::array<MapProjectionSample, 4>& points) noexcept {
+    for (const auto& p : points) {
+      if (!BoundedMapWorld(p.world) || !FiniteMapCoordinate(p.screen) ||
+          std::abs(p.screen.x) > 64 || std::abs(p.screen.y) > 64) return std::nullopt;
+    }
+    double best = 0;
+    size_t i0 = 0, i1 = 0, i2 = 0;
+    for (size_t i = 0; i < points.size(); ++i) {
+      for (size_t j = i + 1; j < points.size(); ++j) {
+        for (size_t k = j + 1; k < points.size(); ++k) {
+          const auto a = points[i].screen, b = points[j].screen, c = points[k].screen;
+          const double det = std::abs((b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x));
+          if (det > best) { best = det; i0 = i; i1 = j; i2 = k; }
+        }
+      }
+    }
+    if (best < 1e-9) return std::nullopt;
+    const auto a = points[i0], b = points[i1], c = points[i2];
+    const double sx = b.screen.x-a.screen.x, sy = b.screen.y-a.screen.y;
+    const double tx = c.screen.x-a.screen.x, ty = c.screen.y-a.screen.y;
+    const double wx = b.world.x-a.world.x, wy = b.world.y-a.world.y;
+    const double vx = c.world.x-a.world.x, vy = c.world.y-a.world.y;
+    const double det = sx*ty-sy*tx;
+    if (std::abs(wx*vy-wy*vx) < 1.0) return std::nullopt;
+    MapProjection p{.origin_world=a.world, .origin_screen=a.screen,
+                    .along_x={(wx*ty-vx*sy)/det, (wy*ty-vy*sy)/det},
+                    .along_y={(vx*sx-wx*tx)/det, (vy*sx-wy*tx)/det}};
+    if (!FiniteMapCoordinate(p.along_x) || !FiniteMapCoordinate(p.along_y) ||
+        std::hypot(p.along_x.x,p.along_x.y)>100000 ||
+        std::hypot(p.along_y.x,p.along_y.y)>100000) return std::nullopt;
+    const double tolerance = std::max(0.5, 0.001 *
+        std::max(std::hypot(wx,wy),std::hypot(vx,vy)));
+    for (const auto& sample : points) {
+      const auto actual = p.WorldAt(sample.screen);
+      if (!FiniteMapCoordinate(actual) ||
+          std::hypot(actual.x-sample.world.x, actual.y-sample.world.y)>tolerance)
+        return std::nullopt;
+    }
+    return p;
+  }
+};
+
+struct MapWorldBounds {
+  double left=0, right=0, bottom=0, top=0;
+  [[nodiscard]] bool Valid() const noexcept {
+    return BoundedMapWorld({left,bottom}) && BoundedMapWorld({right,top}) &&
+           left<right && bottom<top;
+  }
+  [[nodiscard]] bool Contains(MapCoordinate p) const noexcept {
+    return Valid() && FiniteMapCoordinate(p) &&
+           p.x>=left && p.x<=right && p.y>=bottom && p.y<=top;
+  }
+  [[nodiscard]] MapCoordinate Clamp(MapCoordinate p) const noexcept {
+    return {std::clamp(p.x,left,right),std::clamp(p.y,bottom,top)};
+  }
+};
+
+// Only the fallback uses controller axes. Compensate the native response
+// dead band once a real drag has crossed the gesture threshold.
+[[nodiscard]] inline int32_t MapFallbackAxis(int32_t value) noexcept {
+  if (!value) return 0;
+  const int32_t bounded=std::clamp(value,-255,255);
+  const int32_t magnitude=std::min(255,64+3*std::abs(bounded));
+  return bounded<0 ? -magnitude : magnitude;
+}
+
+}  // namespace gta4::touch

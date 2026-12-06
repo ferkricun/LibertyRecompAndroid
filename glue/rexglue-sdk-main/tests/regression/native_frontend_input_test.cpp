@@ -1,6 +1,7 @@
 // Standalone regression: no title image, SDL, Vulkan or Catch2 required.
 #include "gta4_native_frontend_input.h"
 #include "gta4_map_pan_policy.h"
+#include "gta4_map_projection.h"
 #include "gta4_touch_policy.h"
 
 #include <cassert>
@@ -238,5 +239,30 @@ int main() {
   drag.CancelMap();
   assert(!should_activate(drag));
 
-  std::cout << "PASS native frontend scope, direct tabs, pan, gestures and map activation\n";
+  // Native projected corners: rotation, inverted Y and nonuniform scaling.
+  const std::array<MapProjectionSample,4> samples{{
+      {{100,-200},{0.2,0.3}},{{1100,-200},{0.6,0.35}},
+      {{100,800},{0.25,0.7}},{{1100,800},{0.65,0.75}}
+  }};
+  const auto projection=MapProjection::Fit(samples);
+  assert(projection);
+  const auto center=projection->WorldAt({0.425,0.525});
+  assert(std::abs(center.x-600)<1e-6 && std::abs(center.y-300)<1e-6);
+  const auto shift=projection->Delta({0.4,0.05});
+  assert(std::abs(shift.x-1000)<1e-6 && std::abs(shift.y)<1e-6);
+  auto invalid_samples=samples;
+  invalid_samples[3].screen.x+=0.1;
+  assert(!MapProjection::Fit(invalid_samples));
+  invalid_samples=samples;
+  for (auto& sample:invalid_samples) sample.screen.y=0.5;
+  assert(!MapProjection::Fit(invalid_samples));
+  const MapWorldBounds bounds{.left=-3000,.right=3000,.bottom=-4000,.top=4000};
+  assert(bounds.Valid() && bounds.Contains(center));
+  assert(!bounds.Contains({3001,0}));
+  assert(bounds.Clamp({4000,-5000}).x==3000 && bounds.Clamp({4000,-5000}).y==-4000);
+  assert(MapFallbackAxis(0)==0 && MapFallbackAxis(1)==67 && MapFallbackAxis(-20)==-124);
+  assert(MapFallbackAxis(255)==255 && MapFallbackAxis(-255)==-255);
+  assert(kPauseHeaderHeight>0.192f && kPauseHeaderHeight<kMapCanvasBottom);
+
+  std::cout << "PASS native frontend scope, direct tabs, pan, gestures, map activation and projection\n";
 }
