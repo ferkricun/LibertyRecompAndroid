@@ -34,7 +34,7 @@
 #include <mutex>
 #include <unordered_map>
 
-int GTA4_TouchTakePauseTabDirection(uint64_t epoch);
+int GTA4_TouchTakePauseTabDirection(uint8_t* base, uint64_t epoch);
 
 REXCVAR_DEFINE_BOOL(gta4_native_input_trace, false, "GTA IV/Input",
                     "Trace native keyboard/mouse poll epochs and action injection");
@@ -2108,7 +2108,7 @@ extern "C" void sub_828CCD60(PPCContext& ctx, uint8_t* base) {
   const gta4::input::InputEpoch epoch =
       gta4::input::CaptureEpoch(ctx, base, caller, helicopter_controls);
   GTA4_SonyEndPoll(ctx, base);
-  const int touch_tab = GTA4_TouchTakePauseTabDirection(touch_epoch);
+  const int touch_tab = GTA4_TouchTakePauseTabDirection(base, touch_epoch);
   if (touch_tab != 0) {
     uint32_t previous_screen = 0, target_screen = 0;
     const auto direction = touch_tab < 0
