@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include "gta4_frontend_menu_policy.h"
+#include "gta4_touch_policy.h"
 
 namespace gta4::touch {
 
@@ -23,6 +25,26 @@ struct FrontendInputScope {
 // Keep UI navigation and map gestures in one deterministic batch. Resume
 // wins over tab switching; a single tab request wins over map/row actions.
 // Opposite tab requests cancel one another.
+// Shared output-space geometry: draw and input use the same seven tab cells.
+// Reserve the bottom-right corner for Resume and keep the map stick separate.
+inline Rect PauseTabBounds(uint32_t screen) noexcept {
+  const auto& screens = frontend_menu::policy::kPauseTabScreens;
+  for (size_t i = 0; i < screens.size(); ++i) {
+    if (screens[i] != screen) continue;
+    constexpr float left = 0.22f, width = 0.66f / 7.0f, gap = 0.003f;
+    return {left + float(i) * width + gap, 0.87f,
+            left + float(i + 1) * width - gap, 0.975f};
+  }
+  return {};
+}
+
+inline uint32_t HitPauseTab(Point point) noexcept {
+  for (uint32_t screen : frontend_menu::policy::kPauseTabScreens) {
+    if (PauseTabBounds(screen).contains(point)) return screen;
+  }
+  return 0;
+}
+
 struct FrontendActions {
   int32_t map_x = 0;
   int32_t map_y = 0;
@@ -31,10 +53,19 @@ struct FrontendActions {
   bool pause = false;
   bool previous = false;
   bool next = false;
+  uint32_t tab_target = 0;
+  bool conflicting_tabs = false;
+
+  constexpr void RequestTab(uint32_t target) noexcept {
+    if (!frontend_menu::policy::IsPauseTabScreen(target)) return;
+    if (tab_target && tab_target != target) conflicting_tabs = true;
+    if (!conflicting_tabs) tab_target = target;
+  }
 
   [[nodiscard]] constexpr bool FinalizeNavigation() noexcept {
-    if (pause || previous == next) previous = next = false;
-    if (!pause && !previous && !next) return false;
+    if (pause || conflicting_tabs) tab_target = 0;
+    if (pause || tab_target || conflicting_tabs || previous == next) previous = next = false;
+    if (!pause && !previous && !next && !tab_target) return false;
     map_x = map_y = zoom_steps = 0;
     accept = false;
     return true;
@@ -44,6 +75,19 @@ struct FrontendActions {
     const int result = int(next) - int(previous);
     previous = next = false;
     return result;
+  }
+
+  [[nodiscard]] constexpr uint32_t TakeTabTarget(uint32_t current) noexcept {
+    const uint32_t direct = tab_target;
+    tab_target = 0;
+    const int direction = TakeTabDirection();
+    if (pause || conflicting_tabs || !frontend_menu::policy::IsPauseTabScreen(current)) return 0;
+    if (direct) return direct != current ? direct : 0;
+    if (!direction) return 0;
+    uint32_t target = 0;
+    const auto relative = direction < 0 ? frontend_menu::policy::PauseTabDirection::kPrevious
+                                        : frontend_menu::policy::PauseTabDirection::kNext;
+    return frontend_menu::policy::ResolvePauseTab(current, relative, target) ? target : 0;
   }
 
   constexpr void CancelMap() noexcept {
