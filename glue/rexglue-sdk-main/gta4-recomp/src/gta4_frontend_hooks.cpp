@@ -1762,9 +1762,9 @@ bool SwitchPauseTab(PPCContext& parent, uint8_t* base, policy::PauseTabDirection
   if (rex::input::IsInputTraceEnabled()) {
     REXLOG_INFO(
         "input-e2e: seq={} stage=pause-tab result=switched direction={} channel={} "
-        "screen={}->{}",
+        "screen={}->{} observed-screen={}",
         rex::input::NextInputTraceSequence(), static_cast<int32_t>(direction),
-        g_last_frontend_channel, current, target);
+        g_last_frontend_channel, current, target, REX_LOAD_U32(kCurrentScreenAddress));
   }
   return true;
 }
