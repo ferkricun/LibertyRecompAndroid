@@ -133,5 +133,51 @@ int main() {
   assert(exit.FinalizeNavigation());
   assert(exit.TakeTabTarget(3) == 0);
 
-  std::cout << "PASS native frontend scope, action priority, direct tabs, pan and gesture regressions\n";
+  // Drag and pinch can request retail focus; PIN/SELECT is never synthesized.
+  FrontendActions drag{.map_x = 40, .map_y = -50};
+  FrontendActions pinch{.zoom_steps = -1};
+  assert(drag.WantsMapInteraction() && !drag.accept);
+  assert(pinch.WantsMapInteraction() && !pinch.accept);
+  assert(!FrontendActions{}.WantsMapInteraction());
+  assert(!FrontendActions{.accept = true}.WantsMapInteraction());
+  assert(ValidMapWidgetSlot(0) && ValidMapWidgetSlot(1) && ValidMapWidgetSlot(2));
+  assert(!ValidMapWidgetSlot(3) && !ValidMapWidgetSlot(UINT32_MAX));
+
+  const uint32_t object = 0x83000000;
+  auto should_activate = [&](const FrontendActions& actions, bool admitted = true,
+                             bool current = true, uint32_t slot = 0,
+                             bool allocated = true, uint32_t ptr = 0x83000000,
+                             bool active = false) {
+    return ShouldActivateMapWidget(admitted, current, actions, slot, allocated, ptr, active);
+  };
+  assert(should_activate(drag));
+  assert(should_activate(pinch));
+  assert(!should_activate(drag, false));
+  assert(!should_activate(drag, true, false));
+  assert(!should_activate(drag, true, true, 3));
+  assert(!should_activate(drag, true, true, UINT32_MAX));
+  assert(!should_activate(drag, true, true, 0, false));
+  assert(!should_activate(drag, true, true, 0, true, 0));
+  assert(!should_activate(drag, true, true, 0, true, UINT32_MAX));
+  assert(!should_activate(drag, true, true, 0, true, object, true));
+  assert(!should_activate({}));
+  assert(!should_activate({.map_x = 20, .accept = true}));
+  assert(!should_activate({.map_x = 20, .pause = true}));
+  assert(!should_activate({.map_x = 20, .previous = true}));
+  assert(!should_activate({.map_x = 20, .next = true}));
+  assert(!should_activate({.map_x = 20, .tab_target = 8}));
+  assert(!should_activate({.map_x = 20, .conflicting_tabs = true}));
+
+  // Navigation has already won before the activation helper is considered.
+  FrontendActions leave_map{.map_y = 100, .zoom_steps = 1};
+  leave_map.RequestTab(7);
+  assert(leave_map.FinalizeNavigation());
+  assert(!should_activate(leave_map));
+  assert(leave_map.TakeTabTarget(3) == 7);
+  assert(!should_activate(leave_map));
+
+  drag.CancelMap();
+  assert(!should_activate(drag));
+
+  std::cout << "PASS native frontend scope, direct tabs, pan, gestures and map activation\n";
 }
