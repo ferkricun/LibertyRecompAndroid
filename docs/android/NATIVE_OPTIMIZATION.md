@@ -43,6 +43,46 @@ configuration, pause-tab logs include the requested and observed screen.
 Disable tracing before performance measurements. The traces do not establish
 that the original game consumes the axes or transforms the map correctly.
 
+## Third milestone: direct tabs and retail map consumer tracing
+
+The pause overlay exposes seven directly selectable tab cells (Map, Brief,
+Stats, Controls, Audio, Display, Game), backed by the retail screen allowlist
+3..9. Rendering and hit testing share normalized geometry. Selection invokes
+the existing guest screen-change function with a validated target rather
+than synthesizing repeated shoulder presses. Labels and visual fit still
+need confirmation in-game.
+
+Reverse engineering of generated `gta4_recomp.10.cpp` identified the retail
+map update routine `sub_82252488` and its two coordinate pairs at
+0x82BFA358/35C and 0x82BFA360/364. It reads the MapX/MapY action records
+(at control offsets 3192/3204), applies a movement scale and clamps the
+position. It also interpolates zoom at 0x82BF9D94. The new tracing is
+read-only: no new coordinate writes, forced guest predicates or guesses
+about screen-to-world conversion are introduced.
+
+### First device validation checkpoint
+
+Build the native bundle and debug APK from this branch. Add
+`--gta4_touch_trace=true` to the device's existing args.txt (do not
+replace other settings), then restart the game. Reproduce horizontal and
+vertical drags in a clear map region, pinch, drag again, use the stick
+fallback, switch directly between Map and other tabs, and resume gameplay.
+
+Capture with:
+
+```sh
+adb logcat -d -v threadtime | grep -E 'gta4-touch:|pause-tab-direct|FATAL|Fatal signal' > native-touch-validation.log
+```
+
+Expected trace stages: gesture output, map-replay requested and encoded
+axes, map-consumer position/reference/zoom before and after (including
+unchanged results while a pan is pending), and tab-direct requested and
+observed screen. Correlate by epoch. If the gesture is emitted but the
+consumer does not move, inspect the retail admission gate and encoded
+axes rather than forcing a guest flag. The PIN button still uses the
+retail selected position; tap-to-world waypoint placement is not yet
+implemented. Disable tracing before collecting baseline performance.
+
 ### Repeatable device baseline (no root)
 
 Build and install the same branch with the established Android build scripts.
@@ -86,6 +126,6 @@ clear logcat, change CVars, restart the title, or modify save files.
 - Verify gameplay movement, camera and cutscene skip still work.
 
 Pending: identify the actual map center and screen-to-world transform,
-add direct waypoint placement and tab selection, measure touch latency,
+add direct waypoint placement, validate direct tab selection, measure touch latency,
 and validate sustained performance on a real device. No performance target
 is claimed until measurements exist.
