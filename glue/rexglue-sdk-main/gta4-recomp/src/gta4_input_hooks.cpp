@@ -925,7 +925,7 @@ void TraceActionState(const char* stage, const InputEpoch& epoch,
 }
 
 void ProcessPauseTabShoulders(PPCContext& parent, uint8_t* base,
-                              const InputEpoch& epoch) {
+                              const InputEpoch& epoch, bool suppress_switch) {
   if ((!epoch.valid && !epoch.gamepad_valid) ||
       g_pause_tab_input.epoch == epoch.sequence) {
     return;
@@ -976,6 +976,10 @@ void ProcessPauseTabShoulders(PPCContext& parent, uint8_t* base,
   g_pause_tab_input.screen = screen;
   g_pause_tab_input.left_down = left_down;
   g_pause_tab_input.right_down = right_down;
+
+  // A touch tab request owns this poll, but physical shoulder history must
+  // still advance so a held button cannot trigger a second switch next poll.
+  if (suppress_switch) return;
 
   if (edge == gta4::frontend_menu::policy::PauseTabShoulderEdge::kNone ||
       edge == gta4::frontend_menu::policy::PauseTabShoulderEdge::kSimultaneous) {
@@ -2116,9 +2120,8 @@ extern "C" void sub_828CCD60(PPCContext& ctx, uint8_t* base) {
         : gta4::frontend_menu::policy::PauseTabDirection::kNext;
     gta4::frontend_menu::SwitchPauseTab(ctx, base, direction,
                                        &previous_screen, &target_screen);
-  } else {
-    gta4::input::ProcessPauseTabShoulders(ctx, base, epoch);
   }
+  gta4::input::ProcessPauseTabShoulders(ctx, base, epoch, touch_tab != 0);
   gta4::GTA4MotionBridge::Get().SetReloadContextActive(
       !epoch.frontend_active && !epoch.phone_visible && !GTA4_TouchTitleInputOwned() &&
       gta4::input::LoadU32(base, 0x82BA1D40) == 0 &&
