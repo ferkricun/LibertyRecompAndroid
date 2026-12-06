@@ -34,6 +34,8 @@
 
 REXCVAR_DEFINE_BOOL(gta4_touch_trace, false, "GTA IV/Input/Touch",
                     "Trace joined touch pointer, layout, and retail action transactions");
+REXCVAR_DEFINE_DOUBLE(gta4_touch_map_pin_offset_x, 0.015, "GTA IV/Input/Touch",
+                     "Horizontal free waypoint calibration, fraction of shorter output side");
 
 namespace {
 
@@ -64,6 +66,14 @@ constexpr uint32_t kMapWaypointHandle = 0x82BF9EFC;
 // Original tile and low-detail map vertex projection return addresses.
 constexpr uint32_t kMapTileProjectionCaller = 0x8233A9B8;
 constexpr uint32_t kMapOverviewProjectionCaller = 0x82254E10;
+// Native point-icon queue callers, after retail visibility/projection
+// filtering. Retail loops through 1500 entries in sub_82149390.
+constexpr uint32_t kMapBlipIconCaller = 0x82148614;
+constexpr uint32_t kMapBlipAlternateIconCaller = 0x821487DC;
+constexpr uint32_t kMapBlipEntityIconCaller = 0x82149128;
+constexpr uint32_t kMapBlipTable = 0x82DF01D0;
+constexpr uint32_t kMapPlayerBlipHandle = 0x82AA0A70;
+constexpr uint32_t kMapBlipCapacity = 1500;
 
 constexpr uint32_t kFrontendChannel = 0;
 constexpr uint32_t kFrontendChannelTableAddress = 0x82CC7BD0;
@@ -127,6 +137,8 @@ struct ReplaySnapshot {
   gta4::touch::FrontendActions actions{};
   gta4::touch::MapCoordinate screen_delta{};
   std::optional<gta4::touch::MapCoordinate> screen_tap;
+  double tap_aspect = 0;
+  std::optional<uint32_t> snapped_blip;
   std::optional<gta4::touch::MapCoordinate> direct_delta, direct_waypoint;
   bool direct_applied = false;
   bool clear_waypoint = false;
@@ -179,6 +191,17 @@ std::mutex g_map_projection_mutex;
 MapProjectionSnapshot g_map_projection;
 thread_local MapProjectionCapture g_map_projection_capture;
 
+struct MapBlipSnapshot {
+  gta4::touch::MapCoordinate world{}, camera{};
+  uint64_t epoch=0, revision=0;
+  float zoom=0;
+  uint32_t object=0, generation=0;
+  bool valid=false;
+};
+// Only populated by the original point-icon queue, not a scan of arbitrary
+// allocated markers. Bounded by retail's actual table capacity.
+std::array<MapBlipSnapshot,kMapBlipCapacity> g_map_blips{};
+
 std::mutex g_extension_mutex;
 GTA4TouchExtension g_extension;
 VirtualKeySnapshot g_virtual_keys;
@@ -200,6 +223,8 @@ ReplaySnapshot g_replay;
 void ClearDirectMapRequest() noexcept {
   g_replay.screen_delta = {};
   g_replay.screen_tap.reset();
+  g_replay.tap_aspect = 0;
+  g_replay.snapped_blip.reset();
   g_replay.direct_delta.reset();
   g_replay.direct_waypoint.reset();
   g_replay.clear_waypoint = false;
@@ -418,6 +443,7 @@ void AccumulateMapOutput(const MapGestureOutput& output,
           g_replay.clear_waypoint = true;
         } else if (!g_replay.clear_waypoint) {
           g_replay.screen_tap = gta4::touch::MapCoordinate{point.x, point.y};
+          g_replay.tap_aspect = double(event.output_width)/event.output_height;
         }
       }
     }
@@ -654,6 +680,39 @@ std::optional<gta4::touch::MapWorldBounds> ReadMapBounds(uint8_t* base) noexcept
   return bounds.Valid() ? std::optional{bounds} : std::nullopt;
 }
 
+// Caller holds g_map_projection_mutex. Validate current allocation and
+// native selectability again; a removed or recycled blip cannot be snapped.
+std::optional<uint32_t> FindMapBlip(uint8_t* base, uint64_t epoch,
+    const gta4::touch::MapProjection& projection, gta4::touch::MapCoordinate tap,
+    gta4::touch::MapCoordinate camera, float zoom,
+    const gta4::touch::MapWorldBounds& bounds) {
+  const uint32_t waypoint=LoadU32(base,kMapWaypointHandle);
+  const uint32_t player=LoadU32(base,kMapPlayerBlipHandle);
+  double nearest=gta4::touch::kMapPinSnapRadius;
+  std::optional<uint32_t> result;
+  for (uint32_t index=0;index<kMapBlipCapacity;++index) {
+    const auto& b=g_map_blips[index];
+    if (!b.valid || b.epoch>epoch || epoch-b.epoch>3 ||
+        b.revision!=g_replay.frontend_scope.presentation_revision ||
+        std::abs(b.zoom-zoom)>std::max(1.0f,zoom*0.01f) ||
+        std::hypot(b.camera.x-camera.x,b.camera.y-camera.y)>1.0 ||
+        (waypoint && (waypoint&0xffffu)==index) ||
+        (player!=UINT32_MAX && (player&0xffffu)==index) ||
+        !bounds.Contains(b.world)) continue;
+    const uint32_t object=LoadU32(base,kMapBlipTable+index*4);
+    if (!object || object!=b.object || object>UINT32_MAX-92u ||
+        (LoadU32(base,object)>>16)!=b.generation || !LoadU8(base,object+8) ||
+        !gta4::touch::RetailSelectableMapBlip(LoadU32(base,object+76))) continue;
+    const auto screen=projection.ScreenAt(b.world);
+    if (!screen || screen->x<0 || screen->x>1 ||
+        screen->y<gta4::touch::kPauseHeaderHeight ||
+        screen->y>gta4::touch::kMapCanvasBottom) continue;
+    const double distance=gta4::touch::MapPinDistance(tap,*screen,g_replay.tap_aspect);
+    if (distance<nearest) { nearest=distance; result=index; }
+  }
+  return result;
+}
+
 void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
   if (!g_replay.map_active || !FrontendReplayCurrent(base, epoch) ||
       g_replay.actions.accept || g_replay.actions.pause ||
@@ -689,15 +748,31 @@ void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
     // which the title may have advanced to the next frame.
     const gta4::touch::MapCoordinate camera{LoadFloat(base,kMapCenter),LoadFloat(base,kMapCenter+4)};
     const auto aligned = snapshot.projection.AlignDisplayedMap();
-    const auto point = aligned.WorldAt(*g_replay.screen_tap);
-    const bool camera_matches = aligned.MatchesCamera(camera, zoom);
-    if (camera_matches && bounds->Contains(point)) g_replay.direct_waypoint = point;
+    const auto calibrated=gta4::touch::CalibrateMapPinTouch(*g_replay.screen_tap,
+        g_replay.tap_aspect, REXCVAR_GET(gta4_touch_map_pin_offset_x));
+    auto point=aligned.WorldAt(calibrated);
+    const bool camera_matches=aligned.MatchesCamera(camera,zoom);
+    if (camera_matches) {
+      // Use native exact coordinates for a nearby selectable icon, never
+      // the unrelated global cursor-selected blip.
+      std::lock_guard lock(g_map_projection_mutex);
+      const auto hit=FindMapBlip(base,epoch,aligned,calibrated,camera,zoom,*bounds);
+      if (hit) {
+        point=g_map_blips[*hit].world;
+        g_replay.snapped_blip=hit;
+      }
+      if (bounds->Contains(point)) g_replay.direct_waypoint=point;
+    }
     if (REXCVAR_GET(gta4_touch_trace)) {
       const auto center=aligned.WorldAt({0.5,0.5});
       REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-calibration touch={},{} camera={},{} projected-center={},{} world={},{} matched={} in-bounds={} basis-x={},{} basis-y={},{}",
                   epoch,g_replay.screen_tap->x,g_replay.screen_tap->y,camera.x,camera.y,
                   center.x,center.y,point.x,point.y,camera_matches,bounds->Contains(point),
                   aligned.along_x.x,aligned.along_x.y,aligned.along_y.x,aligned.along_y.y);
+      REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-target raw={},{} calibrated={},{} aspect={} snapped={} blip={}",
+                  epoch,g_replay.screen_tap->x,g_replay.screen_tap->y,
+                  calibrated.x,calibrated.y,g_replay.tap_aspect,
+                  bool(g_replay.snapped_blip),g_replay.snapped_blip.value_or(UINT32_MAX));
     }
   }
   if (g_replay.direct_delta) {
@@ -1008,8 +1083,9 @@ void GTA4_TouchEnsureMapWidgetActive(PPCContext& context, uint8_t* base, uint64_
   } else if (g_replay.direct_waypoint && bounds->Contains(*g_replay.direct_waypoint)) {
     const auto point = *g_replay.direct_waypoint;
     const uint32_t before = LoadU32(base,kMapWaypointHandle);
-    // Retail's own removal and creation routines. r6=0 deliberately bypasses
-    // snapping to the currently selected blip (sub_8224F8A8, file 9).
+    // Retail's own removal and creation routines. A snapped touch already
+    // has the exact destination coordinates; r6=0 bypasses the unrelated
+    // controller-selected blip (sub_8224F8A8, file 9).
     PPCContext nested = context;
     __imp__sub_8224F9D0(nested,base);
     nested = context;
@@ -1019,9 +1095,10 @@ void GTA4_TouchEnsureMapWidgetActive(PPCContext& context, uint8_t* base, uint64_
     nested.f2.f64 = point.y;
     __imp__sub_8224F8A8(nested,base);
     if (REXCVAR_GET(gta4_touch_trace))
-      REXLOG_INFO("gta4-touch: epoch={} owner=map-direct-pin touch={},{} world={},{} handle={:08X}->{:08X}",
+      REXLOG_INFO("gta4-touch: epoch={} owner=map-direct-pin touch={},{} world={},{} handle={:08X}->{:08X} snapped={} blip={}",
                   epoch,g_replay.screen_tap->x,g_replay.screen_tap->y,point.x,point.y,
-                  before,LoadU32(base,kMapWaypointHandle));
+                  before,LoadU32(base,kMapWaypointHandle),bool(g_replay.snapped_blip),
+                  g_replay.snapped_blip.value_or(UINT32_MAX));
   }
 }
 
@@ -1328,6 +1405,39 @@ extern "C" void sub_8239C468(PPCContext& context, uint8_t* base) {
 // Observe four actual world->screen map tile vertices, not approximate
 // touchscreen-to-world constants. The retail routine itself is always called
 // once; samples are read-only and the fourth point validates the inverse.
+// The original selection helper is gated on cursor focus; observing its
+// projection would miss icons when Map is first opened. Observe point icons
+// that retail actually queues instead, using the same native visibility
+// modes as the selection helper. Never change the queue or controller state.
+extern "C" void sub_82332C78(PPCContext& context, uint8_t* base) {
+  const uint32_t caller=context.lr;
+  const uint32_t index=context.r3.u32;
+  const bool admitted=base && index<kMapBlipCapacity &&
+      (caller==kMapBlipIconCaller || caller==kMapBlipAlternateIconCaller ||
+       caller==kMapBlipEntityIconCaller) &&
+      (context.r4.u32==1 || context.r4.u32==3) &&
+      g_touch_pause_screen.load(std::memory_order_acquire)==kMapScreen &&
+      LoadU8(base,kPauseMenuVisibleAddress) && LoadU32(base,kCurrentScreenAddress)==kMapScreen;
+  __imp__sub_82332C78(context,base);
+  if (!admitted) return;
+  const uint32_t object=LoadU32(base,kMapBlipTable+index*4);
+  if (!object || object>UINT32_MAX-92u || !LoadU8(base,object+8) ||
+      !gta4::touch::RetailSelectableMapBlip(LoadU32(base,object+76))) return;
+  // Active blip position is the same +48 vector used by sub_82147F48
+  // and native waypoint snapping in sub_8224F8A8.
+  const gta4::touch::MapCoordinate world{LoadFloat(base,object+48),LoadFloat(base,object+52)};
+  const gta4::touch::MapCoordinate camera{LoadFloat(base,kMapCameraPosition),LoadFloat(base,kMapCameraPosition+4)};
+  const float zoom=LoadFloat(base,kMapCameraPosition+8);
+  if (!gta4::touch::BoundedMapWorld(world) || !gta4::touch::BoundedMapWorld(camera) ||
+      !std::isfinite(zoom) || zoom<=0) return;
+  const uint64_t epoch=g_poll_epoch.load(std::memory_order_acquire);
+  const uint64_t revision=gta4::input::ContextTouchPresentationRevision();
+  const uint32_t generation=LoadU32(base,object)>>16;
+  std::lock_guard lock(g_map_projection_mutex);
+  g_map_blips[index]={.world=world,.camera=camera,.epoch=epoch,.revision=revision,
+                     .zoom=zoom,.object=object,.generation=generation,.valid=true};
+}
+
 extern "C" void sub_82333CD0(PPCContext& context, uint8_t* base) {
   const uint32_t caller = context.lr;
   const uint32_t world = context.r3.u32, screen = context.r4.u32;

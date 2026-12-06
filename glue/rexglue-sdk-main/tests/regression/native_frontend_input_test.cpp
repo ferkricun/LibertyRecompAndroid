@@ -302,6 +302,21 @@ int main() {
   assert(!displayed.MatchesCamera({200,650},6540));
   const auto once=displayed.AlignDisplayedMap();
   assert(once.along_x.x==displayed.along_x.x);
+  // Round-trip native map coordinates for accurate icon hit-testing.
+  const auto screen=displayed.ScreenAt(displayed.WorldAt({0.36,0.62}));
+  assert(screen && std::abs(screen->x-0.36)<1e-9 && std::abs(screen->y-0.62)<1e-9);
+  const auto rotated=projection->ScreenAt(center);
+  assert(rotated && std::abs(rotated->x-0.425)<1e-9 && std::abs(rotated->y-0.525)<1e-9);
+  assert(!MapProjection{}.ScreenAt({1,1}));
+  const auto tap=CalibrateMapPinTouch({0.4,0.5},2.5,0.015);
+  assert(std::abs(tap.x-0.406)<1e-9 && tap.y==0.5);
+  assert(CalibrateMapPinTouch({0.999,0.5},1.0,0.015).x==1.0);
+  assert(CalibrateMapPinTouch({0.4,0.5},2.5,0).x==0.4);
+  assert(std::abs(MapPinDistance({0.4,0.5},{0.41,0.5},2.5)-0.025)<1e-9);
+  assert(MapPinDistance({0.4,0.5},{0.41,0.5},2.5)<kMapPinSnapRadius);
+  assert(MapPinDistance({0.4,0.5},{0.42,0.5},2.5)>kMapPinSnapRadius);
+  for (uint32_t mode=0;mode<10;++mode)
+    assert(RetailSelectableMapBlip(mode)==(mode==2||mode==3||mode==4||mode==6));
   auto invalid_samples=samples;
   invalid_samples[3].screen.x+=0.1;
   assert(!MapProjection::Fit(invalid_samples));

@@ -37,6 +37,18 @@ struct MapProjection {
     return {origin_world.x + delta.x, origin_world.y + delta.y};
   }
 
+  // Invert the two world-per-screen basis columns for screen-space hit tests.
+  [[nodiscard]] std::optional<MapCoordinate> ScreenAt(MapCoordinate world) const noexcept {
+    if (!BoundedMapWorld(world)) return std::nullopt;
+    const double determinant=along_x.x*along_y.y-along_x.y*along_y.x;
+    if (!std::isfinite(determinant) || std::abs(determinant)<1e-9) return std::nullopt;
+    const double dx=world.x-origin_world.x,dy=world.y-origin_world.y;
+    const MapCoordinate screen{
+        origin_screen.x+(dx*along_y.y-dy*along_y.x)/determinant,
+        origin_screen.y+(along_x.x*dy-along_x.y*dx)/determinant};
+    return FiniteMapCoordinate(screen) ? std::optional{screen} : std::nullopt;
+  }
+
   // Retail projected X is mirrored relative to the displayed map on Android.
   // Device trace confirms the negative X basis and the reversed drag; Y
   // already follows the finger. Reflect about the output midpoint, not
@@ -120,6 +132,33 @@ struct MapWorldBounds {
     return {std::clamp(p.x,left,right),std::clamp(p.y,bottom,top)};
   }
 };
+
+// Distances and calibration are in fractions of the shorter output side.
+// This preserves a circular touch target on ultrawide and 16:9 displays.
+[[nodiscard]] inline double MapPinDistance(MapCoordinate a, MapCoordinate b,
+                                           double aspect) noexcept {
+  if (!FiniteMapCoordinate(a) || !FiniteMapCoordinate(b) ||
+      !std::isfinite(aspect) || aspect<=0) return INFINITY;
+  return std::hypot((a.x-b.x)*std::max(1.0,aspect),
+                    (a.y-b.y)*std::max(1.0,1.0/aspect));
+}
+inline constexpr double kMapPinSnapRadius=0.035;
+
+[[nodiscard]] inline MapCoordinate CalibrateMapPinTouch(
+    MapCoordinate touch, double aspect, double horizontal_offset) noexcept {
+  if (!FiniteMapCoordinate(touch) || !std::isfinite(aspect) || aspect<=0 ||
+      !std::isfinite(horizontal_offset)) return touch;
+  // Device reports a small leftward error. This is a tunable visual offset,
+  // not a change to the world projection, pan, or zoom.
+  touch.x=std::clamp(touch.x+std::clamp(horizontal_offset,-0.05,0.05)/
+                    std::max(1.0,aspect),0.0,1.0);
+  return touch;
+}
+
+[[nodiscard]] inline bool RetailSelectableMapBlip(uint32_t visibility) noexcept {
+  // The original selection helper sub_823344C8 admits these four modes.
+  return visibility==2 || visibility==3 || visibility==4 || visibility==6;
+}
 
 // Only the fallback uses controller axes. Compensate the native response
 // dead band once a real drag has crossed the gesture threshold.

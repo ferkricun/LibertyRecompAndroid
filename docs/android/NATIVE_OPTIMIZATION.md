@@ -270,3 +270,26 @@ long-press clear and native controller handling remain unchanged.
 Verify small pinch, deliberate large pinch, reversal, release, repeated
 pinches and normal map gestures on Android. The thresholds are a UX tuning
 choice, not a measurement of the current device's preferred sensitivity.
+
+## Touch waypoint precision and native icon snapping
+
+The 17:54 device trace contains 16 completed taps, all with matching down/up
+coordinates and successful waypoint handles. It does not contain the final
+rendered marker anchor, so the reported small left error cannot be measured
+from that trace alone. Use a conservative tunable free-pin X correction of
+0.015 of the shorter output side (gta4_touch_map_pin_offset_x); do not alter
+pan/zoom, and keep Y unchanged.
+
+Observe the native point-icon queue (sub_82332C78, callers 0x82148614,
+0x821487DC and 0x82149128) after retail visibility/projection filtering.
+Unlike sub_823344C8, this path is not gated on controller cursor focus.
+Capture only native selectable, active entries,
+keyed by bounded table slot and allocation generation. Select the nearest
+current icon within 3.5% of the shorter output side, excluding the player and
+existing waypoint. Check current camera, zoom, revision, allocation and native
+visibility before using exact world coordinates. Otherwise place a free pin.
+Use the original waypoint creation/removal API with the exact point, not the
+unrelated controller cursor selection. No missions are started or game state
+changed beyond the native GPS waypoint. Log map-pin-target and snapped/blip
+fields for device validation. Full Android build and visual confirmation of
+both free pin calibration and icon snapping remain required.
