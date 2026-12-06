@@ -17,6 +17,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <optional>
 #include <rex/assert.h>
 #include <rex/audio/audio_driver.h>
@@ -47,6 +48,9 @@
 REXCVAR_DEFINE_INT32(
     audio_maxqframes, REX_PLATFORM_ANDROID ? 32 : 64, "Audio",
     "Maximum buffered guest audio blocks (range 1-64). The backend selects the initial depth.");
+
+REXCVAR_DEFINE_BOOL(audio_report_mixer_timing, false, "Audio",
+                    "Report mixer callback, global lock and XMA kick timing; diagnostic only");
 
 // As with normal Microsoft, there are like twelve different ways to access
 // the audio APIs. Early games use XMA*() methods almost exclusively to touch
@@ -138,6 +142,9 @@ void AudioSystem::WorkerThreadMain() {
 
   // Main run loop.
   uint32_t diag_pump_count = 0;
+  uint64_t timing_callbacks = 0, timing_slow = 0, timing_total_us = 0;
+  uint64_t timing_max_us = 0, timing_lock_max_us = 0;
+  auto timing_next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   while (worker_running_) {
     diagnostics::gta4_transition::RecordSteady(
         diagnostics::gta4_transition::EventSource::kAudio,
@@ -184,10 +191,18 @@ void AudioSystem::WorkerThreadMain() {
     if (result.first == rex::thread::WaitResult::kSuccess) {
       auto index = result.second;
 
+      const bool timing = REXCVAR_GET(audio_report_mixer_timing);
+      const auto lock_begin = timing ? std::chrono::steady_clock::now()
+                                     : std::chrono::steady_clock::time_point{};
       std::shared_ptr<ClientDispatchState> dispatch;
       auto global_lock = global_critical_region_.Acquire();
       dispatch = clients_[index].dispatch;
       global_lock.unlock();
+      if (timing) {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - lock_begin).count();
+        timing_lock_max_us = std::max(timing_lock_max_us, uint64_t(us));
+      }
 
       // UnregisterClient removes the dispatch state from the table first, then
       // takes this lock exclusively. A state copied just before removal either
@@ -217,8 +232,26 @@ void AudioSystem::WorkerThreadMain() {
             client_callback_arg);
         handoff::Span handoff_callback("guest-mixer", index, client_callback, client_callback_arg);
         uint64_t args[] = {client_callback_arg};
+        const auto callback_begin = timing ? std::chrono::steady_clock::now()
+                                           : std::chrono::steady_clock::time_point{};
         function_dispatcher_->Execute(worker_thread_->thread_state(), client_callback, args,
                                       rex::countof(args));
+        if (timing) {
+          const auto now = std::chrono::steady_clock::now();
+          const uint64_t us = std::chrono::duration_cast<std::chrono::microseconds>(
+              now - callback_begin).count();
+          ++timing_callbacks;
+          timing_total_us += us;
+          timing_slow += us >= 5333;
+          timing_max_us = std::max(timing_max_us, us);
+          if (now >= timing_next) {
+            REXAPU_WARN("audio-mixer: callbacks={} mean_us={} max_us={} slow_blocks={} global_lock_max_us={}",
+                        timing_callbacks, timing_total_us / timing_callbacks, timing_max_us,
+                        timing_slow, timing_lock_max_us);
+            timing_callbacks = timing_total_us = timing_max_us = timing_slow = timing_lock_max_us = 0;
+            timing_next = now + std::chrono::seconds(10);
+          }
+        }
         diagnostics::gta4_transition::RecordSteady(
             diagnostics::gta4_transition::EventSource::kAudio,
             diagnostics::gta4_transition::EventType::kAudioCallbackEnd,

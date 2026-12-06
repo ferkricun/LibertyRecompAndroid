@@ -13,8 +13,8 @@
 
 #include <chrono>
 #include <mutex>
-#include <queue>
-#include <stack>
+#include <vector>
+#include <rex/audio/sdl/audio_frame_fifo.h>
 
 #include <rex/audio/audio_driver.h>
 #include <rex/thread.h>
@@ -53,8 +53,9 @@ class SDLAudioDriver : public AudioDriver {
   static const uint32_t frame_samples_ = frame_channels_ * channel_samples_;
   static const uint32_t frame_size_ = sizeof(float) * frame_samples_;
   static const uint32_t silent_frame_duration_microseconds_ = 5333;
-  std::queue<float*> frames_queued_ = {};
-  std::stack<float*> frames_unused_ = {};
+  static constexpr size_t kFramePoolCapacity = 64;
+  AudioFrameFifo<float*, kFramePoolCapacity> frames_queued_;
+  std::vector<float*> frames_unused_;
   std::mutex frames_mutex_ = {};
   // Owned by this stream's serialized SDL callback, not shared across clients.
   uint64_t silent_fills_ = 0;

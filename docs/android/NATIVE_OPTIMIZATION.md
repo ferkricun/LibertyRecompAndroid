@@ -655,3 +655,35 @@ change descriptor limits, Vulkan state, shaders, or graphics options.
 Added regression coverage for roomy, sparse, duplicate, full and rollover
 pages plus frame retirement. Full runtime tests and device measurements
 are still required. Savings depend on the actual indexed path and draw mix.
+
+## SDL steady-state allocation removal and audio deadline attribution
+
+Further device feedback: improved game performance, intermittent stutter and
+audio cuts persist. Do not change quality, sample rate, channel conversion or
+the configured queue depth. Preallocate the configured (1-64) frame pool
+before playback; a fixed pointer FIFO and reserved free list avoid deque
+block churn and heap allocation for normal credit-backed submissions.
+Keep overflow FIFO and on-demand allocation as exceptional fallbacks.
+Release credits immediately after copying converted PCM into private callback
+scratch, allowing the mixer to run while SDL accepts the batch. Preserve
+FIFO, pause/flush, mute and exact credit accounting even on SDL failure.
+Move queue-depth profiling outside the queue lock. Empty XMA kicks no longer
+wake the decoder. No threading semantics of nonempty XMA kicks change.
+
+Host isolated FIFO test passed 200,000 randomized operations against deque,
+including overflow and wraparound, with ASan/UBSan:
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I glue/rexglue-sdk-main/include \
+  glue/rexglue-sdk-main/tests/regression/audio_frame_fifo_test.cpp \
+  -o /tmp/audio_frame_fifo_test && /tmp/audio_frame_fifo_test
+```
+Full native build, SDL integration, and device playback are unverified.
+For short device diagnosis add --audio_report_health=true and
+--audio_report_mixer_timing=true to existing args, restart, drive for 60-90 s.
+Capture audio:, audio-mixer:, audio-xma:, audio-priority and AAudio lines.
+Mixer mean/max/slow callback counts, dispatch global lock acquisition maximum,
+and per-issuing-thread synchronous XMA kick times are diagnostic only, not
+hardware underrun counters. Disable timing after capture.
+If short bursts alone persist, separately A/B audio_maxqframes=40 against 32
+(roughly +43 ms of maximum guest buffering); this is not a throughput fix.

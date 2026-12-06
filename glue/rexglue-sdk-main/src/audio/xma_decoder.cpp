@@ -15,7 +15,10 @@
 #include <cerrno>
 #include <unistd.h>
 #endif
+#include <algorithm>
 #include <bit>
+#include <chrono>
+#include <rex/audio/flags.h>
 
 #include <rex/audio/xma/context.h>
 #include <rex/audio/handoff_trace.h>
@@ -322,6 +325,10 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
 
   if (r >= XmaRegister::Context0Kick && r <= XmaRegister::Context9Kick) {
     handoff::Span handoff_kick("xma-kick", r, value);
+    const bool timing = REXCVAR_GET(audio_report_mixer_timing);
+    const auto kick_begin = timing ? std::chrono::steady_clock::now()
+                                   : std::chrono::steady_clock::time_point{};
+    const uint32_t kick_count = timing ? std::popcount(value) : 0;
     // Context kick command.
     // This will kick off the given hardware contexts.
     // Basically, this kicks the SPU and says "hey, decode that audio!"
@@ -343,9 +350,11 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
         diagnostics::gta4_transition::EventType::kXmaKick, 0, 0, 0,
         diagnostics::gta4_transition::kFlagBefore, ready_word, kicked_value,
         base_context_id);
-    ready_context_words_[ready_word].fetch_or(kicked_value, std::memory_order_release);
-    // Signal the decoder thread to start processing.
-    work_event_->Set();
+    // An empty register write never schedules a context or requires a wake.
+    if (kicked_value) {
+      ready_context_words_[ready_word].fetch_or(kicked_value, std::memory_order_release);
+      work_event_->Set();
+    }
     // Block until the worker finishes, so the game sees updated context data.
     for (int i = 0; kicked_value && i < 32; ++i, kicked_value >>= 1) {
       if (kicked_value & 1) {
@@ -358,6 +367,28 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
         diagnostics::gta4_transition::EventType::kXmaKickComplete, 0, 0, 0,
         diagnostics::gta4_transition::kFlagAfter, ready_word,
         register_file_[r], base_context_id);
+    if (timing && kick_count) {
+      // One aggregate per issuing thread; no additional cross-thread mutex.
+      struct KickTiming {
+        uint64_t kicks = 0, contexts = 0, total_us = 0, max_us = 0, slow = 0;
+        std::chrono::steady_clock::time_point next;
+      };
+      const auto now = std::chrono::steady_clock::now();
+      thread_local KickTiming stats{0, 0, 0, 0, 0, now + std::chrono::seconds(10)};
+      const uint64_t us = std::chrono::duration_cast<std::chrono::microseconds>(
+          now - kick_begin).count();
+      ++stats.kicks;
+      stats.contexts += kick_count;
+      stats.total_us += us;
+      stats.max_us = std::max(stats.max_us, us);
+      stats.slow += us >= 5333;
+      if (now >= stats.next) {
+        REXAPU_WARN("audio-xma: kicks={} contexts={} mean_us={} max_us={} slow_kicks={}",
+                    stats.kicks, stats.contexts, stats.total_us / stats.kicks,
+                    stats.max_us, stats.slow);
+        stats = KickTiming{0, 0, 0, 0, 0, now + std::chrono::seconds(10)};
+      }
+    }
   } else if (r >= XmaRegister::Context0Lock && r <= XmaRegister::Context9Lock) {
     // Context lock command.
     // This requests a lock by flagging the context.

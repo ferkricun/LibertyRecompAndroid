@@ -13,6 +13,7 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <new>
 #include <string>
 
 #include <rex/assert.h>
@@ -157,6 +158,16 @@ bool SDLAudioDriver::Initialize() {
       desired_spec.channels, obtained_spec.freq, obtained_spec.channels,
       uint32_t(obtained_spec.format));
 
+  // Allocate the normal credit-backed pool before starting playback. The
+  // FIFO and free list need no allocator calls for normal steady-state use.
+  frames_unused_.reserve(kFramePoolCapacity);
+  const int reserve_frames = std::clamp(REXCVAR_GET(audio_maxqframes), 1, int(kFramePoolCapacity));
+  for (int i = 0; i < reserve_frames; ++i) {
+    auto* frame = new (std::nothrow) float[frame_samples_];
+    if (!frame) break;  // Existing on-demand allocation remains the fallback.
+    frames_unused_.push_back(frame);
+  }
+
   if (!SDL_ResumeAudioStreamDevice(sdl_stream_)) {
     REXAPU_ERROR("SDL_ResumeAudioStreamDevice() failed: {}; using paced silent fallback",
                  SDL_GetError());
@@ -182,8 +193,8 @@ void SDLAudioDriver::SubmitFrame(uint32_t frame_ptr) {
   {
     std::unique_lock<std::mutex> guard(frames_mutex_);
     if (!frames_unused_.empty()) {
-      output_frame = frames_unused_.top();
-      frames_unused_.pop();
+      output_frame = frames_unused_.back();
+      frames_unused_.pop_back();
     }
   }
   // Allocate only when the pool is empty, without blocking the output callback.
@@ -192,11 +203,14 @@ void SDLAudioDriver::SubmitFrame(uint32_t frame_ptr) {
   }
   std::memcpy(output_frame, input_frame, frame_samples_ * sizeof(float));
 
+  size_t depth;
   {
     std::unique_lock<std::mutex> guard(frames_mutex_);
     frames_queued_.push(output_frame);
-    PROFILE_BUFFER_QUEUE_DEPTH(static_cast<int64_t>(frames_queued_.size()));
+    depth = frames_queued_.size();
   }
+  PROFILE_BUFFER_QUEUE_DEPTH(static_cast<int64_t>(depth));
+  (void)depth;
 }
 
 void SDLAudioDriver::Pause() {
@@ -235,7 +249,7 @@ void SDLAudioDriver::Flush() {
 void SDLAudioDriver::FlushQueuedFrames() {
   std::unique_lock<std::mutex> guard(frames_mutex_);
   while (!frames_queued_.empty()) {
-    frames_unused_.push(frames_queued_.front());
+    frames_unused_.push_back(frames_queued_.front());
     frames_queued_.pop();
   }
 }
@@ -256,8 +270,8 @@ void SDLAudioDriver::Shutdown() {
   }
   std::unique_lock<std::mutex> guard(frames_mutex_);
   while (!frames_unused_.empty()) {
-    delete[] frames_unused_.top();
-    frames_unused_.pop();
+    delete[] frames_unused_.back();
+    frames_unused_.pop_back();
   }
   while (!frames_queued_.empty()) {
     delete[] frames_queued_.front();
@@ -342,19 +356,21 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
         }
       }
     }
-    const bool submitted = SDL_PutAudioStreamData(stream, data, blocks * len);
+    // The converted PCM now lives in the callback's private scratch. Return
+    // guest credits before entering SDL so production can overlap its work.
     if (ready) {
       {
         std::unique_lock<std::mutex> guard(driver->frames_mutex_);
         for (int i = 0; i < ready; ++i) {
-          driver->frames_unused_.push(buffers[i]);
+          driver->frames_unused_.push_back(buffers[i]);
         }
       }
-      // Return exactly the credits for real dequeued blocks, even on SDL
-      // failure. Silence never creates producer credits.
+      // Return exactly the credits for real dequeued blocks. Silence never
+      // creates credits; a failed SDL submission still consumed these blocks.
       const bool released = driver->semaphore_->Release(ready, nullptr);
       assert_true(released);
     }
+    const bool submitted = SDL_PutAudioStreamData(stream, data, blocks * len);
     if (!submitted) {
       REXAPU_ERROR("SDL_PutAudioStreamData() failed: {}", SDL_GetError());
       break;
