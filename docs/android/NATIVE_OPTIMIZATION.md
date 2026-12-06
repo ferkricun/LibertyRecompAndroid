@@ -1,0 +1,56 @@
+# Android native optimization baseline
+
+## First milestone: touch input and reproducible measurements
+
+The native map drag and virtual stick now have a single arbitration policy.
+Direct gestures own the map while active; an accumulated release delta is
+preserved for the current epoch. The stick remains a fallback. This still
+feeds the existing retail MapX/MapY action records; it is not yet a native
+world-coordinate waypoint implementation.
+
+### Repeatable device baseline (no root)
+
+Build and install the same branch with the established Android build scripts.
+Keep the same save, graphics settings, driver, battery state and display
+refresh rate across runs. Let the game settle at the save point before
+recording; keep the app in the foreground.
+
+From the repository root, with adb on PATH and USB debugging enabled:
+
+```sh
+python3 os/android/scripts/native_baseline.py --scene save-idle --seconds 60 --out /tmp/gta4-baseline-idle
+```
+
+Use a fresh output directory for every run. Repeat at least three times per
+scenario: stationary save point, repeatable driving route, and a dense scene.
+For a thermal session, use the same route and a 1800-second capture. Do not
+compare a capped run against an uncapped run as if they were equivalent.
+
+The script records SurfaceFlinger actual presentation timestamps, FPS,
+median/p95/max frame intervals and raw before/after memory, thermal and CPU
+diagnostics. A polling gap is reported because the SurfaceFlinger history
+is bounded. If the device does not expose a unique compatible surface or
+valid timestamps, the capture fails instead of fabricating FPS. CPU/thermal
+snapshots are not per-frame GPU/CPU timings. Some diagnostics may be
+unavailable on retail devices. The raw diagnostics stay in the selected local
+directory; review them before sharing.
+
+For stage attribution use the existing frame_timeline.sh, cpu_frame.sh,
+gpu_bench.sh and GPU profiling tools separately. gpu_bench.sh restarts the
+game and changes settings temporarily, so run it only after the stock
+baseline and record its configuration. The baseline collector does not
+clear logcat, change CVars, restart the title, or modify save files.
+
+### Touch acceptance on hardware
+
+- Horizontal and vertical drag from blank map area, including release.
+- Drag, pinch, release, then drag again.
+- Stick fallback, no simultaneous stick motion during pinch.
+- Marker remains explicit; a tap must not accidentally set the home marker.
+- Change tabs, leave the map, and re-enter; no stuck contacts.
+- Verify gameplay movement, camera and cutscene skip still work.
+
+Pending: identify the actual map center and screen-to-world transform,
+add direct waypoint placement and tab selection, measure touch latency,
+and validate sustained performance on a real device. No performance target
+is claimed until measurements exist.
