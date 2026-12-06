@@ -687,3 +687,28 @@ and per-issuing-thread synchronous XMA kick times are diagnostic only, not
 hardware underrun counters. Disable timing after capture.
 If short bursts alone persist, separately A/B audio_maxqframes=40 against 32
 (roughly +43 ms of maximum guest buffering); this is not a throughput fix.
+
+## Indexed persistent geometry allocation during high-speed streaming
+
+Further user feedback: audio improved, but fast driving still causes frame
+hitches. Native persistent vertex/index buffer Reserve previously traversed
+every backing block and free range for each new mesh. Maintain a size-ordered
+index of (range size, block ID, offset); lower_bound returns exactly the old
+best-fit/tie-break choice. Retain offset-ordered per-block ranges for
+coalescing. Update the index on split, commit, cancel, release, merge and trim.
+No change to geometry, GPU fences, allocation alignment, block retention,
+resource lifetimes, or graphics settings. This exchanges a linear global
+search for logarithmic lookup plus local vector mutation, with extra index
+storage and maintenance on free-range changes. Actual impact depends on
+fragmentation and allocation rate; no new driving profile or FPS measurement.
+
+Standalone regression compares allocation decisions, cancellation, release,
+trimming and accounting against a bitmap reference across 80,000 operations:
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/src/graphics/gta4_native/native_buffer_arena.cpp \
+  glue/rexglue-sdk-main/tests/regression/native_buffer_arena_index_test.cpp \
+  -o /tmp/native_buffer_arena_index_test && /tmp/native_buffer_arena_index_test
+```
+Full runtime build and hardware verification remain required.

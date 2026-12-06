@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
+#include <tuple>
 #include <vector>
 
 namespace rex::graphics::gta4_native {
@@ -111,6 +113,8 @@ class NativeBufferArena final {
   };
 
   bool AlignSize(uint64_t size, uint64_t& aligned_size) const;
+  void IndexRange(const Block& block, const Range& range);
+  void UnindexRange(const Block& block, const Range& range);
   void InsertAndCoalesce(Block& block, Range range);
   NativeBufferArenaRelease ReleaseRecord(
       std::map<uint64_t, AllocationRecord>::iterator allocation, bool require_pending);
@@ -122,6 +126,9 @@ class NativeBufferArena final {
   uint64_t allocation_hits_ = 0;
   uint64_t allocation_misses_ = 0;
   std::map<uint64_t, Block> blocks_;
+  // Exact best fit in size, block ID, offset order, independent of the number
+  // of loaded meshes. The block's offset-ordered vector still coalesces neighbors.
+  std::set<std::tuple<uint64_t, uint64_t, uint64_t>> free_by_size_;
   std::map<uint64_t, AllocationRecord> allocations_;
 };
 

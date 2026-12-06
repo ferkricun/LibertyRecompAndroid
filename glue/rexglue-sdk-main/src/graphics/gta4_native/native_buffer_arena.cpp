@@ -1,6 +1,7 @@
 #include "native_buffer_arena.h"
 
 #include <algorithm>
+#include <cassert>
 #include <limits>
 
 namespace rex::graphics::gta4_native {
@@ -46,28 +47,18 @@ NativeBufferArenaResult NativeBufferArena::Reserve(uint64_t size) {
 
   Block* best_block = nullptr;
   size_t best_range_index = 0;
-  uint64_t best_waste = std::numeric_limits<uint64_t>::max();
   if (reserved_size <= config_.block_capacity) {
-    for (auto& [block_id, block] : blocks_) {
-      (void)block_id;
-      if (block.dedicated || !block.backing_ready) {
-        continue;
-      }
-      for (size_t range_index = 0; range_index < block.free_ranges.size(); ++range_index) {
-        const Range& range = block.free_ranges[range_index];
-        if (range.size < reserved_size) {
-          continue;
-        }
-        const uint64_t waste = range.size - reserved_size;
-        if (!best_block || waste < best_waste ||
-            (waste == best_waste && block.id < best_block->id) ||
-            (waste == best_waste && block.id == best_block->id &&
-             range.offset < best_block->free_ranges[best_range_index].offset)) {
-          best_block = &block;
-          best_range_index = range_index;
-          best_waste = waste;
-        }
-      }
+    const auto fit = free_by_size_.lower_bound({reserved_size, 0, 0});
+    if (fit != free_by_size_.end()) {
+      const auto [range_size, block_id, range_offset] = *fit;
+      best_block = &blocks_.at(block_id);
+      assert(best_block->backing_ready && !best_block->dedicated);
+      const auto range = std::lower_bound(
+          best_block->free_ranges.begin(), best_block->free_ranges.end(), range_offset,
+          [](const Range& candidate, uint64_t offset) { return candidate.offset < offset; });
+      assert(range != best_block->free_ranges.end() &&
+             range->offset == range_offset && range->size == range_size);
+      best_range_index = size_t(range - best_block->free_ranges.begin());
     }
   }
 
@@ -94,10 +85,13 @@ NativeBufferArenaResult NativeBufferArena::Reserve(uint64_t size) {
   if (!new_block) {
     Range& range = best_block->free_ranges[best_range_index];
     offset = range.offset;
+    UnindexRange(*best_block, range);
     range.offset += reserved_size;
     range.size -= reserved_size;
     if (!range.size) {
       best_block->free_ranges.erase(best_block->free_ranges.begin() + best_range_index);
+    } else {
+      IndexRange(*best_block, range);
     }
   }
 
@@ -135,12 +129,26 @@ NativeBufferArenaStatus NativeBufferArena::Commit(uint64_t allocation_id) {
     const uint64_t used_end = allocation->second.allocation.reserved_size;
     if (used_end < block->second.capacity) {
       block->second.free_ranges.push_back({used_end, block->second.capacity - used_end});
+      IndexRange(block->second, block->second.free_ranges.back());
     }
   } else if (!block->second.backing_ready) {
     return NativeBufferArenaStatus::kInvalidAllocation;
   }
   allocation->second.state = AllocationState::kLive;
   return NativeBufferArenaStatus::kSuccess;
+}
+
+void NativeBufferArena::IndexRange(const Block& block, const Range& range) {
+  assert(block.backing_ready && !block.dedicated && range.size);
+  const bool inserted = free_by_size_.emplace(range.size, block.id, range.offset).second;
+  assert(inserted);
+  (void)inserted;
+}
+
+void NativeBufferArena::UnindexRange(const Block& block, const Range& range) {
+  const size_t erased = free_by_size_.erase({range.size, block.id, range.offset});
+  assert(erased == 1);
+  (void)erased;
 }
 
 void NativeBufferArena::InsertAndCoalesce(Block& block, Range range) {
@@ -154,6 +162,7 @@ void NativeBufferArena::InsertAndCoalesce(Block& block, Range range) {
     Range& previous = block.free_ranges[previous_index];
     const Range& inserted = block.free_ranges[insertion_index];
     if (previous.offset + previous.size == inserted.offset) {
+      UnindexRange(block, previous);
       previous.size += inserted.size;
       block.free_ranges.erase(block.free_ranges.begin() + insertion_index);
       insertion_index = previous_index;
@@ -164,10 +173,12 @@ void NativeBufferArena::InsertAndCoalesce(Block& block, Range range) {
     Range& inserted = block.free_ranges[insertion_index];
     const Range& next = block.free_ranges[next_index];
     if (inserted.offset + inserted.size == next.offset) {
+      UnindexRange(block, next);
       inserted.size += next.size;
       block.free_ranges.erase(block.free_ranges.begin() + next_index);
     }
   }
+  IndexRange(block, block.free_ranges[insertion_index]);
 }
 
 NativeBufferArenaRelease NativeBufferArena::ReleaseRecord(
@@ -245,6 +256,7 @@ std::vector<uint64_t> NativeBufferArena::TrimFreeBlocks(uint64_t retained_free_c
       continue;
     }
     removed.push_back(block.id);
+    UnindexRange(block, block.free_ranges.front());
     it = blocks_.erase(it);
   }
   return removed;
