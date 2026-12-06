@@ -319,3 +319,28 @@ occupied vehicles from different angles and check Enter invokes the normal
 retail action. With trace enabled, filter logcat for owner=gameplay-camera to
 compare quantized samples with published right-stick values. Verify map and
 cutscene controls remain unchanged.
+
+## Camera direction, gain and melee stability
+
+Hardware feedback after full-screen look: the scene moved opposite the desired
+finger drag in both axes and the angular response was weak. Convert ordinary
+on-foot/phone/vehicle look to scene-follow polarity once before quantization
+(both native stick and action replay use the same sample). Raise gameplay gain
+from 12 to 36 units per logical pixel, preserve separate aim/vehicle/flight
+preferences and explicit invert-Y, and ignore implausibly long (>100 ms) guest
+timesteps for gameplay look only. Parachute script axes, scoped zoom and map
+input keep their existing semantics.
+
+Melee presentation retains the last positive native melee observation for 2.5
+seconds, renewed on a deliberate combat-control press. Transient negative or
+unknown task queries no longer immediately replace kick/block with jump/run.
+Mode, player, focus, modal and weapon transitions clear the grace; actual
+native combat commands and the title's action admission are unchanged.
+
+Device acceptance: drag in all four directions with the camera at rest, then
+while moving and driving. Verify gain at slow/fast swipes, aim sensitivity and
+release, and compare gameplay-camera trace with the visual response. In a
+fight, wait between punches and tap/hold kick and block; verify the combat
+layout returns to normal after the grace and clears on a phone/menu/vehicle
+transition. The 3x gain and grace duration are initial tuning values pending
+hardware feedback.

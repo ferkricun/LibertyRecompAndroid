@@ -219,9 +219,9 @@ void MovementCameraAndReplay() {
   OnControlReplay(ppc, guest, kControlA, 0, facts.epoch);
   OnControlReplay(ppc, guest, kControlB, 0, facts.epoch);
   OnControlReplay(ppc, guest, kControlOther, 0, facts.epoch);
-  assert(Current(kControlA, Action::kLookRight) != 127);
-  assert(Current(kControlA, Action::kLookRight) == Current(kControlB, Action::kLookRight));
-  assert(Current(kControlOther, Action::kLookRight) == 127);
+  assert(Current(kControlA, Action::kLookLeft) != 127);
+  assert(Current(kControlA, Action::kLookLeft) == Current(kControlB, Action::kLookLeft));
+  assert(Current(kControlOther, Action::kLookLeft) == 127);
   assert(LoadU32(guest, kControlA + kLastInputTimeOffset) == 1234);
   Poll(); const auto neutral = Freeze();
   assert(g_runtime.look_x == 0 && neutral.right_x == 0 && neutral.right_y == 0);
@@ -241,7 +241,7 @@ void MovementCameraAndReplay() {
     assert(g_runtime.pointers.at(19).control.kind == ContextTouchControlKind::kLookSurface);
     Send(19, Phase::kMove, 350 + kCameraStep, 500 + kCameraStep);
     const auto simultaneous = Freeze();
-    assert(simultaneous.left_x > 0 && simultaneous.right_x > 0 && simultaneous.right_y < 0);
+    assert(simultaneous.left_x > 0 && simultaneous.right_x < 0 && simultaneous.right_y > 0);
     assert(simultaneous.right_trigger == 255 ||
            (simultaneous.buttons & rex::input::X_INPUT_GAMEPAD_B));
     Poll();
@@ -269,6 +269,38 @@ void MovementCameraAndReplay() {
   Freeze();
   assert(g_runtime.look_x == kCameraHalfRateUnits);
   std::cout << "PASS camera gain uses native timestep at one frozen poll boundary\n";
+
+  for (const auto mode : {ContextTouchMode::kOnFoot, ContextTouchMode::kVehicleAutomobile}) {
+    for (const int sign : {-1, 1}) {
+      Reset(mode);
+      Send(13, Phase::kDown, 850, 350);
+      Send(13, Phase::kUp, 850 + sign * kCameraStep, 350 + sign * kCameraStep);
+      const auto pad = Freeze();
+      assert(g_runtime.look_x == sign * kCameraUnits &&
+             g_runtime.look_y == sign * kCameraUnits);
+      assert(pad.right_x == NativeAxis(sign * kCameraUnits) &&
+             pad.right_y == NativeAxis(-sign * kCameraUnits));
+      Poll();
+      assert(Freeze().right_x == 0 && Freeze().right_y == 0);
+    }
+  }
+  Reset();
+  auto inverted = GetContextTouchPreferences();
+  inverted.invert_camera_y = true;
+  SetContextTouchPreferences(inverted); Poll();
+  Send(13, Phase::kDown, 850, 350);
+  Send(13, Phase::kUp, 850 + kCameraStep, 350 + kCameraStep);
+  Freeze();
+  assert(g_runtime.look_x == kCameraUnits && g_runtime.look_y == -kCameraUnits);
+
+  Reset();
+  StoreU32(guest, kGameplayTimeStepAddress, std::bit_cast<uint32_t>(1.0f));
+  Poll();
+  Send(13, Phase::kDown, 850, 350);
+  Send(13, Phase::kUp, 850 + kCameraStep, 350);
+  Freeze();
+  assert(g_runtime.look_x == kCameraUnits);
+  std::cout << "PASS scene-follow signs in both axes and vehicle modes; stale timestep guard and invert-Y preference\n";
 
   Reset(); Arm();
   Send(14, Phase::kDown, Control(A::kAim));
@@ -575,7 +607,7 @@ void ParachuteAliases() {
   ObserveTouchScriptQuery(TouchScriptQueryKind::kAnalogueSticks, 0, facts.epoch, 0, 0x700, facts.generation);
   std::array<int32_t, 4> axes;
   assert(GetTouchScriptAnalogueSticks(facts.epoch, &axes, 0, 0x700, facts.generation));
-  assert(axes[2] == kCameraUnits);
+  assert(axes[2] == kScriptCameraUnits);
   Poll(); Send(71, Phase::kCancel, left); Send(72, Phase::kCancel, right);
   const auto detach = Control(A::kDetach);
   Send(75, Phase::kDown, detach); Send(75, Phase::kUp, detach); Freeze();
@@ -681,7 +713,7 @@ void NoninteractiveTransitions() {
     Send(105, Phase::kDown, sprint);
     const auto held = Freeze();
     assert(held.active && held.right_trigger == 255 && held.left_x > 0 &&
-           (held.buttons & rex::input::X_INPUT_GAMEPAD_A) && g_runtime.look_x > 0);
+           (held.buttons & rex::input::X_INPUT_GAMEPAD_A) && g_runtime.look_x < 0);
     assert(!GetContextTouchDrawableOverlaySnapshot(kFadeStart).visible);
     const auto shown = GetContextTouchDrawableOverlaySnapshot(kFadeFull);
     assert(shown.visible && shown.fade_alpha == 1.0f);
@@ -842,6 +874,43 @@ void OnFootAttackAlwaysAvailable() {
   std::cout << "PASS unarmed and unknown-weapon on-foot attack stays available and melee uses native Punch input\n";
 
   Reset();
+  facts.melee_known = facts.melee = true;
+  Poll();
+  const auto initial_kick = Control(A::kJumpClimb);
+  const auto initial_block = Control(A::kRunSprint);
+  assert(std::string_view(initial_kick.label.data()) == "KICK");
+  assert(std::string_view(initial_block.label.data()) == "BLOCK");
+  facts.melee = false;
+  Poll();
+  assert(std::string_view(Control(A::kJumpClimb).label.data()) == "KICK");
+  facts.melee_known = false;
+  Poll();
+  assert(std::string_view(Control(A::kRunSprint).label.data()) == "BLOCK");
+  Send(110, Phase::kDown, initial_kick);
+  Send(110, Phase::kUp, initial_kick);
+  assert(Freeze().buttons & rex::input::X_INPUT_GAMEPAD_X);
+  Poll();
+  Send(110, Phase::kDown, initial_block);
+  assert(Freeze().buttons & rex::input::X_INPUT_GAMEPAD_A);
+  Poll();
+  Send(110, Phase::kUp, initial_block);
+  Freeze();
+  g_runtime.melee_until_ns = 1;  // deterministically simulate grace expiration
+  Poll();
+  assert(std::string_view(Control(A::kJumpClimb).label.data()) == "JUMP");
+  assert(std::string_view(Control(A::kRunSprint).label.data()) == "RUN");
+  facts.melee_known = facts.melee = true;
+  Poll();
+  facts.melee = false;
+  facts.phone_visible = true;
+  Poll();
+  assert(g_runtime.melee_until_ns == 0);
+  facts.phone_visible = false;
+  Poll();
+  assert(std::string_view(Control(A::kJumpClimb).label.data()) == "JUMP");
+  std::cout << "PASS melee controls survive transient false/unknown tasks, remain tappable and expire outside combat\n";
+
+  Reset();
   for (const bool eligible : {false, true, false}) {
     facts.can_enter_vehicle = eligible;
     Poll();
@@ -861,7 +930,7 @@ void BetweenPollSuspension() {
   Send(111, Phase::kDown, Control(A::kFire));
   Send(112, Phase::kDown, 850, 350);
   Send(112, Phase::kMove, 850 + kCameraStep, 350);
-  assert(Freeze().right_trigger == 255 && g_runtime.look_x > 0);
+  assert(Freeze().right_trigger == 255 && g_runtime.look_x < 0);
   assert(!GetContextTouchDrawableOverlaySnapshot(kFadeStart).visible);
   assert(GetContextTouchDrawableOverlaySnapshot(kFadeFull).visible);
   const auto generation = facts.generation;

@@ -53,7 +53,9 @@ constexpr uint64_t kScriptQueryExpiryEpochs = 6;
 constexpr uint64_t kScopedObservationExpiryEpochs = 2;
 constexpr uint32_t kParachuteFreefallState = 3;
 constexpr uint32_t kParachuteDeployedState = 5;
-constexpr double kLookUnitsPerPixel = 12.0;
+constexpr double kLookUnitsPerPixel = 12.0;  // Script/parachute baseline.
+constexpr double kGameplayLookUnitsPerPixel = 36.0;
+constexpr uint64_t kMeleeGraceNanoseconds = 2500000000ULL;
 constexpr double kReferenceFrameSeconds = 1.0 / 60.0;
 constexpr double kPinchUnitsPerPixel = 12.0;
 constexpr double kWeaponWheelHoldSeconds = 0.35;
@@ -169,6 +171,7 @@ struct RuntimeState {
   uint64_t layout_transition_started_ns = 0;
   static constexpr uint64_t kLayoutTransitionNanoseconds = 150000000;
   bool weapon_wheel_open = false;
+  uint64_t melee_until_ns = 0;
   uint32_t weapon_target = kNoWeaponSelection;
   uint32_t weapon_last_slot = kNoWeaponSelection;
   uint64_t weapon_cycle_epoch = 0;
@@ -335,6 +338,7 @@ void CancelAllLocked() {
   g_runtime.completed_zoom = 0.0;
   g_runtime.zoom = 0;
   g_runtime.weapon_wheel_open = false;
+  g_runtime.melee_until_ns = 0;
   g_runtime.weapon_target = kNoWeaponSelection;
   g_runtime.weapon_last_slot = kNoWeaponSelection;
   g_runtime.weapon_cycle_epoch = 0;
@@ -601,6 +605,10 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
     g_runtime.scoped_seen_epoch = 0;
     g_runtime.parachute_last_seen_epoch = 0;
   }
+  // A deliberate weapon change ends any stale combat-layout grace.
+  if (context.weapon_known && g_runtime.context.weapon_known &&
+      context.weapon_type != g_runtime.context.weapon_type)
+    g_runtime.melee_until_ns = 0;
   g_runtime.context = context;
   g_runtime.preferences = preferences;
   g_runtime.editing = editing;
@@ -630,6 +638,8 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
       }
     }
   }
+  // Clear the outgoing mode before deriving the new layout's latches.
+  if (mode != g_runtime.layout.mode) CancelAllLocked();
   const bool scoped = !g_runtime.editor_session && context.gameplay_allowed && mode == ContextTouchMode::kOnFoot &&
       g_runtime.scoped_generation == context.generation &&
       EpochWithin(epoch, g_runtime.scoped_seen_epoch, kScopedObservationExpiryEpochs);
@@ -656,6 +666,22 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
   }
   const auto scripts = context.native_input_allowed && !frontend && !map
                            ? ActiveScriptControlsLocked(epoch) : std::vector<TouchScriptControl>{};
+  // Retail melee tasks can disappear briefly between attacks, blocking
+  // and idle transitions. Keep the controls usable across those gaps.
+  // Never carry this presentation state into a different mode or modal UI.
+  const uint64_t melee_now = MonotonicNanoseconds();
+  const bool melee_observed = (context.melee_known && context.melee) ||
+      context.activity.native_combat;
+  const bool melee_admitted = mode == ContextTouchMode::kOnFoot &&
+      !context.phone_visible && !editing && !frontend && !map &&
+      (context.gameplay_allowed || context.activity.native_combat);
+  if (!melee_admitted) {
+    g_runtime.melee_until_ns = 0;
+  } else if (melee_observed) {
+    g_runtime.melee_until_ns = melee_now + kMeleeGraceNanoseconds;
+  }
+  const bool melee_layout = editing ? melee_observed :
+      melee_admitted && g_runtime.melee_until_ns > melee_now;
   ContextTouchLayoutOptions options{
       .contextual = true,
       .phone_visible = context.phone_visible,
@@ -665,7 +691,7 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
           (context.alternate_aim_setting ? context.aim_threshold != 0
                                         : context.aim_threshold == 0 || context.aim_threshold > 11)),
       .in_cover = context.cover_known && context.in_cover,
-      .melee = (context.melee_known && context.melee) || context.activity.native_combat,
+      .melee = melee_layout,
       .scoped_zoom = scoped,
       .can_enter_vehicle = editing || context.can_enter_vehicle,
       .editing = editing,
@@ -695,7 +721,6 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
     ApplyContextTouchSavedLayout(next);
     ApplyContextTouchHudReservation(next, options.weapon_hud_bounds);
   }
-  if (mode != g_runtime.layout.mode) CancelAllLocked();
   for (auto it = g_runtime.pointers.begin(); it != g_runtime.pointers.end();) {
     auto& owner = it->second;
     size_t match = next.control_count;
@@ -1025,6 +1050,14 @@ bool OnPointerEvent(const rex::input::AbsolutePointerEvent& event, PPCContext&, 
                        .start_x = x, .start_y = y, .x = x, .y = y,
                        .editing = g_runtime.editing};
     g_runtime.pointers.emplace(event.pointer_id, owner);
+    // A deliberate combat-button press also renews the short grace, so the
+    // layout cannot vanish just as the player tries a kick or block.
+    if (!owner.editing && g_runtime.melee_until_ns > MonotonicNanoseconds() &&
+        control.kind == ContextTouchControlKind::kNativeButton &&
+        (control.action == TouchAction::kFire || control.action == TouchAction::kContext ||
+         control.action == TouchAction::kJumpClimb || control.action == TouchAction::kRunSprint)) {
+      g_runtime.melee_until_ns = MonotonicNanoseconds() + kMeleeGraceNanoseconds;
+    }
     if (!owner.editing && control.kind == ContextTouchControlKind::kActivitySurface) {
       g_runtime.activity_gestures[ActivityGestureIndex(control)].Begin(control.activity_gesture,
           x, y, control.center_x, control.center_y, control.radius, event.timestamp_ns);
@@ -1219,11 +1252,23 @@ void FreezeLocked(uint64_t epoch) {
     dy += std::exchange(owner.look_dy, 0.0);
   }
   const double sensitivity = CameraSensitivityLocked();
-  if (g_runtime.preferences.invert_camera_y) dy = -dy;
-  g_runtime.look_x = g_runtime.look_quantizer_x.Quantize(dx, sensitivity, kLookUnitsPerPixel,
-      g_runtime.frame_seconds, kReferenceFrameSeconds);
-  g_runtime.look_y = g_runtime.look_quantizer_y.Quantize(dy, sensitivity, kLookUnitsPerPixel,
-      g_runtime.frame_seconds, kReferenceFrameSeconds);
+  const auto look_mode = g_runtime.layout.mode;
+  const bool gameplay_look = look_mode == ContextTouchMode::kOnFoot ||
+      look_mode == ContextTouchMode::kPhone || IsVehicle(look_mode);
+  // Touch drags move the scene with the finger, opposite the camera's
+  // controller axes. Convert once, before both native pad and action replay.
+  const double look_dx = gameplay_look ? -dx : dx;
+  double look_dy = gameplay_look ? -dy : dy;
+  if (g_runtime.preferences.invert_camera_y) look_dy = -look_dy;
+  const double gain = gameplay_look ? kGameplayLookUnitsPerPixel : kLookUnitsPerPixel;
+  // Guard against a stale/out-of-range guest timestep suppressing all look
+  // motion. Ordinary 30/60 fps retain the existing frame normalization.
+  const double look_frame_seconds = gameplay_look && g_runtime.frame_seconds > 0.1
+      ? kReferenceFrameSeconds : g_runtime.frame_seconds;
+  g_runtime.look_x = g_runtime.look_quantizer_x.Quantize(look_dx, sensitivity, gain,
+      look_frame_seconds, kReferenceFrameSeconds);
+  g_runtime.look_y = g_runtime.look_quantizer_y.Quantize(look_dy, sensitivity, gain,
+      look_frame_seconds, kReferenceFrameSeconds);
   if (IsParachute(g_runtime.layout.mode) &&
       std::none_of(g_runtime.pointers.begin(), g_runtime.pointers.end(), [](const auto& item) {
         return item.second.control.kind == ContextTouchControlKind::kRightStick;

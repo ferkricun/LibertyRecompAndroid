@@ -17,9 +17,10 @@ half_axis = math.floor(255 * 0.5 + 0.5)
 values = {
     "kGuestBytes": ("size_t", 1 << 32),
     "kCameraStep": ("float", f"{step}f"),
-    "kCameraUnits": ("int32_t", int(step * 12)),
-    "kCameraHalfRateUnits": ("int32_t", int(step * 12 * (1 / 60) / f32(1 / 30))),
-    "kAimCameraUnits": ("int32_t", int(step * 12 * f32(0.35))),
+    "kCameraUnits": ("int32_t", int(-step * 36)),
+    "kCameraHalfRateUnits": ("int32_t", int(-step * 36 * (1 / 60) / f32(1 / 30))),
+    "kAimCameraUnits": ("int32_t", int(-step * 36 * f32(0.35))),
+    "kScriptCameraUnits": ("int32_t", int(step * 12)),
     "kHalfAxis": ("int32_t", half_axis),
     "kHalfNativeAxis": ("int16_t", math.floor(half_axis * 32767 / 255 + 0.5)),
     "kPinchSpread": ("float", "12.0f"),
