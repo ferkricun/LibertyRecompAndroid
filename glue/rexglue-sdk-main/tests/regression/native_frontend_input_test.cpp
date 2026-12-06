@@ -1,0 +1,83 @@
+// Standalone regression: no title image, SDL, Vulkan or Catch2 required.
+#include "gta4_native_frontend_input.h"
+#include "gta4_map_pan_policy.h"
+#include "gta4_touch_policy.h"
+
+#include <cassert>
+#include <iostream>
+
+using namespace gta4::touch;
+
+int main() {
+  const FrontendInputScope scope{.epoch = 12, .presentation_revision = 8,
+                                 .screen = 3, .pause_menu = true};
+  assert(scope.Matches(12, 8, 3, true));
+  assert(!scope.Matches(13, 8, 3, true));
+  assert(!scope.Matches(12, 9, 3, true));
+  assert(!scope.Matches(12, 8, 4, true));
+  assert(!scope.Matches(12, 8, 3, false));
+  auto widget = scope;
+  widget.pause_menu = false;
+  assert(widget.Matches(12, 8, 3, false));
+
+  FrontendActions tab{.map_x = 50, .map_y = -20, .zoom_steps = 1,
+                      .accept = true, .next = true};
+  assert(tab.FinalizeNavigation());
+  assert(tab.map_x == 0 && tab.map_y == 0 && tab.zoom_steps == 0 && !tab.accept);
+  assert(tab.TakeTabDirection() == 1);
+  assert(tab.TakeTabDirection() == 0);
+
+  FrontendActions previous{.previous = true};
+  assert(previous.FinalizeNavigation() && previous.TakeTabDirection() == -1);
+  FrontendActions resume{.map_x = 10, .accept = true, .pause = true,
+                         .previous = true};
+  assert(resume.FinalizeNavigation());
+  assert(resume.pause && !resume.accept && resume.map_x == 0);
+  assert(resume.TakeTabDirection() == 0);
+  FrontendActions opposite{.map_y = 20, .previous = true, .next = true};
+  assert(!opposite.FinalizeNavigation());
+  assert(opposite.map_y == 20 && opposite.TakeTabDirection() == 0);
+  opposite.CancelMap();
+  assert(opposite.map_y == 0);
+
+  using gta4::input::ResolveTouchMapPan;
+  auto pan = ResolveTouchMapPan({40, -30}, {200, 200}, false);
+  assert(pan.horizontal == 40 && pan.vertical == -30);
+  pan = ResolveTouchMapPan({}, {100, 100}, true);
+  assert(pan.horizontal == 0 && pan.vertical == 0);
+  pan = ResolveTouchMapPan({}, {100, -100}, false);
+  assert(pan.horizontal == 100 && pan.vertical == -100);
+
+  MapGesture gesture;
+  assert(gesture.Down(1, 3, {200, 300}, 1280, 720).consumed);
+  auto output = gesture.Up(1, 3, {260, 270});
+  assert(output.consumed && output.pan_x == 60 && output.pan_y == -30);
+  assert(!output.waypoint && !gesture.active());
+
+  assert(gesture.Down(1, 4, {200, 300}, 1280, 720).consumed);
+  output = gesture.Move(1, 4, {230, 320});
+  assert(output.pan_x == 30 && output.pan_y == 20);
+  output = gesture.Up(1, 4, {240, 315});
+  assert(output.pan_x == 10 && output.pan_y == -5 && !output.waypoint);
+
+  assert(gesture.Down(1, 5, {200, 300}, 1280, 720).consumed);
+  output = gesture.Up(1, 5, {203, 304});
+  assert(output.waypoint && output.pan_x == 0 && output.pan_y == 0);
+
+  assert(gesture.Down(1, 6, {100, 100}, 1280, 720).consumed);
+  assert(gesture.Down(2, 6, {200, 100}, 1280, 720).consumed);
+  assert(gesture.Move(2, 6, {300, 100}).zoom_steps == 1);
+  output = gesture.Up(2, 6, {320, 100});
+  assert(!output.waypoint && output.pan_x == 0);
+  output = gesture.Up(1, 6, {160, 100});
+  assert(!output.waypoint && output.pan_x == 0 && !gesture.active());
+
+  assert(gesture.Down(1, 7, {100, 100}, 1280, 720).consumed);
+  output = gesture.Cancel(1, 7);
+  assert(output.cancelled && output.consumed && !gesture.active());
+  assert(gesture.Down(1, 8, {100, 100}, 1280, 720).consumed);
+  output = gesture.Move(1, 9, {150, 100});
+  assert(output.cancelled && !gesture.active());
+
+  std::cout << "PASS native frontend scope, action priority, pan and gesture regressions\n";
+}
