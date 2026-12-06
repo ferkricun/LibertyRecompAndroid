@@ -76,11 +76,34 @@ def summarize_audio(raw, start_epoch, end_epoch):
                     "Without audio_report_health, healthy windows can be absent."}, selected
 
 
+def candidate_layers(raw, package):
+    # Android/Samsung versions vary in SurfaceView punctuation and BLAST suffix.
+    # Avoid activity/decor layers and other applications.
+    return list(dict.fromkeys(line.strip() for line in raw.splitlines()
+                             if package + "/" in line and "surfaceview" in line.lower()))
+
+
+def select_layer(candidates, read_latency, sleep=time.sleep):
+    """Only choose a unique layer whose valid presentation timestamps advance."""
+    before = {layer: parse_latency(read_latency(layer)) for layer in candidates}
+    sleep(.6)
+    active = []
+    for layer in candidates:
+        after = parse_latency(read_latency(layer))
+        if after and (not before[layer] or max(after) > max(before[layer])):
+            active.append(layer)
+    if len(active) != 1:
+        raise ValueError("Expected one advancing game surface; candidates: "
+                         + repr(candidates) + "; active: " + repr(active))
+    return active[0]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", default=os.environ.get("SERIAL"))
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--package", default="com.libertyrecomp")
+    parser.add_argument("--layer", help="Exact SurfaceFlinger layer name, if autodetection fails")
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--scene", required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -99,16 +122,27 @@ def main():
         except (subprocess.SubprocessError, OSError) as exc:
             return "UNAVAILABLE: " + str(exc) + "\n"
 
-    layers = adb("shell", "dumpsys", "SurfaceFlinger", "--list").splitlines()
-    matches = [s.strip() for s in layers if s.startswith("SurfaceView[")
-               and args.package + "/" in s and "(BLAST)" in s]
-    if len(matches) != 1:
-        raise SystemExit("Expected one foreground game surface; found: " + repr(matches))
-    layer = matches[0]
+    import shlex
+    layers = adb("shell", "dumpsys", "SurfaceFlinger", "--list")
     process = args.package + ":game"
     pid = adb("shell", "pidof", process).strip()
     if not pid.isdecimal():
         raise SystemExit("Expected one running game process")
+    def read_latency(name):
+        return adb("shell", "dumpsys SurfaceFlinger --latency " + shlex.quote(name))
+
+    matches = candidate_layers(layers, args.package)
+    try:
+        if args.layer:
+            if args.layer not in layers.splitlines() and args.layer not in [s.strip() for s in layers.splitlines()]:
+                raise ValueError("Requested layer not present")
+            layer = select_layer([args.layer], read_latency)
+        else:
+            layer = select_layer(matches, read_latency)
+    except ValueError as exc:
+        raise SystemExit(str(exc) + "\nPackage layers:\n" +
+                         "\n".join(s for s in layers.splitlines() if args.package in s) +
+                         "\nUse --layer with the exact active game SurfaceView name; keep gameplay open.")
     args.out.mkdir(parents=True, exist_ok=False)
 
     def snapshot(name):
@@ -116,12 +150,14 @@ def main():
             "meminfo": ("shell", "dumpsys", "meminfo", pid),
             "thermal": ("shell", "dumpsys", "thermalservice"),
             "cpuinfo": ("shell", "dumpsys", "cpuinfo"),
+            "threads": ("shell", "top", "-H", "-b", "-n", "1", "-p", pid),
+            "gpu-busy": ("shell", "cat", "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"),
+            "audioflinger": ("shell", "dumpsys", "media.audio_flinger"),
         }.items():
             (args.out / (name + "-" + key + ".txt")).write_text(optional(*argv))
 
-    import shlex
     def latency():
-        return adb("shell", "dumpsys SurfaceFlinger --latency " + shlex.quote(layer))
+        return read_latency(layer)
 
     meta = {
         "scene": args.scene, "requested_seconds": args.seconds,

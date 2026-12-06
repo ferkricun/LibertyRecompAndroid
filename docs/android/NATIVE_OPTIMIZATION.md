@@ -451,3 +451,30 @@ this adds buffering/latency and is not a throughput fix.
 Host tests: `python3 -m unittest discover -s os/android/scripts -p test_native_baseline.py`.
 Native compilation, Android device A/B results, GPU bottleneck attribution and
 sustained thermal performance remain required.
+
+## Device profiler follow-up: recorder hot paths and Samsung surface names
+
+The 2026-12-06 Simpleperf run recorded 4,827 GtaRecorder samples, of which
+3,747 were in the native renderer; FrameGenerationMap::FindBucket accounted
+for 2.90% of thread samples. The frame-constant arena header is also hot.
+The existing map uses linear probing and an identity hash can cause packed
+or aligned keys to collide at the starting bucket. Mix the high bits into
+low bits once for both lookup and insertion; keep generation tags, exact
+key equality, growth and reset semantics. Add packed-key regression coverage.
+This is a targeted hypothesis, not evidence of a particular FPS gain.
+
+The first Samsung baseline failed before collecting any frames because the
+surface filter assumed a particular BLAST spelling. Accept package SurfaceView
+name variants, select only a unique advancing presentation stream, and allow
+an explicit layer. On failure print actual package layers instead of inventing
+FPS. Save per-thread CPU, optional GPU busy and AudioFlinger snapshots as well.
+If SurfaceFlinger still exposes no valid timestamps, use CPU-only profiling and
+an engine timeline/Perfetto capture rather than treating UI FPS as gameplay FPS.
+
+Before another native rebuild, use ordinary Play (no touch tracing), and try
+in-game Display settings: 30 FPS, lower supported output resolution, FSR1
+Balanced or Performance if available, minimum shadows, lower draw distance and
+reflections. In launcher Performance test settings, compare shadows disabled
+and water/environment reflection updates every 3 frames separately. These are
+reversible A/B diagnostics, not default settings or visual equivalence claims.
+Do not use GPU turbo or disable thermal protection. Record the actual settings.

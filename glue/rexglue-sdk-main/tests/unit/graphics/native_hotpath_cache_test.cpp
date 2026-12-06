@@ -249,3 +249,24 @@ TEST_CASE("Shader diagnostic fallback classifies shadows without mutating runtim
   REQUIRE(ProfileShaderCategory("something-new", "something-new")==GpuRange::kUnattributed);
   REQUIRE(ProfileShaderCategory("", "shader/rage_shaders/rage_postfx_e2.fxc")==GpuRange::kComposite);
 }
+
+TEST_CASE("Frame generation maps retain packed and aligned keys across growth", "[hotpath][memory]") {
+  FrameGenerationMap<uint64_t, uint32_t> map;
+  for (uint64_t frame = 1; frame <= 8; ++frame) {
+    REQUIRE(map.ResetGeneration());
+    for (uint32_t i = 0; i < 2048; ++i) {
+      const uint64_t key = (uint64_t(i) << 32) | (frame << 12);
+      const auto result = map.Insert(key, i + 1);
+      REQUIRE(result.inserted);
+      REQUIRE(*result.value == i + 1);
+    }
+    for (uint32_t i = 0; i < 2048; ++i) {
+      const uint64_t key = (uint64_t(i) << 32) | (frame << 12);
+      REQUIRE(map.Find(key));
+      REQUIRE(*map.Find(key) == i + 1);
+      REQUIRE_FALSE(map.Insert(key, 0).inserted);
+      REQUIRE_FALSE(map.Find((uint64_t(i) << 32) | ((frame - 1) << 12)));
+    }
+    REQUIRE(map.size() == 2048);
+  }
+}

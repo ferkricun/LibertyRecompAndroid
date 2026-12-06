@@ -7,7 +7,19 @@ set -euo pipefail
 SECS="${1:-10}"
 PID=$(adbs shell pidof "$GAME_PROC" | tr -d '\r')
 [ -n "$PID" ] || { echo "game not running"; exit 1; }
-LAYER=$(adbs shell dumpsys SurfaceFlinger --list | tr -d '\r' | grep -E "^SurfaceView\[$PKG/.*\(BLAST\)" | head -1)
+if [ -z "${LAYER:-}" ]; then
+  LAYERS=$(adbs shell dumpsys SurfaceFlinger --list | tr -d '\r')
+  MATCHES=$(printf '%s\n' "$LAYERS" | grep -i 'SurfaceView' | grep -F "$PKG/" || true)
+  if [ "$(printf '%s\n' "$MATCHES" | grep -c . || true)" != 1 ]; then
+    echo "Cannot uniquely identify the game surface. Package layers:" >&2
+    printf '%s\n' "$LAYERS" | grep -F "$PKG" >&2 || true
+    echo "Set LAYER to the exact active SurfaceView name, or use native_baseline.py." >&2
+    echo "CPU-only snapshot:" >&2
+    adbs shell top -H -b -n 1 -p "$PID" || true
+    exit 1
+  fi
+  LAYER="$MATCHES"
+fi
 snap() {
   adbs shell "run-as $PKG sh -c 'for t in /proc/$PID/task/*; do echo \$(basename \$t) \$(cut -d\" \" -f14,15 \$t/stat) \$(cat \$t/comm | tr \" \" _); done'" | tr -d '\r'
 }

@@ -117,10 +117,17 @@ class FrameGenerationMap {
     Value value{};
   };
 
-  // The fragment comes from the top of a multiplied hash, so it varies even
-  // when the hash is the identity of an aligned key.
-  static uint64_t Tag(size_t hash) {
-    return (uint64_t(hash) * 0x9E3779B97F4A7C15ull) >> (64 - kTagBits);
+  // std::hash<uint64_t> can be the identity. Fold high entropy into low
+  // bits before choosing a bucket so aligned handles and packed identities
+  // do not all start in the same handful of buckets. The tag remains a
+  // fragment of the mixed hash; full equality is still mandatory.
+  static uint64_t MixHash(size_t hash) {
+    const uint64_t product = uint64_t(hash) * 0x9E3779B97F4A7C15ull;
+    return product ^ (product >> 32);
+  }
+
+  static uint64_t Tag(uint64_t mixed) {
+    return mixed >> (64 - kTagBits);
   }
 
   Bucket* FindBucket(const Key& key) {
@@ -131,7 +138,7 @@ class FrameGenerationMap {
     if (buckets_.empty()) {
       return nullptr;
     }
-    const size_t hash = hasher_(key);
+    const uint64_t hash = MixHash(hasher_(key));
     const uint64_t wanted = (generation_ << kTagBits) | Tag(hash);
     const size_t mask = buckets_.size() - 1;
     size_t index = hash & mask;
@@ -186,7 +193,7 @@ class FrameGenerationMap {
     if (buckets_.empty()) {
       return nullptr;
     }
-    const size_t hash = hasher_(key);
+    const uint64_t hash = MixHash(hasher_(key));
     const size_t mask = buckets_.size() - 1;
     size_t index = hash & mask;
     for (size_t probe = 0; probe < buckets_.size(); ++probe) {
