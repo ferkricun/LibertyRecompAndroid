@@ -79,5 +79,59 @@ int main() {
   output = gesture.Move(1, 9, {150, 100});
   assert(output.cancelled && !gesture.active());
 
-  std::cout << "PASS native frontend scope, action priority, pan and gesture regressions\n";
+  // The visual strip and the pointer use identical, non-overlapping geometry.
+  for (uint32_t target : gta4::frontend_menu::policy::kPauseTabScreens) {
+    const auto bounds = PauseTabBounds(target);
+    assert(bounds.valid());
+    assert(HitPauseTab({(bounds.left + bounds.right) / 2,
+                        (bounds.top + bounds.bottom) / 2}) == target);
+    for (uint32_t other : gta4::frontend_menu::policy::kPauseTabScreens) {
+      if (other != target) assert(!PauseTabBounds(other).contains({bounds.left, bounds.top}));
+    }
+  }
+  assert(!PauseTabBounds(1).valid());
+  assert(HitPauseTab({0.5f, 0.5f}) == 0);
+  assert(HitPauseTab({0.95f, 0.92f}) == 0);
+
+  FrontendActions direct{.map_x = 60, .map_y = 40, .zoom_steps = 2,
+                         .accept = true, .previous = true};
+  direct.RequestTab(8);
+  assert(direct.FinalizeNavigation());
+  assert(!direct.accept && direct.map_x == 0 && direct.map_y == 0 && direct.zoom_steps == 0);
+  assert(direct.TakeTabTarget(3) == 8);
+  assert(direct.TakeTabTarget(3) == 0);
+
+  FrontendActions conflict{};
+  conflict.RequestTab(5);
+  conflict.RequestTab(7);
+  conflict.RequestTab(9);
+  assert(!conflict.FinalizeNavigation());
+  assert(conflict.TakeTabTarget(3) == 0);
+
+  FrontendActions repeated{};
+  repeated.RequestTab(6);
+  repeated.RequestTab(6);
+  assert(repeated.FinalizeNavigation());
+  assert(repeated.TakeTabTarget(3) == 6);
+
+  FrontendActions invalid{};
+  invalid.RequestTab(99);
+  assert(!invalid.FinalizeNavigation());
+  assert(invalid.TakeTabTarget(3) == 0);
+  invalid.RequestTab(3);
+  assert(invalid.TakeTabTarget(3) == 0);
+  invalid.RequestTab(8);
+  assert(invalid.TakeTabTarget(0) == 0);
+
+  FrontendActions wrap{.previous = true};
+  assert(wrap.TakeTabTarget(3) == 9);
+  wrap.next = true;
+  assert(wrap.TakeTabTarget(9) == 3);
+
+  FrontendActions exit{.pause = true};
+  exit.RequestTab(9);
+  assert(exit.FinalizeNavigation());
+  assert(exit.TakeTabTarget(3) == 0);
+
+  std::cout << "PASS native frontend scope, action priority, direct tabs, pan and gesture regressions\n";
 }
