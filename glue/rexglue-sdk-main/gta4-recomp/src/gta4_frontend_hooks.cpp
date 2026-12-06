@@ -1742,6 +1742,23 @@ void SetConfigPath(std::filesystem::path path) {
   g_config_path = std::move(path);
 }
 
+bool SelectPauseTab(PPCContext& parent, uint8_t* base, uint32_t target) {
+  const uint32_t current = REX_LOAD_U32(kCurrentScreenAddress);
+  if (!policy::IsPauseTabScreen(current) || !policy::IsPauseTabScreen(target) ||
+      current == target) return false;
+  if (policy::ShouldRestorePrimaryBeforeSwitch(g_display_menu.page, target, kDisplayScreen)) {
+    PublishPrimaryPage(base);
+  }
+  InvokeGuest(parent, base, __imp__sub_82256D08, g_last_frontend_channel, target, 0);
+  const uint32_t observed = REX_LOAD_U32(kCurrentScreenAddress);
+  if (rex::input::IsInputTraceEnabled()) {
+    REXLOG_INFO("input-e2e: seq={} stage=pause-tab-direct channel={} screen={}->{} observed-screen={}",
+                rex::input::NextInputTraceSequence(), g_last_frontend_channel,
+                current, target, observed);
+  }
+  return observed == target;
+}
+
 bool SwitchPauseTab(PPCContext& parent, uint8_t* base, policy::PauseTabDirection direction,
                     uint32_t* previous_screen, uint32_t* target_screen) {
   const uint32_t current = REX_LOAD_U32(kCurrentScreenAddress);
