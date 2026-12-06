@@ -53,6 +53,7 @@ namespace GTAIV {
 #include <cpu/guest_thread.h>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <decompressor.h>
 #include <limits>
 #include <kernel/function.h>
@@ -1889,7 +1890,12 @@ static void CreateImGuiBackend()
 #if defined(GTA4_TOUCH_LEGACY_HOST)
     if (!io.Fonts->Fonts.empty())
     {
-        g_contextTouchRenderer.ConfigureIcons(GetUserPath() / "touch-icons", &LoadContextTouchIconTexture);
+        auto touchIconPath = GetUserPath() / "touch-icons";
+#if defined(__ANDROID__)
+        if (const char* resources = std::getenv("REX_RESOURCES_DIR"); resources && *resources)
+            touchIconPath = std::filesystem::path(resources) / "touch-icons";
+#endif
+        g_contextTouchRenderer.ConfigureIcons(touchIconPath, &LoadContextTouchIconTexture);
         g_contextTouchRenderer.Initialize(*io.Fonts->Fonts.front(), *io.Fonts);
     }
 #endif

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <mutex>
 #include <numeric>
@@ -152,6 +153,9 @@ struct RuntimeState {
   uint32_t scoped_action = 24;
   bool scoped_zoom = false;
   bool awaiting_gameplay_poll = false;
+  uint64_t skip_epoch = 0;
+  uint64_t skip_generation = 0;
+  uint64_t skip_revision = 0;
   uint32_t presentation_transition_depth = 0;
   bool editing = false;
   bool editor_pending = false;
@@ -480,6 +484,26 @@ ContextTouchViewport ReadViewport() {
   };
 }
 
+bool SkipPresentationVisible(const TouchContextSnapshot& context) {
+  return context.valid && context.cutscene_playing &&
+      !context.loading && !context.frontend && !context.map;
+}
+
+bool SkipAdmitted(const TouchContextSnapshot& context) {
+  return SkipPresentationVisible(context) && context.input_user_known &&
+      context.presentation_revision == ContextTouchPresentationRevision();
+}
+
+ContextTouchOverlaySnapshot SkipOverlay(const ContextTouchViewport& viewport) {
+  ContextTouchOverlaySnapshot s;
+  if (!viewport.valid || !viewport.focused || !std::isfinite(viewport.safe_width) ||
+      !std::isfinite(viewport.safe_height) || viewport.safe_width <= 0 || viewport.safe_height <= 0) return s;
+  s.visible = true;
+  s.layout = BuildCutsceneSkipLayout(viewport);
+  s.visible = s.layout.control_count == 1;
+  return s;
+}
+
 void RecalculateAxesLocked() {
   g_runtime.movement_x = g_runtime.movement_y = 0;
   g_runtime.right_x = g_runtime.right_y = 0;
@@ -499,6 +523,19 @@ void RecalculateAxesLocked() {
       dx *= scale;
       dy *= scale;
     }
+    // Road vehicles benefit from finer steering near the center, while
+    // retaining full lock at the edge. Leave flight and activity sticks alone.
+    const auto mode = g_runtime.layout.mode;
+    if (left && !g_runtime.context.activity.valid && (mode == ContextTouchMode::kVehicleAutomobile ||
+                 mode == ContextTouchMode::kVehicleBike ||
+                 mode == ContextTouchMode::kVehicleBoat) &&
+        owner.control.radius > 0.0f && std::isfinite(dx)) {
+      const float n = std::clamp(dx / owner.control.radius, -1.0f, 1.0f);
+      constexpr float dead = 0.08f;
+      const float magnitude = std::max(0.0f, (std::abs(n) - dead) / (1.0f - dead));
+      const float response = 0.65f * magnitude + 0.35f * magnitude * magnitude;
+      dx = std::copysign(response * owner.control.radius, n);
+    }
     const int32_t x = ContextTouchAxis(dx, owner.control.radius);
     const int32_t y = ContextTouchAxis(dy, owner.control.radius);
     if (left) {
@@ -516,6 +553,14 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
   const auto preferences = GetContextTouchPreferences();
   const auto viewport = ReadViewport();
   FinishEditorFadeLocked(MonotonicNanoseconds());
+  if (context.cutscene || context.loading) {
+    HideGameplayLocked();
+    SetContextTouchEditorOpen(false);
+    g_runtime.editor_pending = false;
+    g_runtime.editor_session = false;
+    g_runtime.editor_closing = false;
+    g_runtime.editing = false;
+  }
   if (g_runtime.editor_pending && viewport.valid && viewport.focused) {
     SetContextTouchEditorOpen(true);
     g_runtime.editor_pending = false;
@@ -915,6 +960,21 @@ bool OnPointerEvent(const rex::input::AbsolutePointerEvent& event, PPCContext&, 
       (!rex::input::TouchControlsActive() && !ContextTouchEditorOpen())) return false;
   std::lock_guard lock(g_runtime.mutex);
   if (g_runtime.epoch != epoch || g_runtime.frozen_epoch == epoch) return false;
+  const auto scene = GetTouchContextSnapshot();
+  if (SkipAdmitted(scene)) {
+    const auto viewport = ReadViewport();
+    const auto overlay = SkipOverlay(viewport);
+    const float x = viewport.host_space ? event.logical_x : event.x;
+    const float y = viewport.host_space ? event.logical_y : event.y;
+    if (overlay.visible && event.generation == viewport.generation &&
+        event.phase == rex::input::AbsolutePointerPhase::kDown &&
+        ContextTouchControlContains(overlay.layout.controls[0], viewport, x, y)) {
+      g_runtime.skip_epoch = epoch;
+      g_runtime.skip_generation = scene.generation;
+      g_runtime.skip_revision = scene.presentation_revision;
+    }
+    return true;
+  }
   if (!g_runtime.editing && !GameplayPresentationAdmittedLocked(GetTouchContextSnapshot())) {
     if (!g_runtime.editor_session) HideGameplayLocked();
     return false;
@@ -1023,6 +1083,7 @@ void BeginPoll(PPCContext&, uint8_t* base, uint64_t epoch, bool frontend, bool m
   std::lock_guard lock(g_runtime.mutex);
   const bool new_poll = g_runtime.epoch != epoch;
   if (new_poll) {
+    g_runtime.skip_epoch = 0;
     if (!g_runtime.presentation_transition_depth &&
         GetTouchContextSnapshot().presentation_revision == ContextTouchPresentationRevision())
       g_runtime.awaiting_gameplay_poll = false;
@@ -1221,6 +1282,7 @@ void CollectVirtualKeys(uint64_t epoch, std::array<uint8_t, 256>& down,
 
 void OnControlsDisabled(PPCContext&, uint8_t*, uint64_t epoch) {
   std::lock_guard lock(g_runtime.mutex);
+  g_runtime.skip_epoch = 0;
   g_runtime.epoch = epoch;
   g_runtime.frozen_epoch = epoch;
   CancelAllLocked();
@@ -1291,6 +1353,15 @@ bool NativePadProvider(uint32_t user, rex::input::X_INPUT_GAMEPAD* output) noexc
   if (!g_runtime.initialized || !g_runtime.context.valid || !g_runtime.context.input_user_known ||
       user != g_runtime.context.input_user) return false;
   *output = {};
+  const auto scene = GetTouchContextSnapshot();
+  if (!owned && active && SkipAdmitted(scene) &&
+      g_runtime.skip_epoch != 0 && g_runtime.skip_epoch == g_runtime.epoch &&
+      g_runtime.skip_generation == scene.generation &&
+      g_runtime.skip_revision == scene.presentation_revision &&
+      scene.input_user == user && ReadViewport().focused) {
+    output->buttons = rex::input::X_INPUT_GAMEPAD_A;
+    return true;
+  }
   if (owned || !active || !pad.active || pad.epoch != g_runtime.epoch ||
       !GameplayPresentationAdmittedLocked(GetTouchContextSnapshot())) return true;
   output->buttons = pad.buttons;
@@ -1543,6 +1614,11 @@ ContextTouchOverlaySnapshot GetContextTouchOverlaySnapshot() noexcept {
   const auto context = GetTouchContextSnapshot();
   const bool policy_visible = rex::input::TouchControlsVisible();
   std::lock_guard lock(g_runtime.mutex);
+  if (context.cutscene || context.loading) {
+    HideGameplayLocked();
+    if (policy_visible && SkipPresentationVisible(context)) return SkipOverlay(ReadViewport());
+    return {};
+  }
   if (g_runtime.editor_closing || ((context.frontend || context.map) && !g_runtime.editing)) return {};
   if (!g_runtime.editing && !GameplayPresentationAdmittedLocked(context)) {
     HideGameplayLocked();
@@ -1561,6 +1637,11 @@ ContextTouchOverlaySnapshot GetContextTouchDrawableOverlaySnapshot(uint64_t mono
   std::lock_guard lock(g_runtime.mutex);
   g_runtime.last_drawable_ns = std::max(monotonic_ns, g_runtime.last_drawable_ns);
   FinishEditorFadeLocked(monotonic_ns);
+  if (context.cutscene || context.loading) {
+    HideGameplayLocked();
+    if (pointer_allowed && policy_visible && SkipPresentationVisible(context)) return SkipOverlay(viewport);
+    return {};
+  }
   const bool native_ui = context.frontend || context.map ||
                          g_runtime.context.frontend || g_runtime.context.map;
   const bool editor_drawable = g_runtime.editor_session &&

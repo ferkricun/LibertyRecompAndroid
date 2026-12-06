@@ -60,6 +60,7 @@ struct TouchContextSnapshot {
   bool loading = false;
   // Includes native preparation while the main cutscene state is still idle.
   bool cutscene = false;
+  bool cutscene_playing = false;
   bool armed = false;
   bool weapon_known = false;
   bool clip_known = false;

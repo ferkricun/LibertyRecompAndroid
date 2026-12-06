@@ -9,6 +9,8 @@
 #include <optional>
 #include <span>
 
+#include "gta4_frontend_menu_policy.h"
+
 namespace gta4::touch {
 
 struct Point {
@@ -73,6 +75,63 @@ struct FrontendRow {
     }
   }
   return true;
+}
+
+// Shared normalized geometry for the single top touch navigation strip.
+enum class FrontendNavigation : uint8_t {
+  kMap, kBrief, kStats, kControls, kAudio, kDisplay, kGame, kMarker, kResume,
+};
+
+inline constexpr std::array kFrontendNavigationActions = {
+    FrontendNavigation::kMap, FrontendNavigation::kBrief, FrontendNavigation::kStats,
+    FrontendNavigation::kControls, FrontendNavigation::kAudio, FrontendNavigation::kDisplay,
+    FrontendNavigation::kGame, FrontendNavigation::kMarker, FrontendNavigation::kResume,
+};
+
+constexpr uint32_t FrontendNavigationTarget(FrontendNavigation action) noexcept {
+  constexpr auto screens = gta4::frontend_menu::policy::kPauseTabScreens;
+  const auto index = static_cast<size_t>(action);
+  return index < screens.size() ? screens[index] : 0;
+}
+
+constexpr const char* FrontendNavigationLabel(FrontendNavigation action) noexcept {
+  switch (action) {
+    case FrontendNavigation::kMap: return "MAP";
+    case FrontendNavigation::kBrief: return "BRIEF";
+    case FrontendNavigation::kStats: return "STATS";
+    case FrontendNavigation::kControls: return "CONTROLS";
+    case FrontendNavigation::kAudio: return "AUDIO";
+    case FrontendNavigation::kDisplay: return "DISPLAY";
+    case FrontendNavigation::kGame: return "GAME";
+    case FrontendNavigation::kMarker: return "PIN";
+    case FrontendNavigation::kResume: return "RESUME";
+  }
+  return "";
+}
+
+inline constexpr float kFrontendNavigationHeight = 0.13f;
+
+inline Rect FrontendNavigationBounds(FrontendNavigation action, float aspect,
+                                    uint32_t screen) noexcept {
+  if (!std::isfinite(aspect) || aspect <= 0.0f) return {};
+  const bool pause_tab = gta4::frontend_menu::policy::IsPauseTabScreen(screen);
+  if (!pause_tab) {
+    // Do not cover unrelated native menus with an inactive tab strip.
+    if (action != FrontendNavigation::kResume) return {};
+    return {0.82f, 0.0f, 1.0f, kFrontendNavigationHeight};
+  }
+  const bool map = screen == FrontendNavigationTarget(FrontendNavigation::kMap);
+  if (action == FrontendNavigation::kMarker && !map) return {};
+  // Keep the seven tab positions fixed across every pause page. Off the map,
+  // RESUME expands into the unused PIN slot rather than moving the tabs.
+  constexpr size_t count = kFrontendNavigationActions.size();
+  const size_t slot = action == FrontendNavigation::kResume && !map
+                          ? count - 2 : static_cast<size_t>(action);
+  if (slot >= count) return {};
+  const size_t end = action == FrontendNavigation::kResume ? count : slot + 1;
+  const float left = static_cast<float>(slot) / static_cast<float>(count);
+  const float right = static_cast<float>(end) / static_cast<float>(count);
+  return {left, 0.0f, right, kFrontendNavigationHeight};
 }
 
 class FrontendTransaction {

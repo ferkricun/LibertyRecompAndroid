@@ -3,9 +3,91 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <string_view>
 
 namespace gta4::input {
 namespace {
+
+// Original procedural pictograms; no texture assets or per-frame allocations.
+bool DrawMobileGlyph(ImDrawList* d, const ContextTouchControl& control, ImVec2 center,
+                     float r, ImU32 ink, ImU32 shadow) {
+  using A = TouchAction;
+  const auto p = [&](float x, float y) { return ImVec2(center.x+x*r, center.y+y*r); };
+  const auto line = [&](float x,float y,float u,float v) {
+    d->AddLine(p(x,y),p(u,v),shadow,r*.17f);
+    d->AddLine(p(x,y),p(u,v),ink,r*.10f);
+  };
+  const auto ring = [&](float x,float y,float s) {
+    d->AddCircle(p(x,y),r*s,shadow,24,r*.17f);
+    d->AddCircle(p(x,y),r*s,ink,24,r*.10f);
+  };
+  const auto rect = [&](float x,float y,float u,float v) {
+    d->AddRect(p(x,y),p(u,v),shadow,r*.06f,0,r*.17f);
+    d->AddRect(p(x,y),p(u,v),ink,r*.06f,0,r*.10f);
+  };
+  const std::string_view label(control.label.data());
+  switch(control.action) {
+    case A::kRunSprint:
+      if (label=="BLOCK") return false;
+      d->AddCircleFilled(p(.23f,-.47f),r*.15f,ink,24);
+      d->AddQuadFilled(p(.08f,-.32f),p(.31f,-.20f),p(-.02f,.18f),p(-.26f,.02f),ink);
+      d->AddQuadFilled(p(-.18f,.02f),p(.02f,.13f),p(-.25f,.49f),p(-.51f,.57f),ink);
+      d->AddQuadFilled(p(-.03f,.08f),p(.12f,.03f),p(.49f,.48f),p(.29f,.53f),ink);
+      d->AddQuadFilled(p(.12f,-.29f),p(.25f,-.18f),p(.53f,-.04f),p(.46f,.10f),ink);
+      d->AddQuadFilled(p(.04f,-.30f),p(-.04f,-.15f),p(-.48f,-.02f),p(-.52f,-.17f),ink);
+      return true;
+    case A::kJumpClimb:
+      if(label=="KICK") return false;
+      d->AddTriangleFilled(p(0,-.65f),p(-.48f,-.10f),p(.48f,-.10f),ink);
+      d->AddRectFilled(p(-.19f,-.12f),p(.19f,.53f),ink,r*.04f);
+      return true;
+    case A::kAim: case A::kFreeAim:
+      ring(0,0,.38f); line(-.58f,0,-.24f,0); line(.24f,0,.58f,0);
+      line(0,-.58f,0,-.24f); line(0,.24f,0,.58f); return true;
+    case A::kFire: case A::kVehicleFire: case A::kVehicleAltFire:
+      if(label=="PUNCH" || label=="ATTACK") {
+        d->AddRectFilled(p(-.46f,-.28f),p(.44f,.27f),ink,r*.14f);
+        for(int i=0;i<4;++i) d->AddCircleFilled(p(-.34f+i*.22f,-.27f),r*.13f,ink,20);
+        d->AddRectFilled(p(-.23f,.20f),p(.30f,.54f),ink,r*.08f);
+        d->AddLine(p(-.36f,.04f),p(.13f,.04f),shadow,r*.07f);
+      } else {
+        d->AddRectFilled(p(-.55f,-.32f),p(.56f,-.06f),ink,r*.04f);
+        d->AddQuadFilled(p(-.42f,-.08f),p(-.10f,-.08f),p(-.22f,.52f),p(-.55f,.52f),ink);
+        d->AddRect(p(-.12f,-.06f),p(.21f,.20f),ink,r*.08f,0,r*.09f);
+      } return true;
+    case A::kAccelerate: case A::kBrake: case A::kHandbrake: {
+      const bool gas=control.action==A::kAccelerate;
+      if(control.action==A::kHandbrake){ring(0,0,.40f);line(-.58f,-.30f,-.58f,.30f);line(.58f,-.30f,.58f,.30f);line(-.13f,-.23f,-.13f,.23f);line(-.13f,-.23f,.18f,-.23f);line(.18f,-.23f,.18f,0);line(.18f,0,-.13f,0);return true;}
+      const float x=gas?.24f:.51f, y=gas?.56f:.31f;
+      rect(-x,-y,x,y);
+      for(int i=-1;i<=1;++i) line(-x*.65f,i*y*.48f,x*.65f,i*y*.48f);
+      return true;
+    }
+    case A::kContext:
+      if (label=="EXIT" || label=="EXIT VEHICLE") {
+        // Open car door and outward arrow distinguish exit from entry.
+        d->AddRectFilled(p(-.57f,-.23f),p(.18f,.22f),ink,r*.08f);
+        d->AddQuadFilled(p(-.42f,-.24f),p(-.22f,-.47f),p(.05f,-.47f),p(.18f,-.24f),ink);
+        d->AddQuadFilled(p(.04f,-.20f),p(.40f,-.42f),p(.40f,.08f),p(.04f,.25f),ink);
+        d->AddCircleFilled(p(-.37f,.29f),r*.12f,ink,20);
+        d->AddCircleFilled(p(.08f,.29f),r*.12f,ink,20);
+        line(.20f,.39f,.62f,.39f);
+        d->AddTriangleFilled(p(.67f,.39f),p(.43f,.22f),p(.43f,.56f),ink);
+        return true;
+      }
+      if(label!="ENTER" && label!="EXIT" && label!="ENTER VEHICLE" && label!="EXIT VEHICLE") return false;
+      rect(-.48f,-.25f,.48f,.27f); line(-.48f,-.25f,-.26f,-.49f);line(-.26f,-.49f,.26f,-.49f);line(.26f,-.49f,.48f,-.25f);
+      ring(-.30f,.37f,.10f);ring(.30f,.37f,.10f);return true;
+    case A::kPhone: rect(-.29f,-.54f,.29f,.54f);line(-.13f,.37f,.13f,.37f);return true;
+    case A::kPause: line(-.19f,-.43f,-.19f,.43f);line(.19f,-.43f,.19f,.43f);return true;
+    case A::kCover: rect(.04f,-.53f,.48f,.53f);ring(-.27f,-.25f,.12f);line(-.27f,-.09f,-.35f,.27f);line(-.35f,.27f,-.12f,.48f);return true;
+    case A::kReload: ring(0,0,.39f);line(.38f,-.05f,.55f,-.30f);line(.38f,-.05f,.15f,-.25f);return true;
+    case A::kHorn: line(-.49f,-.15f,-.23f,-.15f);line(-.49f,.15f,-.23f,.15f);line(-.49f,-.15f,-.49f,.15f);line(-.23f,-.15f,.15f,-.40f);line(-.23f,.15f,.15f,.40f);line(.15f,-.40f,.15f,.40f);line(.32f,-.25f,.53f,-.39f);line(.32f,.25f,.53f,.39f);return true;
+    case A::kCameraCycle: rect(-.48f,-.30f,.48f,.35f);ring(0,.02f,.19f);line(-.24f,-.30f,-.12f,-.46f);line(-.12f,-.46f,.12f,-.46f);return true;
+    case A::kMore: for(int i=-1;i<=1;++i)d->AddCircleFilled(p(i*.30f,0),r*.08f,ink,12);return true;
+    default: return false;
+  }
+}
 
 void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
                              const ContextTouchLayout& layout, const ContextTouchOverlaySnapshot* input, float fade_alpha,
@@ -75,31 +157,52 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
       }
       continue;
     }
-    draw->AddCircleFilled(center, radius, active ? color(236, 135, 42, 255.0f)
-                                               : color(12, 18, 27, 210.0f), 48);
-    draw->AddCircle(center, radius, color(255, 255, 255, 255.0f), 48,
-                    std::max(1.0f, radius * 0.025f));
+    const auto draw_texture = [&](const char* id, ImVec2 pos, float bound, float alpha) {
+      ContextTouchIcon icon;
+      if (!resolver || !resolver(icon_context, id, &icon) || !icon.texture ||
+          !std::isfinite(icon.aspect) || icon.aspect <= 0.0f) return false;
+      const float w = icon.aspect >= 1.0f ? bound : bound * icon.aspect;
+      const float h = icon.aspect >= 1.0f ? bound / icon.aspect : bound;
+      draw->AddImage(icon.texture, ImVec2(pos.x-w,pos.y-h), ImVec2(pos.x+w,pos.y+h),
+                     icon.uv_min, icon.uv_max, color(255,255,255,alpha));
+      return true;
+    };
     if (control.kind == ContextTouchControlKind::kMovementStick || control.kind == ContextTouchControlKind::kRightStick) {
       const bool right = control.kind == ContextTouchControlKind::kRightStick;
       const float x = std::clamp(right ? (input ? input->right_x : 0.0f) : (input ? input->movement_x : 0.0f), -255.0f, 255.0f) / 255.0f;
       const float y = std::clamp(right ? (input ? input->right_y : 0.0f) : (input ? input->movement_y : 0.0f), -255.0f, 255.0f) / 255.0f;
-      draw->AddCircleFilled(ImVec2(center.x + x * radius * 0.55f,
-                                  center.y + y * radius * 0.55f),
-                            radius * 0.34f, color(255, 255, 255, 210.0f), 32);
+      const float magnitude = std::max(1.0f, std::hypot(x, y));
+      const ImVec2 thumb(center.x + x / magnitude * radius * 0.55f,
+                         center.y + y / magnitude * radius * 0.55f);
+      if (!draw_texture("joystick_base", center, radius, active ? 255.0f : 210.0f)) {
+        draw->AddCircleFilled(center, radius, active ? color(255, 255, 255, 100.0f)
+                                                   : color(12, 18, 27, 95.0f), 48);
+        draw->AddCircle(center, radius, color(255, 255, 255, active ? 245.0f : 155.0f), 48,
+                        std::max(1.0f, radius * 0.025f));
+      }
+      if (!draw_texture("joystick_thumb", thumb, radius * 0.34f, 230.0f))
+        draw->AddCircleFilled(thumb, radius * 0.34f, color(255,255,255,210.0f), 32);
+      continue; // Keep the moving thumb unobstructed by a static icon or label.
     }
-    ContextTouchIcon icon;
-    bool has_icon = false;
-    if (resolver && control.icon_id[0]) {
-      has_icon = resolver(icon_context, control.icon_id.data(), &icon) && icon.texture &&
-                 std::isfinite(icon.aspect) && icon.aspect > 0.0f;
+    if (control.icon_id[0] &&
+        draw_texture(control.icon_id.data(), center, radius, active ? 255.0f : 210.0f)) {
+      using A = TouchAction;
+      if (control.action == A::kRadioPrevious || control.action == A::kRadioNext) {
+        const char* sign = control.action == A::kRadioPrevious ? "-" : "+";
+        const float size = radius * 0.48f;
+        const ImVec2 pos(center.x + radius * 0.40f, center.y + radius * 0.32f);
+        draw->AddText(font, size, ImVec2(pos.x+1,pos.y+1), color(0,0,0,255.0f), sign);
+        draw->AddText(font, size, pos, color(255,255,255,255.0f), sign);
+      }
+      continue;
     }
-    if (has_icon) {
-      const float bound = radius * 0.62f;
-      const float half_width = icon.aspect >= 1.0f ? bound : bound * icon.aspect;
-      const float half_height = icon.aspect >= 1.0f ? bound / icon.aspect : bound;
-      draw->AddImage(icon.texture, ImVec2(center.x - half_width, center.y - half_height),
-                     ImVec2(center.x + half_width, center.y + half_height), icon.uv_min,
-                     icon.uv_max, color(255, 255, 255, 255.0f));
+    draw->AddCircleFilled(center, radius, active ? color(255, 255, 255, 100.0f)
+                                               : color(12, 18, 27, 95.0f), 48);
+    draw->AddCircle(center, radius, color(255, 255, 255, active ? 245.0f : 155.0f), 48,
+                    std::max(1.0f, radius * 0.025f));
+    if (DrawMobileGlyph(draw, control, center, radius, color(255,255,255,255.0f),
+                               color(0,0,0,240.0f))) {
+      continue;
     } else if (control.label[0]) {
       const ImVec2 natural = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, control.label.data());
       const float fitted_size = natural.x > 0.0f

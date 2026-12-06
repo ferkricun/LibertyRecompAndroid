@@ -107,6 +107,24 @@ TEST_CASE("context touch layout is hidden for invalid presentation", "[input][to
   CHECK(BuildContextTouchLayout(M::kOnFoot, viewport, {}, {.contextual = true}).control_count == 0);
 }
 
+TEST_CASE("cutscene skip layout contains exactly one safe touch target", "[input][touch][layout]") {
+  auto viewport = TestViewport();
+  const auto layout = BuildCutsceneSkipLayout(viewport);
+  REQUIRE(layout.control_count == 1);
+  const auto& button = layout.controls[0];
+  CHECK(button.visible);
+  CHECK(std::string_view(button.label.data()) == "SKIP");
+  CHECK(ContextTouchControlContains(button, viewport, button.center_x, button.center_y));
+  CHECK_FALSE(ContextTouchControlContains(button, viewport, viewport.safe_x, viewport.safe_y));
+  CHECK(button.maximum_x <= viewport.safe_x + viewport.safe_width);
+  CHECK(button.maximum_y <= viewport.safe_y + viewport.safe_height);
+  viewport.focused = false;
+  CHECK(BuildCutsceneSkipLayout(viewport).control_count == 0);
+  viewport.focused = true;
+  viewport.safe_width = 0;
+  CHECK(BuildCutsceneSkipLayout(viewport).control_count == 0);
+}
+
 TEST_CASE("native pause and map never receive an overlay layout", "[input][touch][layout]") {
   for (const auto mode : {M::kFrontend, M::kMap}) {
     for (const bool contextual : {false, true}) {
@@ -127,7 +145,7 @@ TEST_CASE("on foot controls use native actions for the observed combat state", "
     CHECK(VisibleAction(layout, A::kCamera).kind == K::kLookSurface);
     CheckButton(layout, A::kRunSprint, X_INPUT_GAMEPAD_A);
     CheckButton(layout, A::kJumpClimb, X_INPUT_GAMEPAD_X);
-    CheckTrigger(layout, A::kFire, 2);
+    CheckButton(layout, A::kFire, X_INPUT_GAMEPAD_B);
     CHECK(std::string_view(VisibleAction(layout, A::kFire).label.data()) == "ATTACK");
     const auto* enter = FindAction(layout, A::kContext);
     REQUIRE(enter);
@@ -320,7 +338,7 @@ TEST_CASE("an accepted analogue prompt exposes both script sticks", "[input][tou
                             ContextTouchLayoutOptions{.phone_visible = true},
                             ContextTouchLayoutOptions{.melee = true}}) {
     const auto on_foot = SemanticLayout(M::kOnFoot, options, accepted);
-    if (options.melee) CheckButton(on_foot, A::kFire, X_INPUT_GAMEPAD_B);
+    if (options.melee || (!options.armed && !options.phone_visible)) CheckButton(on_foot, A::kFire, X_INPUT_GAMEPAD_B);
     else CheckTrigger(on_foot, A::kFire, 2);
     CHECK(VisibleAction(on_foot, A::kActivityRightStick).kind == K::kRightStick);
   }

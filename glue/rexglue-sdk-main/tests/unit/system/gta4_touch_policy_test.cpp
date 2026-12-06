@@ -146,3 +146,59 @@ TEST_CASE("GTA IV map touch scaling saturates without weakening stronger input",
   CHECK(touch::ScaleMapPan(128.0f, 1280.0f) == 102);
   CHECK(touch::ScaleMapPan(20.0f, 0.0f) == 0);
 }
+
+TEST_CASE("GTA IV touch navigation uses a single top strip with direct retail tabs",
+          "[system][gta4][touch]") {
+  using N = touch::FrontendNavigation;
+  for (float aspect : {4.0f / 3.0f, 16.0f / 9.0f, 22.0f / 9.0f}) {
+    for (uint32_t screen : gta4::frontend_menu::policy::kPauseTabScreens) {
+      size_t visible = 0;
+      float right = 0.0f;
+      for (auto action : touch::kFrontendNavigationActions) {
+        const auto bounds = touch::FrontendNavigationBounds(action, aspect, screen);
+        if (action == N::kMarker && screen != 3) {
+          CHECK_FALSE(bounds.valid());
+          continue;
+        }
+        REQUIRE(bounds.valid());
+        CHECK(bounds.left == right);
+        CHECK(bounds.top == 0.0f);
+        CHECK(bounds.bottom == touch::kFrontendNavigationHeight);
+        if (touch::FrontendNavigationTarget(action)) {
+          const auto on_map = touch::FrontendNavigationBounds(action, aspect, 3);
+          CHECK(bounds.left == on_map.left);
+          CHECK(bounds.right == on_map.right);
+        }
+        CHECK_FALSE(bounds.contains({(bounds.left + bounds.right) * 0.5f, 0.78f}));
+        right = bounds.right;
+        ++visible;
+      }
+      CHECK(right == 1.0f);
+      CHECK(visible == (screen == 3 ? 9u : 8u));
+    }
+  }
+  for (size_t i = 0; i < gta4::frontend_menu::policy::kPauseTabScreens.size(); ++i) {
+    CHECK(touch::FrontendNavigationTarget(touch::kFrontendNavigationActions[i]) ==
+          gta4::frontend_menu::policy::kPauseTabScreens[i]);
+  }
+  CHECK(touch::FrontendNavigationTarget(N::kMarker) == 0);
+  CHECK(touch::FrontendNavigationTarget(N::kResume) == 0);
+  CHECK_FALSE(touch::FrontendNavigationBounds(N::kMap, 1.0f, 10).valid());
+  CHECK(touch::FrontendNavigationBounds(N::kResume, 1.0f, 10).valid());
+  CHECK_FALSE(touch::FrontendNavigationBounds(N::kMap, 0.0f, 3).valid());
+}
+
+TEST_CASE("GTA IV top tab tap cannot complete after a drag or page change",
+          "[system][gta4][touch]") {
+  using N = touch::FrontendNavigation;
+  const auto bounds = touch::FrontendNavigationBounds(N::kAudio, 16.0f / 9.0f, 3);
+  const touch::Point center{(bounds.left + bounds.right) * 0.5f,
+                            (bounds.top + bounds.bottom) * 0.5f};
+  touch::TapTransaction tap;
+  REQUIRE(tap.Begin(1, 2, 3, center, 1.0f, 1.0f, bounds));
+  CHECK(tap.End(1, 2, 3, center));
+  REQUIRE(tap.Begin(2, 2, 3, center, 1.0f, 1.0f, bounds));
+  CHECK_FALSE(tap.End(2, 2, 4, center));
+  REQUIRE(tap.Begin(3, 2, 3, center, 1.0f, 1.0f, bounds));
+  CHECK_FALSE(tap.End(3, 2, 3, {center.x, 0.8f}));
+}
