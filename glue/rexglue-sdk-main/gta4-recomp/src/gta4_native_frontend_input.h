@@ -90,9 +90,30 @@ struct FrontendActions {
     return frontend_menu::policy::ResolvePauseTab(current, relative, target) ? target : 0;
   }
 
+  // Activation is not Accept: only deliberate map movement/zoom requests
+  // may take focus. Never interfere with a marker, resume or tab transaction.
+  [[nodiscard]] constexpr bool WantsMapInteraction() const noexcept {
+    return (map_x || map_y || zoom_steps) && !accept && !pause &&
+           !previous && !next && !tab_target && !conflicting_tabs;
+  }
+
   constexpr void CancelMap() noexcept {
     map_x = map_y = zoom_steps = 0;
   }
 };
+
+// Retail owns exactly three widget slots. A stale/absent allocation must
+// never be passed to sub_8229C478, which dereferences the widget table.
+inline constexpr uint32_t kRetailFrontendWidgetCount = 3;
+[[nodiscard]] constexpr bool ValidMapWidgetSlot(uint32_t slot) noexcept {
+  return slot < kRetailFrontendWidgetCount;
+}
+[[nodiscard]] constexpr bool ShouldActivateMapWidget(
+    bool map_admitted, bool scope_current, const FrontendActions& actions,
+    uint32_t slot, bool allocated, uint32_t object, bool active) noexcept {
+  return map_admitted && scope_current && actions.WantsMapInteraction() &&
+         ValidMapWidgetSlot(slot) && allocated && object != 0 &&
+         object <= UINT32_MAX - 3109u && !active;
+}
 
 }  // namespace gta4::touch
