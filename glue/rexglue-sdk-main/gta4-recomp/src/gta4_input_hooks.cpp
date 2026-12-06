@@ -2524,11 +2524,11 @@ extern "C" void sub_82252488(PPCContext& ctx, uint8_t* base) {
     std::array<uint32_t, fields.size()> after{};
     for (size_t i = 0; i < fields.size(); ++i)
       after[i] = gta4::input::LoadU32(base, fields[i]);
-    if (before != after) {
+    if (before != after || GTA4_TouchMapPanPending(GTA4_TouchCurrentEpoch())) {
       REXLOG_INFO(
-          "gta4-touch: epoch={} owner=map-consumer caller={:08X} arg={} "
+          "gta4-touch: epoch={} owner=map-consumer caller={:08X} arg={} changed={} "
           "position={:.6g},{:.6g}->{:.6g},{:.6g} reference={:.6g},{:.6g}->{:.6g},{:.6g} zoom={:.6g}->{:.6g}",
-          GTA4_TouchCurrentEpoch(), entry_context.lr, entry_context.r3.u32,
+          GTA4_TouchCurrentEpoch(), entry_context.lr, entry_context.r3.u32, before != after,
           std::bit_cast<float>(before[0]), std::bit_cast<float>(before[1]),
           std::bit_cast<float>(after[0]), std::bit_cast<float>(after[1]),
           std::bit_cast<float>(before[2]), std::bit_cast<float>(before[3]),
