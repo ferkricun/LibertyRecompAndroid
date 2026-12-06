@@ -281,6 +281,20 @@ class PosixConditionBase {
       return std::make_pair(result, 0);
     }
 
+    // Ready wait-any credits do not need external waiter registration. In
+    // particular the audio mixer normally already has a block credit. If
+    // none is ready, register and recheck in the normal loop below, so a
+    // signal racing this scan cannot be lost. Preserve first-index ordering.
+    if (!wait_all) {
+      for (size_t i = 0; i < handles.size(); ++i) {
+        std::lock_guard<std::mutex> lock(handles[i]->mutex_);
+        if (handles[i]->signaled()) {
+          handles[i]->post_execution();
+          return std::make_pair(WaitResult::kSuccess, i);
+        }
+      }
+    }
+
     // Every handle wakes this waiter on Signal, so the thread sleeps until a
     // handle changes instead of polling (polling burned whole cores on
     // Android: the audio worker alone spun ~40% of a big core here).

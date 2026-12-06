@@ -174,6 +174,12 @@ void AudioSystem::WorkerThreadMain() {
       continue;
     }
 
+    // Alertable waits may execute a guest APC and return without consuming a
+    // credit. Re-enter WaitAny immediately instead of pausing audio for 500 ms.
+    if (result.first == rex::thread::WaitResult::kUserCallback) {
+      continue;
+    }
+
     bool pumped = false;
     if (result.first == rex::thread::WaitResult::kSuccess) {
       auto index = result.second;
@@ -346,11 +352,13 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg, s
 void AudioSystem::SubmitFrame(size_t index, uint32_t samples_ptr) {
   SCOPE_profile_cpu_f("apu");
 
-  static uint32_t submit_count = 0;
-  if (submit_count < 10) {
+  static std::atomic<uint32_t> submit_count{0};
+  // Multiple guest clients can submit from different threads. Keep the
+  // diagnostic bounded without a data race or an RMW after the first calls.
+  if (submit_count.load(std::memory_order_relaxed) < 10 &&
+      submit_count.fetch_add(1, std::memory_order_relaxed) < 10) {
     REXAPU_DEBUG("AudioSystem::SubmitFrame called: index={} samples_ptr={:08X}", index,
                  samples_ptr);
-    submit_count++;
   }
 
   std::shared_ptr<AudioDriver> driver;

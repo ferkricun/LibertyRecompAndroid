@@ -587,3 +587,30 @@ nice-positive speculative threads and retries transient session creation
 failures. When pinning is disabled, skip periodic thread enumeration.
 
 Host policy test: `c++ -std=c++20 -I glue/rexglue-sdk-main/gta4-recomp/src glue/rexglue-sdk-main/tests/regression/android_dense_scene_policy_test.cpp -o /tmp/dense-scene-test && /tmp/dense-scene-test`. Full Android build and pursuit/mission acceptance remain necessary.
+
+## Fast driving: audio scheduling and callback batching
+
+User confirms the dense-scene changes helped, but audio still stutters while
+driving quickly. The previous device trace measured guest starvation, not an
+AAudio hardware underrun; no new scene-specific trace establishes attribution.
+
+The POSIX wait-any implementation registered and unregistered every handle
+even when a semaphore credit was already available. Add an immediate
+first-index scan, retaining the registered recheck for races and the existing
+wait-all behavior. This removes repeated waiter bookkeeping on ready waits
+without polling. An alertable audio wait returning a user callback previously
+fell into the 500 ms fallback sleep; retry immediately after dispatch. SDL
+now consumes up to four already-queued guest blocks per submission, preserving
+FIFO, sample rate, channel conversion, mute, and exact credit accounting.
+An empty queue still emits a single silence block and rechecks; no extra
+latency or buffering is configured. If SDL rejects a batch, up to four
+dequeued blocks are discarded and their credits returned, rather than one.
+The first-submit diagnostic counter is atomic.
+
+These are runtime changes, not demonstrated FPS or underrun improvements.
+Test fast driving, radio, speech, pause/resume, background/foreground and
+missions on Android. Keep quality and the 32-block queue unchanged for A/B.
+Compare existing audio health reports, CPU frame capture and audio handoff
+trace if needed; do not enable verbose touch traces during benchmarking.
+The wait-any change is shared by POSIX hosts and needs threading regression
+coverage and an Android build.

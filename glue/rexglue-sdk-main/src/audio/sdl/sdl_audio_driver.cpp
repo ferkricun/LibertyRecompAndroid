@@ -276,7 +276,11 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
   const int sample_count =
       static_cast<int>(channel_samples_ * std::max<uint8_t>(driver->sdl_device_channels_, 1));
   const int len = static_cast<int>(sizeof(float) * sample_count);
-  float* data = SDL_stack_alloc(float, sample_count);
+  // A small batch amortizes stream insertion, queue locking and producer
+  // notifications when the device requests several blocks at once. Never
+  // batch missing blocks: give a late producer another chance after each one.
+  constexpr int kBatchBlocks = 4;
+  float* data = SDL_stack_alloc(float, sample_count * kBatchBlocks);
   if (!data) {
     REXAPU_ERROR("SDLAudioDriver::SDLCallback failed to allocate {} samples", sample_count);
     return;
@@ -298,52 +302,64 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
     driver->next_report_ = now + std::chrono::seconds(10);
   }
   while (additional_amount > 0) {
-    float* buffer = nullptr;
+    std::array<float*, kBatchBlocks> buffers{};
+    // Ceiling division without overflow. The original callback also rounds
+    // the device request up to a whole guest block.
+    const int requested = std::min(kBatchBlocks, 1 + (additional_amount - 1) / len);
+    int ready = 0;
     {
       std::unique_lock<std::mutex> guard(driver->frames_mutex_);
-      if (!driver->frames_queued_.empty()) {
-        buffer = driver->frames_queued_.front();
+      while (ready < requested && !driver->frames_queued_.empty()) {
+        buffers[ready++] = driver->frames_queued_.front();
         driver->frames_queued_.pop();
       }
     }
-
-    if (!buffer) {
+    const int blocks = std::max(1, ready);
+    if (!ready) {
       ++driver->silent_fills_;
       std::memset(data, 0, len);
     } else {
-      ++driver->filled_;
-      if (REXCVAR_GET(audio_mute)) {
-        std::memset(data, 0, len);
-      } else {
-        switch (driver->sdl_device_channels_) {
-          case 2:
-            conversion::sequential_6_BE_to_interleaved_2_LE(data, buffer, channel_samples_);
-            break;
-          case 6:
-            conversion::sequential_6_BE_to_interleaved_6_LE(data, buffer, channel_samples_);
-            break;
-          default:
-            assert_unhandled_case(driver->sdl_device_channels_);
-            std::memset(data, 0, len);
-            break;
+      driver->filled_ += ready;
+      for (int i = 0; i < ready; ++i) {
+        float* destination = data + i * sample_count;
+        if (REXCVAR_GET(audio_mute)) {
+          std::memset(destination, 0, len);
+        } else {
+          switch (driver->sdl_device_channels_) {
+            case 2:
+              conversion::sequential_6_BE_to_interleaved_2_LE(
+                  destination, buffers[i], channel_samples_);
+              break;
+            case 6:
+              conversion::sequential_6_BE_to_interleaved_6_LE(
+                  destination, buffers[i], channel_samples_);
+              break;
+            default:
+              assert_unhandled_case(driver->sdl_device_channels_);
+              std::memset(destination, 0, len);
+              break;
+          }
         }
       }
     }
-    const bool submitted = SDL_PutAudioStreamData(stream, data, len);
-    if (buffer) {
+    const bool submitted = SDL_PutAudioStreamData(stream, data, blocks * len);
+    if (ready) {
       {
         std::unique_lock<std::mutex> guard(driver->frames_mutex_);
-        driver->frames_unused_.push(buffer);
+        for (int i = 0; i < ready; ++i) {
+          driver->frames_unused_.push(buffers[i]);
+        }
       }
-      // A dequeued block consumed one producer credit, even on SDL failure.
-      const bool released = driver->semaphore_->Release(1, nullptr);
+      // Return exactly the credits for real dequeued blocks, even on SDL
+      // failure. Silence never creates producer credits.
+      const bool released = driver->semaphore_->Release(ready, nullptr);
       assert_true(released);
     }
     if (!submitted) {
       REXAPU_ERROR("SDL_PutAudioStreamData() failed: {}", SDL_GetError());
       break;
     }
-    additional_amount -= len;
+    additional_amount -= blocks * len;
   }
   SDL_stack_free(data);
 }
