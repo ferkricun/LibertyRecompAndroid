@@ -24,6 +24,7 @@
 #include "gta4_init.h"
 #include "gta4_input_action_routing.h"
 #include "gta4_map_pan_policy.h"
+#include "gta4_native_frontend_input.h"
 #include "gta4_touch_policy.h"
 #include "input/gamepad_touch_overlay.h"
 #include "input/context_touch_context.h"
@@ -104,13 +105,8 @@ struct ReplaySnapshot {
   uint64_t epoch = 0;
   uint32_t input_user = 0;
   bool input_user_known = false;
-  int32_t map_x = 0;
-  int32_t map_y = 0;
-  int32_t zoom_steps = 0;
-  bool accept = false;
-  bool pause = false;
-  bool previous = false;
-  bool next = false;
+  gta4::touch::FrontendInputScope frontend_scope{};
+  gta4::touch::FrontendActions actions{};
   bool frontend_active = false;
   bool map_active = false;
   bool context_controls_active = false;
@@ -351,15 +347,19 @@ void SelectFrontendRow(PPCContext& context, uint8_t* base, uint32_t channel, uin
 
 gta4::input::MapPanAction AccumulateMapOutput(const MapGestureOutput& output,
                                               const AbsolutePointerEvent& event) {
+  if (output.cancelled) {
+    // A stale pointer generation invalidates the entire pending map gesture.
+    g_replay.actions.CancelMap();
+  }
   if (!output.consumed) {
     return {};
   }
   const gta4::input::MapPanAction action = gta4::input::DirectManipulationMapPan(
       gta4::touch::ScaleMapPan(output.pan_x, event.output_width),
       gta4::touch::ScaleMapPan(output.pan_y, event.output_height));
-  g_replay.map_x = std::clamp(g_replay.map_x + action.horizontal, -255, 255);
-  g_replay.map_y = std::clamp(g_replay.map_y + action.vertical, -255, 255);
-  g_replay.zoom_steps += output.zoom_steps;
+  g_replay.actions.map_x = std::clamp(g_replay.actions.map_x + action.horizontal, -255, 255);
+  g_replay.actions.map_y = std::clamp(g_replay.actions.map_y + action.vertical, -255, 255);
+  g_replay.actions.zoom_steps += output.zoom_steps;
   // Waypoints are explicitly requested by the map marker button.
   return action;
 }
@@ -391,10 +391,10 @@ bool ProcessNavigationEvent(const AbsolutePointerEvent& event, uint32_t screen) 
     g_navigation_transaction.Move(event.pointer_id, event.generation, screen, point);
   } else if (event.phase == AbsolutePointerPhase::kUp) {
     if (g_navigation_transaction.End(event.pointer_id, event.generation, screen, point)) {
-      g_replay.previous |= g_navigation_action == Navigation::kPrevious;
-      g_replay.next |= g_navigation_action == Navigation::kNext;
-      g_replay.pause |= g_navigation_action == Navigation::kResume;
-      g_replay.accept |= g_navigation_action == Navigation::kMarker;
+      g_replay.actions.previous |= g_navigation_action == Navigation::kPrevious;
+      g_replay.actions.next |= g_navigation_action == Navigation::kNext;
+      g_replay.actions.pause |= g_navigation_action == Navigation::kResume;
+      g_replay.actions.accept |= g_navigation_action == Navigation::kMarker;
     }
   } else {
     g_navigation_transaction.Reset();
@@ -456,7 +456,7 @@ void ProcessMapEvent(const AbsolutePointerEvent& event, uint64_t epoch) {
         "waypoint={} cancelled={}",
         epoch, event.sequence, event.pointer_id, event.generation,
         static_cast<uint32_t>(event.phase), output.pan_x, output.pan_y, action.horizontal,
-        action.vertical, g_replay.map_x, g_replay.map_y, output.zoom_steps, output.waypoint,
+        action.vertical, g_replay.actions.map_x, g_replay.actions.map_y, output.zoom_steps, output.waypoint,
         output.cancelled);
   }
 }
@@ -485,7 +485,7 @@ void ProcessFrontendEvent(PPCContext& context, uint8_t* base,
     case AbsolutePointerPhase::kUp:
       if (g_frontend_transaction.End(event.pointer_id, event.generation,
                                      geometry.generation, hit)) {
-        g_replay.accept = true;
+        g_replay.actions.accept = true;
         if (REXCVAR_GET(gta4_touch_trace)) {
           REXLOG_INFO(
               "gta4-touch: epoch={} event={} pointer={} generation={} owner=frontend op=accept",
@@ -519,7 +519,7 @@ bool ProcessMinimapEvent(const AbsolutePointerEvent& event, uint64_t epoch,
       // The recovered direct-map bootstrap has two caller-dependent setup
       // paths and is not safe to invoke synthetically. Retail Pause is the
       // proven path; it leaves all subsequent map setup in game code.
-      g_replay.pause = true;
+      g_replay.actions.pause = true;
       if (REXCVAR_GET(gta4_touch_trace)) {
         REXLOG_INFO(
             "gta4-touch: epoch={} event={} pointer={} generation={} owner=minimap op=pause",
@@ -589,13 +589,21 @@ void ResetTransactions() noexcept {
   ResetMapStick();
 }
 
+bool FrontendReplayCurrent(uint8_t* base, uint64_t epoch) noexcept {
+  return g_replay.frontend_scope.Matches(
+      epoch, gta4::input::ContextTouchPresentationRevision(),
+      LoadU32(base, kCurrentScreenAddress),
+      gta4::input::RetailPauseMenuActive(LoadU8(base, kPauseMenuVisibleAddress) != 0,
+                                         LoadU32(base, kPauseMenuTransitionAddress)));
+}
+
 void ApplyMapZoom(uint8_t* base, uint64_t epoch) noexcept {
-  if (!g_replay.zoom_steps || !g_replay.map_active) {
+  if (!g_replay.actions.zoom_steps || !g_replay.map_active) {
     return;
   }
   const uint32_t before = LoadU32(base, kMapZoomLevelAddress);
   const int32_t bounded_before = static_cast<int32_t>(std::min(before, kMapZoomMaximum));
-  const int32_t after = std::clamp(bounded_before + g_replay.zoom_steps,
+  const int32_t after = std::clamp(bounded_before + g_replay.actions.zoom_steps,
                                    static_cast<int32_t>(kMapZoomMinimum),
                                    static_cast<int32_t>(kMapZoomMaximum));
   if (after == bounded_before) {
@@ -604,7 +612,7 @@ void ApplyMapZoom(uint8_t* base, uint64_t epoch) noexcept {
   StoreU32(base, kMapZoomLevelAddress, static_cast<uint32_t>(after));
   if (REXCVAR_GET(gta4_touch_trace)) {
     REXLOG_INFO("gta4-touch: epoch={} owner=map op=zoom level={}->{} steps={}", epoch, before,
-                after, g_replay.zoom_steps);
+                after, g_replay.actions.zoom_steps);
   }
 }
 
@@ -668,6 +676,9 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
     ResetTransactions();
     g_hud_presentation_revision = presentation_revision;
   }
+  g_replay.frontend_scope = {
+      .epoch = epoch, .presentation_revision = presentation_revision,
+      .screen = screen, .pause_menu = LoadU8(base, kPauseMenuVisibleAddress) != 0};
   const auto touch_context = gta4::input::GetTouchContextSnapshot();
   g_replay.input_user = touch_context.input_user;
   g_replay.input_user_known = touch_context.input_user_known;
@@ -717,8 +728,9 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
   if (!frontend_navigation_active) {
     g_frontend_transaction.Reset();
   }
-  if (!map_active || editor_captures) {
+  if (!g_replay.map_active) {
     g_map_gesture.Reset();
+    ResetMapStick();
   }
   if (!gameplay_active) {
     g_minimap_transaction.Reset();
@@ -768,14 +780,23 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
     }
   }
 
-  if (map_active) {
+  if (g_replay.map_active) {
     const auto pan = gta4::input::ResolveTouchMapPan(
-        {g_replay.map_x, g_replay.map_y},
+        {g_replay.actions.map_x, g_replay.actions.map_y},
         {g_map_stick_x, g_map_stick_y}, g_map_gesture.active());
-    g_replay.map_x = pan.horizontal;
-    g_replay.map_y = pan.vertical;
+    g_replay.actions.map_x = pan.horizontal;
+    g_replay.actions.map_y = pan.vertical;
   } else {
     ResetMapStick();
+  }
+  if (g_replay.frontend_active) {
+    if (!FrontendReplayCurrent(base, epoch)) {
+      g_replay.actions = {};
+      ResetTransactions();
+    } else if (g_replay.actions.FinalizeNavigation()) {
+      // No old drag, row acceptance or zoom may accompany a tab/exit.
+      ResetTransactions();
+    }
   }
   ApplyMapZoom(base, epoch);
   if (context_controls_active) {
@@ -788,10 +809,15 @@ uint32_t GTA4_TouchMapStickVisual() noexcept {
   return g_map_stick_visual.load(std::memory_order_relaxed);
 }
 
-int GTA4_TouchTakePauseTabDirection(uint64_t epoch) {
+int GTA4_TouchTakePauseTabDirection(uint8_t* base, uint64_t epoch) {
   if (g_replay.epoch != epoch || !g_replay.frontend_active) return 0;
-  const int direction = int(g_replay.next) - int(g_replay.previous);
-  g_replay.previous = g_replay.next = false;
+  const int direction = g_replay.actions.TakeTabDirection();
+  if (!direction || !base || !g_replay.frontend_scope.pause_menu ||
+      !FrontendReplayCurrent(base, epoch) ||
+      !rex::input::TouchPointerInputActive() || !rex::input::TouchControlsActive() ||
+      GTA4_TouchTitleInputOwned() || gta4::input::ContextTouchEditorCapturesInput()) {
+    return 0;
+  }
   return direction;
 }
 
@@ -806,8 +832,9 @@ void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base, uint32_t
       g_replay.epoch == epoch && g_replay.input_user_known &&
       LoadU32(base, control + 3412) == g_replay.input_user &&
       rex::input::TouchPointerInputActive() && !GTA4_TouchTitleInputOwned() &&
-      (g_replay.frontend_active || g_replay.map_active ||
-       gta4::input::ContextTouchGameplayInputAdmitted()) &&
+      ((g_replay.frontend_active || g_replay.map_active)
+           ? FrontendReplayCurrent(base, epoch)
+           : gta4::input::ContextTouchGameplayInputAdmitted()) &&
       !gta4::input::ContextTouchEditorCapturesInput();
   const bool controller_navigation =
       ReadAction(base, control, Action::kFrontendDown) ||
@@ -815,28 +842,24 @@ void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base, uint32_t
       ReadAction(base, control, Action::kFrontendLeft) ||
       ReadAction(base, control, Action::kFrontendRight);
   if (controller_navigation && touch_replay_enabled && g_replay.frontend_active &&
-      !g_replay.previous && !g_replay.next) {
+      !g_replay.actions.previous && !g_replay.actions.next) {
     ResetTransactions();
     // Navigation observed during the same immutable replay wins over a touch
     // selection, including a complete Down+Up transaction drained this poll.
-    g_replay.accept = false;
+    g_replay.actions.accept = false;
   }
 
 
   bool changed = false;
   if (touch_replay_enabled) {
     if (g_replay.map_active) {
-      changed |= MergeSignedAction(base, control, Action::kMapX, g_replay.map_x);
-      changed |= MergeSignedAction(base, control, Action::kMapY, g_replay.map_y);
-    }
-    if (g_replay.frontend_active || g_replay.map_active) {
-
-
+      changed |= MergeSignedAction(base, control, Action::kMapX, g_replay.actions.map_x);
+      changed |= MergeSignedAction(base, control, Action::kMapY, g_replay.actions.map_y);
     }
     changed |= MergeButton(base, control, Action::kFrontendAccept,
-                           g_replay.accept ? kPressed : 0);
+                           g_replay.actions.accept ? kPressed : 0);
     changed |= MergeButton(base, control, Action::kFrontendPause,
-                           g_replay.pause && rex::input::TouchControlsActive() ? kPressed : 0);
+                           g_replay.actions.pause && rex::input::TouchControlsActive() ? kPressed : 0);
   }
   if (changed) {
     StoreU32(base, control + kLastInputTimeOffset, LoadU32(base, kGameInputTimeAddress));
@@ -853,7 +876,7 @@ void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base, uint32_t
     REXLOG_INFO(
         "gta4-touch: epoch={} owner=replay caller={:08X} control={:08X} "
         "map={}/{} accept={} pause={} changed={} controller-nav={}",
-        epoch, caller, control, g_replay.map_x, g_replay.map_y, g_replay.accept, g_replay.pause,
+        epoch, caller, control, g_replay.actions.map_x, g_replay.actions.map_y, g_replay.actions.accept, g_replay.actions.pause,
         changed, controller_navigation);
   }
 }
