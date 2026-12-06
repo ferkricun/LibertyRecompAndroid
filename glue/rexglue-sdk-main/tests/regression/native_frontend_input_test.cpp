@@ -151,9 +151,32 @@ int main() {
   assert(gesture.Down(10, 12, {100, 100}, 1280, 720).consumed);
   assert(gesture.Down(11, 12, {200, 100}, 1280, 720).pinch);
   output = gesture.Up(11, 12, {300, 100});
-  assert(output.pinch && output.zoom_steps == 1 && !output.waypoint);
+  assert(output.pinch && output.zoom_steps == 0 && !output.waypoint);
   output = gesture.Up(10, 12, {120, 100});
   assert(output.pinch && !output.waypoint && output.pan_x == 0);
+
+  // Small movement and bursty Android events cannot skip through levels.
+  assert(gesture.Down(30,16,{100,300},1280,720,1000000000ull).consumed);
+  assert(gesture.Down(31,16,{200,300},1280,720,1000000001ull).pinch);
+  assert(gesture.Move(31,16,{260,300},1010000000ull).zoom_steps==0);
+  assert(gesture.Move(31,16,{290,300},1020000000ull).zoom_steps==1);
+  assert(gesture.Move(31,16,{430,300},1030000000ull).zoom_steps==0);
+  assert(gesture.Move(31,16,{430,300},1250000000ull).zoom_steps==0);
+  assert(gesture.Move(31,16,{570,300},1260000000ull).zoom_steps==1);
+  assert(gesture.Move(31,16,{740,300},1500000000ull).zoom_steps==0);
+  assert(gesture.Move(31,16,{530,300},1750000000ull).zoom_steps==-1);
+  assert(gesture.Move(31,16,{1e10f,300},2000000000ull).zoom_steps==0);
+  output=gesture.Up(31,16,{1000,300},2200000000ull);
+  assert(output.zoom_steps==0 && !output.waypoint && !output.clear_waypoint);
+  output=gesture.Up(30,16,{100,300},2300000000ull);
+  assert(!output.waypoint && !output.clear_waypoint && !gesture.active());
+
+  // A new two-finger gesture may zoom again, in either direction.
+  assert(gesture.Down(32,17,{100,300},1280,720,3000000000ull).consumed);
+  assert(gesture.Down(33,17,{450,300},1280,720,3000000001ull).pinch);
+  assert(gesture.Move(33,17,{350,300},3010000000ull).zoom_steps==-1);
+  assert(gesture.Cancel(33,17).cancelled);
+  assert(gesture.Up(32,17,{100,300},4000000000ull).zoom_steps==0);
 
   // Long stationary hold clears, never creates a waypoint. Pan/pinch
   // must not be classified as a hold even when they last longer.

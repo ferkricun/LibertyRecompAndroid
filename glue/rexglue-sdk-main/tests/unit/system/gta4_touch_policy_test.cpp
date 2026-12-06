@@ -112,11 +112,11 @@ TEST_CASE("GTA IV map pinch emits discrete zoom and suppresses a trailing waypoi
   REQUIRE(gesture.Down(20, 8, {.x = 200.0f, .y = 100.0f}, 1280.0f, 720.0f).consumed);
 
   const touch::MapGestureOutput pinch =
-      gesture.Move(20, 8, {.x = 260.0f, .y = 100.0f});
+      gesture.Move(20, 8, {.x = 290.0f, .y = 100.0f});
   CHECK(pinch.zoom_steps == 1);
   const touch::MapGestureOutput huge_pinch =
       gesture.Move(20, 8, {.x = 2.0e11f, .y = 100.0f});
-  CHECK(huge_pinch.zoom_steps == 1);
+  CHECK(huge_pinch.zoom_steps == 0);
   CHECK_FALSE(gesture.Up(20, 8, {.x = 260.0f, .y = 100.0f}).waypoint);
   CHECK_FALSE(gesture.Up(10, 8, {.x = 100.0f, .y = 100.0f}).waypoint);
 }

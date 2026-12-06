@@ -423,7 +423,7 @@ void AccumulateMapOutput(const MapGestureOutput& output,
     }
   }
   g_replay.actions.zoom_steps = std::clamp(
-      g_replay.actions.zoom_steps + output.zoom_steps, -5, 5);
+      g_replay.actions.zoom_steps + output.zoom_steps, -1, 1);
 }
 
 // A navigation contact has a single owner and must not fall through to map
@@ -484,7 +484,7 @@ void ProcessMapEvent(const AbsolutePointerEvent& event, uint64_t epoch) {
                                   event.output_height, event.timestamp_ns);
       break;
     case AbsolutePointerPhase::kMove:
-      output = g_map_gesture.Move(event.pointer_id, event.generation, point);
+      output = g_map_gesture.Move(event.pointer_id, event.generation, point, event.timestamp_ns);
       break;
     case AbsolutePointerPhase::kUp:
       output = g_map_gesture.Up(event.pointer_id, event.generation, point, event.timestamp_ns);

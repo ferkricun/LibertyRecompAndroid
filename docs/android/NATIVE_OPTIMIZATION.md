@@ -251,3 +251,22 @@ touch gesture hint. No change to physical controller input.
 Hardware verification: left/right and vertical motion, tap known streets on
 both sides of the map at several zoom levels, hold to clear, confirm no marker
 from drag/pinch, verify tabs and Resume. Full native build remains necessary.
+
+## Touch map zoom sensitivity follow-up
+
+The earlier device trace recorded levels 1->2->3->4->5 between 17:29:36.198
+and 17:29:36.329 (131 ms). Touch zoom retains retail's six discrete levels
+and its existing interpolation, but no longer treats rapid input events as
+independent zoom requests. First notch requires 12% of the shorter output
+side (previously 8%) or 25% of the finger span, whichever is greater.
+Following notches require 18% of the shorter side or 25% of span. Accepted
+notches are spaced by 180 ms and a single pair of contacts is limited to two
+net levels from its starting point; deliberate reversal is allowed. Crossings
+suppressed by the cooldown or limit are discarded rather than queued. A poll
+can apply at most one notch. Lift-off does not generate zoom; implausible
+spans exceeding the output diagonal are rejected. Single-finger pan, tap,
+long-press clear and native controller handling remain unchanged.
+
+Verify small pinch, deliberate large pinch, reversal, release, repeated
+pinches and normal map gestures on Android. The thresholds are a UX tuning
+choice, not a measurement of the current device's preferred sensitivity.

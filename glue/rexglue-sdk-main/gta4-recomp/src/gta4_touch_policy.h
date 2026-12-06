@@ -302,7 +302,9 @@ class MapGesture {
     if (!contact_count_) {
       generation_ = generation;
       tap_slop_ = std::min(output_width, output_height) * 0x1.47ae14p-6f;
-      pinch_step_ = std::min(output_width, output_height) * 0x1.47ae14p-4f;
+      // A retail notch is a large zoom change, not a continuous scale.
+      pinch_step_ = std::min(output_width, output_height) * 0.12f;
+      pinch_max_span_ = std::hypot(output_width, output_height);
     }
     if (Find(pointer_id) || contact_count_ == contacts_.size()) {
       return output;
@@ -319,12 +321,16 @@ class MapGesture {
       ever_pinched_ = true;
       suppress_single_contact_ = true;
       pinch_reference_ = ContactDistance();
+      pinch_net_steps_ = 0;
+      pinch_has_zoomed_ = false;
+      pinch_last_zoom_ns_ = 0;
       output.pinch = true;
     }
     return output;
   }
 
-  MapGestureOutput Move(uint64_t pointer_id, uint64_t generation, Point point) noexcept {
+  MapGestureOutput Move(uint64_t pointer_id, uint64_t generation, Point point,
+                        uint64_t timestamp_ns = 0, bool allow_pinch_zoom = true) noexcept {
     MapGestureOutput output;
     Contact* contact = Find(pointer_id);
     if (!contact) {
@@ -342,15 +348,29 @@ class MapGesture {
     UpdateTravel(*contact);
     output.pinch = ever_pinched_;
     if (contact_count_ == contacts_.size()) {
-      const float distance = ContactDistance();
-      if (std::isfinite(distance) && pinch_step_ > 0.0f) {
-        const float delta = distance - pinch_reference_;
-        if (std::abs(delta) >= pinch_step_) {
-          // Emit at most one retail-equivalent zoom notch for each pointer
-          // event. Besides feeling predictable, this avoids converting an
-          // unbounded host coordinate into an overflowing integer step count.
-          output.zoom_steps = delta > 0.0f ? 1 : -1;
-          pinch_reference_ = distance;
+      if (allow_pinch_zoom) {
+        const float distance = ContactDistance();
+        if (std::isfinite(distance) && distance <= pinch_max_span_ && pinch_step_ > 0.0f) {
+          const float delta = distance - pinch_reference_;
+          // Require meaningful travel and a relative change in finger span.
+          // After the first notch, demand more movement to avoid cascading.
+          const float threshold = std::max(pinch_step_ * (pinch_has_zoomed_ ? 1.5f : 1.0f),
+                                           pinch_reference_ * 0.25f);
+          if (std::abs(delta) >= threshold) {
+            const int32_t step = delta > 0.0f ? 1 : -1;
+            const bool ready = !pinch_last_zoom_ns_ || !timestamp_ns ||
+                (timestamp_ns >= pinch_last_zoom_ns_ &&
+                 timestamp_ns - pinch_last_zoom_ns_ >= 180000000ull);
+            // Consume crossings even when suppressed: never bank movement
+            // and emit a late notch after the fingers have stopped.
+            pinch_reference_ = distance;
+            if (ready && std::abs(pinch_net_steps_ + step) <= 2) {
+              output.zoom_steps = step;
+              pinch_net_steps_ += step;
+              pinch_has_zoomed_ = true;
+              pinch_last_zoom_ns_ = timestamp_ns;
+            }
+          }
         }
       }
       return output;
@@ -376,8 +396,9 @@ class MapGesture {
       output.cancelled = true;
       return output;
     }
-    // Android may coalesce final movement into ACTION_UP, including pinch.
-    output = Move(pointer_id, generation, point);
+    // Preserve a coalesced final single-finger drag, but never trigger a
+    // new discrete zoom notch on lift-off (release coordinates can jump).
+    output = Move(pointer_id, generation, point, timestamp_ns, false);
     const bool tap = contact_count_ == 1 && !ever_pinched_ && !contact->moved;
     const bool held = tap && contact->down_ns && timestamp_ns >= contact->down_ns &&
                       timestamp_ns - contact->down_ns >= 650000000ull;
@@ -423,6 +444,10 @@ class MapGesture {
     tap_slop_ = 0.0f;
     pinch_step_ = 0.0f;
     pinch_reference_ = 0.0f;
+    pinch_max_span_ = 0.0f;
+    pinch_net_steps_ = 0;
+    pinch_last_zoom_ns_ = 0;
+    pinch_has_zoomed_ = false;
     ever_pinched_ = false;
     suppress_single_contact_ = false;
   }
@@ -483,6 +508,10 @@ class MapGesture {
   float tap_slop_ = 0.0f;
   float pinch_step_ = 0.0f;
   float pinch_reference_ = 0.0f;
+  float pinch_max_span_ = 0.0f;
+  int32_t pinch_net_steps_ = 0;
+  uint64_t pinch_last_zoom_ns_ = 0;
+  bool pinch_has_zoomed_ = false;
   bool ever_pinched_ = false;
   bool suppress_single_contact_ = false;
 };
