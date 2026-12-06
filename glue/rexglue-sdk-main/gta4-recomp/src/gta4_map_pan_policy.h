@@ -19,4 +19,15 @@ struct MapPanAction {
   return {.horizontal = pointer_delta_x, .vertical = pointer_delta_y};
 }
 
+// Resolve the two touch sources once per input epoch. A live direct gesture
+// (including pinch) owns the map; a final drag delta must also survive release
+// within the same epoch. The virtual stick is only a fallback.
+[[nodiscard]] constexpr MapPanAction ResolveTouchMapPan(
+    MapPanAction drag, MapPanAction stick, bool gesture_active) noexcept {
+  if (gesture_active || drag.horizontal != 0 || drag.vertical != 0) {
+    return drag;
+  }
+  return stick;
+}
+
 }  // namespace gta4::input
