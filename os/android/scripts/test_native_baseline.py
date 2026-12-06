@@ -1,7 +1,7 @@
 """Host-only tests for the device collector; no ADB required."""
 import unittest
 from native_baseline import (candidate_layers, parse_latency, select_layer,
-                             summarize, summarize_audio)
+                             summarize, summarize_audio, summarize_engine)
 
 
 class NativeBaselineTest(unittest.TestCase):
@@ -29,6 +29,26 @@ class NativeBaselineTest(unittest.TestCase):
                "com.libertyrecomp/.LauncherActivity#12\n"
                "SurfaceView[other/.Game](BLAST)#13\n")
         self.assertEqual(len(candidate_layers(raw, "com.libertyrecomp")), 2)
+
+    def test_samsung_wrapped_names(self):
+        raw = ("RequestedLayerState{Background for a518743 SurfaceView[com.libertyrecomp/"
+               "com.libertyrecomp.LibertyActivity]@0#356130 parentId=356128 z=-1}\n"
+               "RequestedLayerState{a518743 SurfaceView[com.libertyrecomp/"
+               "com.libertyrecomp.LibertyActivity]@0(BLAST)#356129 parentId=356128}\n")
+        self.assertEqual(candidate_layers(raw, "com.libertyrecomp"),
+                         ["a518743 SurfaceView[com.libertyrecomp/"
+                          "com.libertyrecomp.LibertyActivity]@0(BLAST)#356129"])
+
+    def test_engine_timing_is_separate_from_display(self):
+        raw = ("101.0 W frame-timeline: 1:1000000000,1000,2000,3000,23000,24000 "
+               "2:1050000000,1000,2000,3000,33000,34000 "
+               "4:1200000000,1000,2000,3000,-1,-1\n")
+        summary = summarize_engine(raw, 100, 110)
+        self.assertEqual(summary["frames_logged"], 3)
+        self.assertAlmostEqual(summary["guest_fps_estimate"], 20.0)
+        self.assertEqual(summary["stages"]["recording"]["median_ms"], 25.0)
+        self.assertNotIn("fps", summary)
+        self.assertIsNone(summarize_engine("", 100, 110)["guest_fps_estimate"])
 
     def test_only_advancing_layer_is_selected(self):
         samples = {"a": iter(["1 100 2", "1 200 2"]),

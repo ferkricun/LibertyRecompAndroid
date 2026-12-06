@@ -478,3 +478,24 @@ reflections. In launcher Performance test settings, compare shadows disabled
 and water/environment reflection updates every 3 frames separately. These are
 reversible A/B diagnostics, not default settings or visual equivalence claims.
 Do not use GPU turbo or disable thermal protection. Record the actual settings.
+
+## Samsung One UI layer-state and sustained audio starvation follow-up
+
+The device lists RequestedLayerState wrappers rather than bare surface names.
+Strip the wrapper and metadata, exclude background surfaces, and preserve the
+layer ID suffix. If SurfaceFlinger still returns no advancing timestamps, keep
+collecting audio, CPU, thermal, battery and frequency evidence with display FPS
+explicitly null. Optional existing frame-timeline logs provide guest cadence and
+renderer stage durations separately; these are not presented display FPS.
+Enable the existing live diagnostic for a short capture only, then turn it off.
+Do not overwrite a user's existing live_cvars.txt without backing it up.
+
+The audio trace contains 27 reported windows with 12,574 silence blocks of
+49,538 total (25.4% of reported blocks, not of all playback). The worst full
+window was 803/1875 (42.8%). The AAudio stream opened normally and both guest
+audio thread priority requests succeeded. Increasing silence over minutes is
+consistent with sustained CPU pressure or thermal throttling, but scene changes
+and other workload differences remain possible. A larger audio queue cannot
+fix sustained production below playback demand. Compare cold and warmed runs
+at the same fixed scene, record clocks/thermal status and isolate shadows and
+reflections separately before changing renderer semantics or audio rate.

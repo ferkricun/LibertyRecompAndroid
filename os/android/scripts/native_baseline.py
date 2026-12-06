@@ -76,11 +76,67 @@ def summarize_audio(raw, start_epoch, end_epoch):
                     "Without audio_report_health, healthy windows can be absent."}, selected
 
 
+def layer_name(line):
+    line = line.strip()
+    # One UI exposes RequestedLayerState{<name>#<id> parentId=...}.
+    # --latency expects the name, not the serialized layer state.
+    if line.startswith("RequestedLayerState{"):
+        line = line[len("RequestedLayerState{"):]
+        line = re.split(r"\s+(?:parentId|relativeParentId|z)=", line, maxsplit=1)[0]
+        line = line.rstrip("}")
+    return line
+
+
 def candidate_layers(raw, package):
-    # Android/Samsung versions vary in SurfaceView punctuation and BLAST suffix.
-    # Avoid activity/decor layers and other applications.
-    return list(dict.fromkeys(line.strip() for line in raw.splitlines()
-                             if package + "/" in line and "surfaceview" in line.lower()))
+    names = (layer_name(line) for line in raw.splitlines())
+    return list(dict.fromkeys(name for name in names
+                             if package + "/" in name and "surfaceview" in name.lower()
+                             and not name.lower().startswith("background for")))
+
+
+def summarize_engine(raw, start_epoch, end_epoch):
+    """Renderer stage timing; never represent this as actual display FPS."""
+    frames = {}
+    for line in raw.splitlines():
+        if "frame-timeline:" not in line:
+            continue
+        try:
+            stamp = float(line.split(maxsplit=1)[0])
+        except (IndexError, ValueError):
+            continue
+        if not start_epoch <= stamp <= end_epoch:
+            continue
+        for item in line.split("frame-timeline:", 1)[1].split():
+            try:
+                number, values = item.split(":")
+                guest, worker, handoff, recorder, submit, publish = map(int, values.split(","))
+                number = int(number)
+            except ValueError:
+                continue
+            if number > 0 and guest > 0:
+                frames[number] = (guest, worker, handoff, recorder, submit, publish)
+    ordered = sorted(frames.items())
+    intervals = []
+    for (n0, f0), (n1, f1) in zip(ordered, ordered[1:]):
+        if n1 == n0 + 1 and f1[0] > f0[0]:
+            intervals.append((f1[0] - f0[0]) / 1e6)
+    stages = {"guest_to_worker": [], "worker_to_handoff": [],
+              "handoff_to_recorder": [], "recording": [], "submit_to_publish": []}
+    for _, (_, *offsets) in ordered:
+        for key, a, b in zip(stages, [0] + offsets[:-1], offsets):
+            if 0 <= a <= b:
+                stages[key].append((b - a) / 1000)
+    def stats(values):
+        if not values:
+            return None
+        values = sorted(values)
+        return {"samples": len(values), "median_ms": statistics.median(values),
+                "p95_ms": values[math.ceil(.95 * len(values)) - 1]}
+    return {"frames_logged": len(frames), "guest_interval": stats(intervals),
+            "guest_fps_estimate": 1000 / statistics.mean(intervals) if intervals else None,
+            "stages": {key: stats(values) for key, values in stages.items()},
+            "note": "Guest frame cadence, not actual display FPS. Stage durations are elapsed, "
+                    "not exclusive CPU or GPU time; instrumentation can affect performance."}
 
 
 def select_layer(candidates, read_latency, sleep=time.sleep):
@@ -104,6 +160,8 @@ def main():
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--package", default="com.libertyrecomp")
     parser.add_argument("--layer", help="Exact SurfaceFlinger layer name, if autodetection fails")
+    parser.add_argument("--no-surface", action="store_true",
+                        help="Collect audio, CPU, thermal and optional engine timeline without SurfaceFlinger")
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--scene", required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -132,18 +190,25 @@ def main():
         return adb("shell", "dumpsys SurfaceFlinger --latency " + shlex.quote(name))
 
     matches = candidate_layers(layers, args.package)
-    try:
-        if args.layer:
-            if args.layer not in layers.splitlines() and args.layer not in [s.strip() for s in layers.splitlines()]:
-                raise ValueError("Requested layer not present")
-            layer = select_layer([args.layer], read_latency)
-        else:
-            layer = select_layer(matches, read_latency)
-    except ValueError as exc:
-        raise SystemExit(str(exc) + "\nPackage layers:\n" +
-                         "\n".join(s for s in layers.splitlines() if args.package in s) +
-                         "\nUse --layer with the exact active game SurfaceView name; keep gameplay open.")
+    layer = None
+    surface_error = None
+    if not args.no_surface:
+        try:
+            if args.layer:
+                wanted = layer_name(args.layer)
+                if wanted not in [layer_name(s) for s in layers.splitlines()]:
+                    raise ValueError("Requested layer not present")
+                layer = select_layer([wanted], read_latency)
+            else:
+                layer = select_layer(matches, read_latency)
+        except (ValueError, subprocess.SubprocessError) as exc:
+            surface_error = str(exc)
+            print("Surface FPS unavailable; continuing CPU/audio/thermal capture: " + surface_error)
+    else:
+        surface_error = "Surface capture explicitly disabled"
     args.out.mkdir(parents=True, exist_ok=False)
+    (args.out / "surface-layers.txt").write_text("\n".join(
+        line for line in layers.splitlines() if args.package in line) + "\n")
 
     def snapshot(name):
         for key, argv in {
@@ -153,6 +218,10 @@ def main():
             "threads": ("shell", "top", "-H", "-b", "-n", "1", "-p", pid),
             "gpu-busy": ("shell", "cat", "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"),
             "audioflinger": ("shell", "dumpsys", "media.audio_flinger"),
+            "clocks": ("shell", "for p in /sys/devices/system/cpu/cpufreq/policy*; do "
+                       "echo $p; cat $p/scaling_cur_freq $p/scaling_max_freq $p/cpuinfo_max_freq; done; "
+                       "cat /sys/class/kgsl/kgsl-3d0/gpuclk"),
+            "battery": ("shell", "dumpsys", "battery"),
         }.items():
             (args.out / (name + "-" + key + ".txt")).write_text(optional(*argv))
 
@@ -169,10 +238,11 @@ def main():
     (args.out / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n")
     snapshot("before")
     audio_start = optional("shell", "date", "+%s").strip()
-    initial = parse_latency(latency())
-    if not initial:
-        raise SystemExit("SurfaceFlinger returned no valid initial presentations")
-    boundary = max(initial)
+    initial = parse_latency(latency()) if layer else set()
+    if layer and not initial:
+        surface_error = "SurfaceFlinger returned no valid initial presentations"
+        layer = None
+    boundary = max(initial) if initial else 0
     frames = set()
     start = time.monotonic()
     last_poll = start
@@ -180,18 +250,20 @@ def main():
     with (args.out / "surface-latency.txt").open("w") as log:
         while time.monotonic() - start < args.seconds:
             time.sleep(min(.5, max(0.0, args.seconds - (time.monotonic() - start))))
-            raw = latency()
+            raw = latency() if layer else ""
             now = time.monotonic()
             max_gap = max(max_gap, now - last_poll)
             last_poll = now
-            log.write("# elapsed_s %.3f\n%s\n" % (now - start, raw))
-            frames.update(t for t in parse_latency(raw) if t > boundary)
+            if layer:
+                log.write("# elapsed_s %.3f\n%s\n" % (now - start, raw))
+                frames.update(t for t in parse_latency(raw) if t > boundary)
     audio_end = optional("shell", "date", "+%s").strip()
     snapshot("after")
     final_pid = adb("shell", "pidof", process).strip()
     if final_pid != pid:
         raise SystemExit("Game process changed during measurement; results invalid")
-    summary = summarize(frames)
+    summary = summarize(frames) if len(frames) >= 3 else {
+        "fps": None, "surface_error": surface_error or "Not enough presented frames"}
     # Device clock boundaries (one-second precision); no log clearing.
     if audio_start.isdecimal() and audio_end.isdecimal() and int(audio_end) >= int(audio_start):
         audio_raw = optional("logcat", "-d", "-v", "epoch", "--pid=" + pid)
@@ -199,6 +271,9 @@ def main():
             summary["audio"], audio_lines = summarize_audio(
                 audio_raw, int(audio_start), int(audio_end) + 1)
             (args.out / "audio-health.txt").write_text("\n".join(audio_lines) + "\n")
+            summary["engine"] = summarize_engine(audio_raw, int(audio_start), int(audio_end) + 1)
+            (args.out / "engine-timeline.txt").write_text("\n".join(
+                line for line in audio_raw.splitlines() if "frame-timeline:" in line) + "\n")
         else:
             summary["audio"] = {"note": "logcat unavailable"}
     else:
