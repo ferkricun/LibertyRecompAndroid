@@ -146,3 +146,22 @@ TEST_CASE("GTA IV map touch scaling saturates without weakening stronger input",
   CHECK(touch::ScaleMapPan(128.0f, 1280.0f) == 102);
   CHECK(touch::ScaleMapPan(20.0f, 0.0f) == 0);
 }
+
+TEST_CASE("GTA IV touch map arbitration preserves drag and uses stick only as fallback",
+          "[system][gta4][touch][map]") {
+  using gta4::input::MapPanAction;
+  using gta4::input::ResolveTouchMapPan;
+  auto check = [](MapPanAction actual, int x, int y) {
+    CHECK(actual.horizontal == x);
+    CHECK(actual.vertical == y);
+  };
+
+  check(ResolveTouchMapPan({42, -18}, {}, true), 42, -18);
+  check(ResolveTouchMapPan({-42, 18}, {200, 200}, true), -42, 18);
+  // A move and release can be dequeued in the same input epoch.
+  check(ResolveTouchMapPan({11, -9}, {}, false), 11, -9);
+  // Pinch or stationary direct contact must not move the map via the stick.
+  check(ResolveTouchMapPan({}, {200, -100}, true), 0, 0);
+  check(ResolveTouchMapPan({}, {200, -100}, false), 200, -100);
+  check(ResolveTouchMapPan({}, {}, false), 0, 0);
+}
