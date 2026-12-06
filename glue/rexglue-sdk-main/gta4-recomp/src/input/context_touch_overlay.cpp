@@ -10,6 +10,7 @@
 #include <rex/ui/image_decode.h>
 
 #include "gta4_touch_coordinator.h"
+#include "gta4_native_frontend_input.h"
 #include "gta4_touch_policy.h"
 #include "input/context_touch_context.h"
 #include "input/context_touch_settings.h"
@@ -122,8 +123,34 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
       }
       draw->AddCircleFilled(thumb, radius * 0.42f, IM_COL32(255, 255, 255, 120), 32);
     }
+    const uint32_t pause_screen = GTA4_TouchPauseScreen();
+    if (pause_screen) {
+      constexpr std::array<const char*, 7> labels{
+          "MAP", "BRIEF", "STATS", "CONTROLS", "AUDIO", "DISPLAY", "GAME"};
+      const auto& screens = gta4::frontend_menu::policy::kPauseTabScreens;
+      for (size_t i = 0; i < screens.size(); ++i) {
+        const auto b = gta4::touch::PauseTabBounds(screens[i]);
+        const ImVec2 lo(x + b.left * w, y + b.top * h);
+        const ImVec2 hi(x + b.right * w, y + b.bottom * h);
+        const bool selected = screens[i] == pause_screen;
+        const float rounding = (hi.y - lo.y) * 0.16f;
+        draw->AddRectFilled(lo, hi, selected ? IM_COL32(55, 100, 145, 235)
+                                             : IM_COL32(15, 18, 22, 205), rounding);
+        draw->AddRect(lo, hi, IM_COL32(255, 255, 255, 190), rounding);
+        auto* font = ImGui::GetFont();
+        float size = std::min(ImGui::GetFontSize(), (hi.y - lo.y) * 0.42f);
+        const auto extent = font->CalcTextSizeA(size, 10000.0f, 0.0f, labels[i]);
+        if (extent.x > (hi.x - lo.x) * 0.9f)
+          size *= (hi.x - lo.x) * 0.9f / extent.x;
+        const auto fitted = font->CalcTextSizeA(size, 10000.0f, 0.0f, labels[i]);
+        draw->AddText(font, size, ImVec2((lo.x + hi.x - fitted.x) * 0.5f,
+                                        (lo.y + hi.y - fitted.y) * 0.5f),
+                      IM_COL32_WHITE, labels[i]);
+      }
+    }
     using N = gta4::touch::FrontendNavigation;
     for (const auto action : {N::kPrevious, N::kNext, N::kResume, N::kMarker}) {
+      if (pause_screen && (action == N::kPrevious || action == N::kNext)) continue;
       if (action == N::kMarker && !scene.map) continue;
       const auto b = gta4::touch::FrontendNavigationBounds(
           action, float(presentation.output_width) / presentation.output_height);
