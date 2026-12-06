@@ -1742,6 +1742,21 @@ void SetConfigPath(std::filesystem::path path) {
   g_config_path = std::move(path);
 }
 
+bool SwitchPauseTabTo(PPCContext& parent, uint8_t* base, uint32_t expected_screen,
+                      uint32_t target_screen) {
+  if (!base) return false;
+  const uint32_t current = REX_LOAD_U32(kCurrentScreenAddress);
+  if (current != expected_screen || current == target_screen ||
+      !policy::IsPauseTabScreen(current) || !policy::IsPauseTabScreen(target_screen)) {
+    return false;
+  }
+  if (policy::ShouldRestorePrimaryBeforeSwitch(g_display_menu.page, target_screen, kDisplayScreen)) {
+    PublishPrimaryPage(base);
+  }
+  InvokeGuest(parent, base, __imp__sub_82256D08, g_last_frontend_channel, target_screen, 0);
+  return true;
+}
+
 bool SwitchPauseTab(PPCContext& parent, uint8_t* base, policy::PauseTabDirection direction,
                     uint32_t* previous_screen, uint32_t* target_screen) {
   const uint32_t current = REX_LOAD_U32(kCurrentScreenAddress);
@@ -1755,10 +1770,9 @@ bool SwitchPauseTab(PPCContext& parent, uint8_t* base, policy::PauseTabDirection
   if (target_screen) {
     *target_screen = target;
   }
-  if (policy::ShouldRestorePrimaryBeforeSwitch(g_display_menu.page, target, kDisplayScreen)) {
-    PublishPrimaryPage(base);
+  if (!SwitchPauseTabTo(parent, base, current, target)) {
+    return false;
   }
-  InvokeGuest(parent, base, __imp__sub_82256D08, g_last_frontend_channel, target, 0);
   if (rex::input::IsInputTraceEnabled()) {
     REXLOG_INFO(
         "input-e2e: seq={} stage=pause-tab result=switched direction={} channel={} "

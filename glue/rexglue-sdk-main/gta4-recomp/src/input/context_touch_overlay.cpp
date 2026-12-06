@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <fstream>
+#include <limits>
 #include <vector>
 #include <rex/input/absolute_pointer.h>
 #include <rex/logging.h>
@@ -16,6 +17,7 @@
 #include "input/gamepad_touch_overlay.h"
 
 uint32_t GTA4_TouchMapStickVisual() noexcept;
+uint32_t GTA4_TouchFrontendScreen() noexcept;
 
 namespace gta4::input {
 
@@ -108,6 +110,10 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
     const float x = presentation.physical_output_x * sx;
     const float y = presentation.physical_output_y * sy;
     if (!(w > 0 && h > 0)) return false;
+    const uint32_t screen = GTA4_TouchFrontendScreen();
+    if (screen == UINT32_MAX ||
+        (screen == gta4::touch::FrontendNavigationTarget(
+                       gta4::touch::FrontendNavigation::kMap)) != scene.map) return false;
     auto* draw = ImGui::GetForegroundDrawList();
     if (scene.map) {
       const ImVec2 center(x + 0.12f * w, y + 0.78f * h);
@@ -122,24 +128,43 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
       }
       draw->AddCircleFilled(thumb, radius * 0.42f, IM_COL32(255, 255, 255, 120), 32);
     }
+    // One opaque top strip replaces the old bottom buttons. Tabs and actions
+    // share their exact bounds with the coordinator's pointer hit testing.
     using N = gta4::touch::FrontendNavigation;
-    for (const auto action : {N::kPrevious, N::kNext, N::kResume, N::kMarker}) {
-      if (action == N::kMarker && !scene.map) continue;
-      const auto b = gta4::touch::FrontendNavigationBounds(
-          action, float(presentation.output_width) / presentation.output_height);
+    const bool tabs = gta4::frontend_menu::policy::IsPauseTabScreen(screen);
+    const float aspect = float(presentation.output_width) / presentation.output_height;
+    if (tabs) {
+      draw->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + gta4::touch::kFrontendNavigationHeight * h),
+                          IM_COL32(12, 15, 18, 255));
+    }
+    for (const auto action : gta4::touch::kFrontendNavigationActions) {
+      const auto b = gta4::touch::FrontendNavigationBounds(action, aspect, screen);
       if (!b.valid()) continue;
       const ImVec2 lo(x + b.left * w, y + b.top * h);
       const ImVec2 hi(x + b.right * w, y + b.bottom * h);
-      const float rounding = (hi.y - lo.y) * 0.24f;
-      draw->AddRectFilled(lo, hi, IM_COL32(15, 18, 22, 190), rounding);
-      draw->AddRect(lo, hi, IM_COL32(255, 255, 255, 190), rounding);
-      const char* label = action == N::kPrevious ? "<" : action == N::kNext ? ">" : action == N::kMarker ? "PIN" : "RESUME";
+      const uint32_t target = gta4::touch::FrontendNavigationTarget(action);
+      const bool selected = target != 0 && target == screen;
+      if (!tabs || selected || action == N::kResume || action == N::kMarker) {
+        draw->AddRectFilled(lo, hi, selected ? IM_COL32(43, 49, 55, 255)
+                                             : IM_COL32(25, 29, 33, 255));
+      }
+      if (selected) {
+        const float underline = std::max(2.0f, (hi.y - lo.y) * 0.045f);
+        draw->AddRectFilled(ImVec2(lo.x, hi.y - underline), hi, IM_COL32_WHITE);
+      }
+      const char* label = gta4::touch::FrontendNavigationLabel(action);
       auto* font = ImGui::GetFont();
-      const float size = std::min(ImGui::GetFontSize(), (hi.y - lo.y) * 0.45f);
-      const auto extent = font->CalcTextSizeA(size, hi.x - lo.x, 0.0f, label);
+      float size = std::min(ImGui::GetFontSize() * 1.15f, (hi.y - lo.y) * 0.43f);
+      const float available = (hi.x - lo.x) * 0.86f;
+      auto extent = font->CalcTextSizeA(size, std::numeric_limits<float>::max(), 0.0f, label);
+      if (extent.x > available && extent.x > 0.0f) {
+        size *= available / extent.x;
+        extent = font->CalcTextSizeA(size, std::numeric_limits<float>::max(), 0.0f, label);
+      }
       draw->AddText(font, size, ImVec2((lo.x + hi.x - extent.x) * 0.5f,
                                       (lo.y + hi.y - extent.y) * 0.5f),
-                    IM_COL32_WHITE, label);
+                    selected || action == N::kResume || action == N::kMarker
+                        ? IM_COL32_WHITE : IM_COL32(205, 209, 214, 255), label);
     }
     return true;
   };

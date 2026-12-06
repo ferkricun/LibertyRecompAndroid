@@ -34,7 +34,7 @@
 #include <mutex>
 #include <unordered_map>
 
-int GTA4_TouchTakePauseTabDirection(uint64_t epoch);
+uint32_t GTA4_TouchTakePauseTabTarget(uint64_t epoch, uint32_t* source_screen);
 
 REXCVAR_DEFINE_BOOL(gta4_native_input_trace, false, "GTA IV/Input",
                     "Trace native keyboard/mouse poll epochs and action injection");
@@ -2108,14 +2108,15 @@ extern "C" void sub_828CCD60(PPCContext& ctx, uint8_t* base) {
   const gta4::input::InputEpoch epoch =
       gta4::input::CaptureEpoch(ctx, base, caller, helicopter_controls);
   GTA4_SonyEndPoll(ctx, base);
-  const int touch_tab = GTA4_TouchTakePauseTabDirection(touch_epoch);
+  uint32_t touch_tab_source = 0;
+  const uint32_t touch_tab = GTA4_TouchTakePauseTabTarget(touch_epoch, &touch_tab_source);
   if (touch_tab != 0) {
-    uint32_t previous_screen = 0, target_screen = 0;
-    const auto direction = touch_tab < 0
-        ? gta4::frontend_menu::policy::PauseTabDirection::kPrevious
-        : gta4::frontend_menu::policy::PauseTabDirection::kNext;
-    gta4::frontend_menu::SwitchPauseTab(ctx, base, direction,
-                                       &previous_screen, &target_screen);
+    const bool switched = gta4::frontend_menu::SwitchPauseTabTo(
+        ctx, base, touch_tab_source, touch_tab);
+    if (rex::input::IsInputTraceEnabled()) {
+      REXLOG_INFO("input-e2e: seq={} stage=pause-tab-touch switched={} screen={}->{}",
+                  rex::input::NextInputTraceSequence(), switched, touch_tab_source, touch_tab);
+    }
   } else {
     gta4::input::ProcessPauseTabShoulders(ctx, base, epoch);
   }
