@@ -361,3 +361,23 @@ there are no longer extra combat buttons to hold on screen. Dedicated melee
 actions still exist in retail; they are not exposed as separate touch icons
 until a correct, hardware-validated routing is available. Physical controller
 and keyboard mappings are unchanged.
+
+## Dedicated melee actions and half-screen floating movement
+
+Expose kick/block during detected melee and a three-second presentation grace
+using independent touch identities and the existing melee PNGs. Do not send
+XInput X/A/Y or virtual keyboard keys. Freeze held contacts and sub-poll taps
+per epoch and merge only the retail action records 62 (kick) and 63 (block)
+using their polarity byte. Preserve stronger original input; do not synthesize
+release bytes. Retail polls own release history and the game decides whether
+the move is legal. Cancel on focus/mode/player/phone/weapon transitions and
+trace admitted merges as owner=melee-action. ALT remains removed.
+
+With floating movement enabled, a free Down on the movement half creates a
+stick at that point; the other half owns camera. Mirror the split with the
+existing left-handed preference. Visible controls and native HUD retain
+priority, contacts retain their original owners across the midline, and the
+fixed-stick setting remains an opt-out. Map, camera gain and direction are
+unchanged. Device acceptance: move from upper/middle/lower free left points,
+look on the right while moving, and test kick and held block against a real
+opponent with lock-on. Check action traces if the animation does not respond.

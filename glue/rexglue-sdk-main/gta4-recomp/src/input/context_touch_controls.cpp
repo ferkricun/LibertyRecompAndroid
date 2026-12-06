@@ -55,6 +55,7 @@ constexpr uint32_t kParachuteFreefallState = 3;
 constexpr uint32_t kParachuteDeployedState = 5;
 constexpr double kLookUnitsPerPixel = 12.0;  // Script/parachute baseline.
 constexpr double kGameplayLookUnitsPerPixel = 72.0;
+constexpr uint64_t kMeleeGraceNanoseconds = 3000000000ULL;
 constexpr double kReferenceFrameSeconds = 1.0 / 60.0;
 constexpr double kPinchUnitsPerPixel = 12.0;
 constexpr double kWeaponWheelHoldSeconds = 0.35;
@@ -70,6 +71,7 @@ enum class Action : uint32_t {
   kVehicleGunLeft = 34, kVehicleGunRight = 35,
   kVehicleGunUp = 36, kVehicleGunDown = 37,
   kVehicleLookLeft = 48, kVehicleLookRight = 49,
+  kMeleeKick = 62, kMeleeBlock = 63,
 };
 
 struct ScriptKey {
@@ -170,6 +172,8 @@ struct RuntimeState {
   uint64_t layout_transition_started_ns = 0;
   static constexpr uint64_t kLayoutTransitionNanoseconds = 150000000;
   bool weapon_wheel_open = false;
+  uint64_t melee_until_ns = 0;
+  bool melee_kick = false, melee_block = false;
   uint32_t weapon_target = kNoWeaponSelection;
   uint32_t weapon_last_slot = kNoWeaponSelection;
   uint64_t weapon_cycle_epoch = 0;
@@ -275,6 +279,10 @@ bool IsNative(const ContextTouchControl& control) {
          control.kind == ContextTouchControlKind::kNativeTrigger;
 }
 
+bool IsMeleeAction(TouchAction action) {
+  return action == TouchAction::kMeleeKick || action == TouchAction::kMeleeBlock;
+}
+
 bool IsStick(const ContextTouchControl& control) {
   return control.kind == ContextTouchControlKind::kMovementStick ||
          control.kind == ContextTouchControlKind::kRightStick;
@@ -336,6 +344,8 @@ void CancelAllLocked() {
   g_runtime.completed_zoom = 0.0;
   g_runtime.zoom = 0;
   g_runtime.weapon_wheel_open = false;
+  g_runtime.melee_until_ns = 0;
+  g_runtime.melee_kick = g_runtime.melee_block = false;
   g_runtime.weapon_target = kNoWeaponSelection;
   g_runtime.weapon_last_slot = kNoWeaponSelection;
   g_runtime.weapon_cycle_epoch = 0;
@@ -602,6 +612,9 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
     g_runtime.scoped_seen_epoch = 0;
     g_runtime.parachute_last_seen_epoch = 0;
   }
+  const bool weapon_changed = context.weapon_known && g_runtime.context.weapon_known &&
+      context.weapon_type != g_runtime.context.weapon_type;
+  if (weapon_changed) g_runtime.melee_until_ns = 0;
   g_runtime.context = context;
   g_runtime.preferences = preferences;
   g_runtime.editing = editing;
@@ -659,6 +672,21 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
   }
   const auto scripts = context.native_input_allowed && !frontend && !map
                            ? ActiveScriptControlsLocked(epoch) : std::vector<TouchScriptControl>{};
+  const uint64_t melee_now = MonotonicNanoseconds();
+  const bool melee_observed = (context.melee_known && context.melee) ||
+      context.activity.native_combat;
+  const bool melee_admitted = mode == ContextTouchMode::kOnFoot && !context.phone_visible &&
+      !frontend && !map && !editing && !g_runtime.weapon_wheel_open &&
+      (context.gameplay_allowed || context.activity.native_combat);
+  const bool held_melee = std::any_of(g_runtime.pointers.begin(), g_runtime.pointers.end(),
+      [](const auto& item) { return !item.second.editing && IsMeleeAction(item.second.control.action); });
+  if (!melee_admitted || weapon_changed) {
+    g_runtime.melee_until_ns = 0;
+  } else if (melee_observed || (held_melee && g_runtime.melee_until_ns != 0)) {
+    g_runtime.melee_until_ns = melee_now + kMeleeGraceNanoseconds;
+  }
+  const bool melee_layout = editing ? melee_observed :
+      melee_admitted && g_runtime.melee_until_ns > melee_now;
   ContextTouchLayoutOptions options{
       .contextual = true,
       .phone_visible = context.phone_visible,
@@ -668,8 +696,7 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
           (context.alternate_aim_setting ? context.aim_threshold != 0
                                         : context.aim_threshold == 0 || context.aim_threshold > 11)),
       .in_cover = context.cover_known && context.in_cover,
-      .melee = !context.phone_visible &&
-          ((context.melee_known && context.melee) || context.activity.native_combat),
+      .melee = !context.phone_visible && melee_layout,
       .scoped_zoom = scoped,
       .can_enter_vehicle = editing || context.can_enter_vehicle,
       .editing = editing,
@@ -703,7 +730,8 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
     auto& owner = it->second;
     size_t match = next.control_count;
     for (size_t index = 0; index < next.control_count; ++index) {
-      if (SameControlIdentity(owner.control, next.controls[index])) {
+      if (SameControlIdentity(owner.control, next.controls[index]) &&
+          (!IsMeleeAction(owner.control.action) || next.controls[index].visible)) {
         match = index;
         break;
       }
@@ -753,24 +781,33 @@ size_t FindControlLocked(float x, float y) {
     const auto& c = layout.controls[i];
     if (c.visible && c.kind == ContextTouchControlKind::kActivitySurface && PointInside(c, x, y)) return i;
   }
-  // After visible controls and activity regions, the full-screen look
-  // surface wins. A floating movement stick may float from its visible
-  // circle, but must not silently reserve half the gameplay screen.
+  // Reserve the free movement half for a floating stick; visible buttons,
+  // sticks and scripted surfaces have already won above. A gesture keeps
+  // its Down owner even after crossing the center line.
+  const auto& v = layout.viewport;
+  const bool split_gameplay = layout.mode == ContextTouchMode::kOnFoot ||
+      layout.mode == ContextTouchMode::kPhone || IsVehicle(layout.mode);
+  const float width = v.host_space ? v.logical_width : v.output_width;
+  const float height = v.host_space ? v.logical_height : v.output_height;
+  const float right = std::max(v.safe_x + v.safe_width, std::isfinite(width) ? width : 0.0f);
+  const float bottom = std::max(v.safe_y + v.safe_height, std::isfinite(height) ? height : 0.0f);
+  const bool movement_area = split_gameplay
+      ? x >= 0.0f && x <= right && y >= 0.0f && y <= bottom
+      : x >= v.safe_x && x <= v.safe_x + v.safe_width &&
+        y >= v.safe_y + v.safe_height * 0.35f && y <= v.safe_y + v.safe_height;
+  const float middle = split_gameplay ? right * 0.5f : v.safe_x + v.safe_width * 0.5f;
+  const bool movement_side = g_runtime.preferences.left_handed ? x >= middle : x < middle;
+  if (!g_runtime.editing && g_runtime.preferences.floating_stick &&
+      movement_area && movement_side) {
+    for (size_t i = 0; i < layout.control_count; ++i) {
+      if (layout.controls[i].visible &&
+          layout.controls[i].kind == ContextTouchControlKind::kMovementStick) return i;
+    }
+  }
   for (size_t i = 0; i < layout.control_count; ++i) {
     if (layout.controls[i].visible &&
         layout.controls[i].kind == ContextTouchControlKind::kLookSurface &&
         PointInside(layout.controls[i], x, y)) return i;
-  }
-  const auto& v = layout.viewport;
-  if (!g_runtime.editing && g_runtime.preferences.floating_stick &&
-      x >= v.safe_x && x <= v.safe_x + v.safe_width &&
-      y >= v.safe_y + v.safe_height * 0.35f && y <= v.safe_y + v.safe_height) {
-    const float middle = v.safe_x + v.safe_width * 0.5f;
-    const bool movement_side = g_runtime.preferences.left_handed ? x >= middle : x <= middle;
-    for (size_t i = 0; movement_side && i < layout.control_count; ++i) {
-      if (layout.controls[i].visible &&
-          layout.controls[i].kind == ContextTouchControlKind::kMovementStick) return i;
-    }
   }
   return layout.control_count;
 }
@@ -1250,6 +1287,11 @@ void FreezeLocked(uint64_t epoch) {
                        std::exchange(g_runtime.zoom_delta, 0.0);
   g_runtime.zoom = g_runtime.scoped_zoom ? g_runtime.zoom_quantizer.Quantize(
       zoom, 1.0, kPinchUnitsPerPixel, g_runtime.frame_seconds, kReferenceFrameSeconds) : 0;
+  g_runtime.melee_kick = g_runtime.melee_block = false;
+  const auto freeze_melee = [](const ContextTouchControl& control) {
+    g_runtime.melee_kick |= control.action == TouchAction::kMeleeKick;
+    g_runtime.melee_block |= control.action == TouchAction::kMeleeBlock;
+  };
   TouchNativePadState pad{.epoch = epoch};
   pad.active = !g_runtime.editor_session && g_runtime.context.input_user_known &&
       g_runtime.layout.mode != ContextTouchMode::kDisabled &&
@@ -1260,6 +1302,7 @@ void FreezeLocked(uint64_t epoch) {
       (void)id;
       if (owner.editing) continue;
       MergeNativeControl(pad, owner.control);
+      freeze_melee(owner.control);
       if (owner.composite_fire) MergeNativeControl(pad, owner.fire_control);
       if (g_runtime.scoped_zoom && owner.control.action == TouchAction::kZoomIn) g_runtime.zoom = -255;
       if (g_runtime.scoped_zoom && owner.control.action == TouchAction::kZoomOut) g_runtime.zoom = 255;
@@ -1267,6 +1310,7 @@ void FreezeLocked(uint64_t epoch) {
     for (const auto& pulse : g_runtime.native_pulses) {
       if (pulse.epoch == epoch) {
         MergeNativeControl(pad, pulse.control);
+        freeze_melee(pulse.control);
         if (g_runtime.scoped_zoom && pulse.control.action == TouchAction::kZoomIn) g_runtime.zoom = -255;
         if (g_runtime.scoped_zoom && pulse.control.action == TouchAction::kZoomOut) g_runtime.zoom = 255;
       }
@@ -1348,16 +1392,42 @@ bool MergeAxis(uint8_t* base, uint32_t control, Action negative, Action positive
   return merge.changed;
 }
 
+bool MergeMeleeAction(uint8_t* base, uint32_t control, Action action, bool pressed) {
+  if (!pressed) return false;
+  const uint32_t address = ActionAddress(control, action);
+  const uint8_t current = LoadU8(base, address + kActionCurrentOffset);
+  const uint8_t merged = rex::input::mnk::MergeActionMagnitude(
+      LoadU8(base, address), current, 255);
+  if (merged != current) StoreU8(base, address + kActionCurrentOffset, merged);
+  return true;
+}
+
 void OnControlReplay(PPCContext&, uint8_t* base, uint32_t control, uint32_t, uint64_t epoch) {
   if (!rex::input::TouchControlsActive()) return;
   std::lock_guard lock(g_runtime.mutex);
+  const auto scene = GetTouchContextSnapshot();
   if (g_runtime.epoch != epoch || g_runtime.frozen_epoch != epoch || !base || !control ||
-      !g_runtime.context.gameplay_allowed || !g_runtime.context.input_user_known || g_runtime.editor_session ||
-      !GameplayPresentationAdmittedLocked(GetTouchContextSnapshot()) ||
+      !g_runtime.context.input_user_known || g_runtime.editor_session ||
+      !GameplayPresentationAdmittedLocked(scene) ||
       control > std::numeric_limits<uint32_t>::max() - kLastInputTimeOffset - sizeof(uint32_t) ||
       LoadU32(base, control + kControlUserIndexOffset) != g_runtime.context.input_user) return;
   const auto mode = g_runtime.layout.mode;
   bool changed = false;
+  const bool melee_admitted = mode == ContextTouchMode::kOnFoot &&
+      scene.base_mode == ContextTouchMode::kOnFoot && !scene.phone_visible &&
+      !g_runtime.weapon_wheel_open &&
+      (scene.gameplay_allowed || scene.activity.native_combat);
+  if (melee_admitted && (g_runtime.melee_kick || g_runtime.melee_block)) {
+    changed |= MergeMeleeAction(base, control, Action::kMeleeKick, g_runtime.melee_kick);
+    changed |= MergeMeleeAction(base, control, Action::kMeleeBlock, g_runtime.melee_block);
+    if (REXCVAR_GET(gta4_touch_trace))
+      REXLOG_INFO("gta4-touch: epoch={} owner=melee-action control={:08X} kick={} block={}",
+                  epoch, control, g_runtime.melee_kick, g_runtime.melee_block);
+  }
+  if (!g_runtime.context.gameplay_allowed) {
+    if (changed) StoreU32(base, control + kLastInputTimeOffset, LoadU32(base, kGameInputTimeAddress));
+    return;
+  }
   if (mode == ContextTouchMode::kOnFoot || mode == ContextTouchMode::kPhone) {
     changed |= MergeAxis(base, control, Action::kMoveLeft, Action::kMoveRight, g_runtime.movement_x);
     changed |= MergeAxis(base, control, Action::kMoveUp, Action::kMoveDown, g_runtime.movement_y);

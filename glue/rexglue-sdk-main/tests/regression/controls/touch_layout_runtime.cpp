@@ -88,7 +88,11 @@ int main(int argc, char** argv) {
               for (size_t i=0;i<layout.control_count;++i) {
                 const auto& c=layout.controls[i];
                 const std::string_view label(c.label.data());
-                assert(!c.visible || (label!="ALT" && label!="BLOCK" && label!="KICK"));
+                assert(!c.visible || label!="ALT");
+                if (c.visible && (label=="BLOCK" || label=="KICK")) {
+                  assert(options.melee && c.pad_buttons==0 && c.trigger_side==0);
+                  assert(c.action==TouchAction::kMeleeBlock || c.action==TouchAction::kMeleeKick);
+                }
               }
               if (!options.melee) {
                 require_action(TouchAction::kCover);

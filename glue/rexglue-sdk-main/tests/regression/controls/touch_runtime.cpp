@@ -227,29 +227,56 @@ void MovementCameraAndReplay() {
   assert(g_runtime.look_x == 0 && neutral.right_x == 0 && neutral.right_y == 0);
   std::cout << "PASS camera sums before quantization; native right stick and replay cover same-user objects\n";
 
-  // The left lower screen formerly belonged to an invisible floating-stick
-  // region. A free point there must now own camera, even with floating on.
+  // Start the floating stick anywhere in the movement half, even above
+  // its static circle; the other finger owns camera across the midline.
   for (const auto mode : {ContextTouchMode::kOnFoot, ContextTouchMode::kVehicleAutomobile}) {
-    Reset(mode);
-    assert(g_runtime.preferences.floating_stick);
-    const auto stick = Control(A::kMove);
-    Send(17, Phase::kDown, stick);
-    Send(17, Phase::kMove, stick.center_x + stick.radius * 0.5f, stick.center_y);
-    const auto action = Control(mode == ContextTouchMode::kOnFoot ? A::kFire : A::kAccelerate);
-    Send(18, Phase::kDown, action);
-    Send(19, Phase::kDown, 350, 500);
-    assert(g_runtime.pointers.at(19).control.kind == ContextTouchControlKind::kLookSurface);
-    Send(19, Phase::kMove, 350 + kCameraStep, 500 + kCameraStep);
-    const auto simultaneous = Freeze();
-    assert(simultaneous.left_x > 0 && simultaneous.right_x > 0 && simultaneous.right_y < 0);
-    assert(simultaneous.right_trigger == 255 ||
-           (simultaneous.buttons & rex::input::X_INPUT_GAMEPAD_B));
-    Poll();
-    Send(19, Phase::kUp, 350 + kCameraStep, 500 + kCameraStep);
-    const auto released = Freeze();
-    assert(released.left_x > 0 && released.right_x == 0 && released.right_y == 0);
+    for (const bool mirrored : {false, true}) {
+      Reset(mode);
+      auto preferences = GetContextTouchPreferences();
+      preferences.left_handed = mirrored;
+      SetContextTouchPreferences(preferences); Poll();
+      const float mx = mirrored ? 900.0f : 350.0f;
+      const float cx = mirrored ? 350.0f : 850.0f;
+      const auto stick = Control(A::kMove);
+      const auto action = Control(mode == ContextTouchMode::kOnFoot ? A::kFire : A::kAccelerate);
+      // Pick a free point on each half, independent of compact button packing.
+      float move_y = 350, camera_y = 350;
+      for (; move_y < 700; move_y += 5) {
+        const auto index = FindControlLocked(mx, move_y);
+        if (index < g_runtime.layout.control_count &&
+            g_runtime.layout.controls[index].kind == ContextTouchControlKind::kMovementStick &&
+            !PointInside(stick, mx, move_y)) break;
+      }
+      for (; camera_y < 700; camera_y += 5) {
+        const auto index = FindControlLocked(cx, camera_y);
+        if (index < g_runtime.layout.control_count &&
+            g_runtime.layout.controls[index].kind == ContextTouchControlKind::kLookSurface) break;
+      }
+      assert(move_y < 700 && camera_y < 700);
+      Send(17, Phase::kDown, mx, move_y);
+      assert(g_runtime.movement_x == 0 && g_runtime.movement_y == 0);
+      assert(GetContextTouchOverlaySnapshot().movement_origin_x == mx);
+      Send(17, Phase::kMove, mx + stick.radius * 0.5f, move_y);
+      Send(18, Phase::kDown, action);
+      Send(19, Phase::kDown, cx, camera_y);
+      assert(g_runtime.pointers.at(19).control.kind == ContextTouchControlKind::kLookSurface);
+      Send(19, Phase::kMove, cx + kCameraStep, camera_y + kCameraStep);
+      const auto simultaneous = Freeze();
+      assert(simultaneous.left_x > 0 && simultaneous.right_x > 0 && simultaneous.right_y < 0);
+      assert(simultaneous.right_trigger == 255 ||
+             (simultaneous.buttons & rex::input::X_INPUT_GAMEPAD_B));
+      Poll();
+      Send(19, Phase::kMove, mx, camera_y);
+      assert(g_runtime.pointers.at(19).control.kind == ContextTouchControlKind::kLookSurface);
+      Send(19, Phase::kUp, mx, camera_y);
+      Freeze(); Poll();
+      const auto released = Freeze();
+      assert(released.left_x > 0 && released.right_x == 0 && released.right_y == 0);
+      Poll(); Send(17, Phase::kUp, mx, move_y);
+      assert(Freeze().left_x == 0);
+    }
   }
-  std::cout << "PASS lower-left free space supports camera with simultaneous stick and action\n";
+  std::cout << "PASS mirrored floating half-screen stick, independent camera and simultaneous action\n";
 
   Reset();
   Send(12, Phase::kDown, 850, 350);
@@ -874,34 +901,60 @@ void OnFootAttackAlwaysAvailable() {
   std::cout << "PASS unarmed and unknown-weapon on-foot attack stays available and melee uses native Punch input\n";
 
   Reset();
-  const auto normal_jump = Control(A::kJumpClimb);
-  const auto normal_run = Control(A::kRunSprint);
-  const auto normal_enter = Control(A::kContext);
-  for (const bool melee : {true, false, true, false}) {
-    facts.melee_known = true;
-    facts.melee = melee;
-    Poll();
-    const auto jump = Control(A::kJumpClimb);
-    const auto run = Control(A::kRunSprint);
-    const auto enter = Control(A::kContext);
-    assert(std::string_view(jump.label.data()) == "JUMP");
-    assert(std::string_view(run.label.data()) == "RUN");
-    assert(std::string_view(enter.label.data()) == "ENTER");
-    assert(jump.center_x == normal_jump.center_x && jump.center_y == normal_jump.center_y);
-    assert(run.center_x == normal_run.center_x && run.center_y == normal_run.center_y);
-    assert(enter.center_x == normal_enter.center_x && enter.center_y == normal_enter.center_y);
-    for (size_t i = 0; i < g_runtime.layout.control_count; ++i) {
-      const auto& control = g_runtime.layout.controls[i];
-      const std::string_view label(control.label.data());
-      assert(!control.visible || (label != "ALT" && label != "BLOCK" && label != "KICK"));
+  facts.melee_known = facts.melee = true;
+  Poll();
+  const auto kick = Control(A::kMeleeKick);
+  const auto block = Control(A::kMeleeBlock);
+  assert(kick.pad_buttons == 0 && block.pad_buttons == 0);
+  assert(std::string_view(Control(A::kJumpClimb).label.data()) == "JUMP");
+  assert(std::string_view(Control(A::kRunSprint).label.data()) == "RUN");
+  assert(std::string_view(Control(A::kContext).label.data()) == "ENTER");
+  facts.melee = false; Poll();
+  assert(Control(A::kMeleeKick).visible && Control(A::kMeleeBlock).visible);
+  const auto prepare = [](uint32_t control, uint32_t user) {
+    PrepareControl(control, user);
+    for (const auto action : {Action::kMeleeKick, Action::kMeleeBlock}) {
+      const uint32_t address = ActionAddress(control, action);
+      StoreU8(guest, address, 0xFF);
+      StoreU8(guest, address + kActionCurrentOffset, 0xFF);
     }
-    Send(110, Phase::kDown, jump);
-    Send(110, Phase::kUp, jump);
-    assert(Freeze().buttons & rex::input::X_INPUT_GAMEPAD_X);
-    Poll();
-    assert(!(Freeze().buttons & rex::input::X_INPUT_GAMEPAD_X));
+  };
+  const auto magnitude = [](uint32_t control, Action action) {
+    return rex::input::mnk::DecodeActionMagnitude(
+        LoadU8(guest, ActionAddress(control, action)), Current(control, action));
+  };
+  const auto replay = [&] {
+    prepare(kControlA, 0); prepare(kControlOther, 1);
+    OnControlReplay(ppc, guest, kControlA, 0, facts.epoch);
+    OnControlReplay(ppc, guest, kControlOther, 0, facts.epoch);
+    assert(magnitude(kControlOther, Action::kMeleeKick) == 0);
+    assert(magnitude(kControlOther, Action::kMeleeBlock) == 0);
+  };
+  Send(110, Phase::kDown, kick); Send(110, Phase::kUp, kick);
+  assert(Freeze().buttons == 0);
+  replay();
+  assert(magnitude(kControlA, Action::kMeleeKick) == 255);
+  assert(magnitude(kControlA, Action::kMeleeBlock) == 0);
+  Poll();
+  Send(110, Phase::kDown, block);
+  assert(Freeze().buttons == 0);
+  replay();
+  assert(magnitude(kControlA, Action::kMeleeKick) == 0);
+  assert(magnitude(kControlA, Action::kMeleeBlock) == 255);
+  Poll(); Freeze(); replay();
+  assert(magnitude(kControlA, Action::kMeleeBlock) == 255);
+  Poll(); Send(110, Phase::kUp, block); Freeze(); replay();
+  assert(magnitude(kControlA, Action::kMeleeBlock) == 0);
+  Poll(); Send(110, Phase::kDown, kick); Send(110, Phase::kCancel, kick);
+  Freeze(); replay();
+  assert(magnitude(kControlA, Action::kMeleeKick) == 0);
+  g_runtime.melee_until_ns = 1;
+  Poll();
+  for (size_t i=0;i<g_runtime.layout.control_count;++i) {
+    const auto& control = g_runtime.layout.controls[i];
+    assert(!control.visible || !IsMeleeAction(control.action));
   }
-  std::cout << "PASS no misleading melee aliases; normal controls remain in place across melee transitions\n";
+  std::cout << "PASS dedicated melee records, no pad aliases, sub-poll tap, held block, cancel, user isolation and expiry\n";
 
   Reset();
   for (const bool eligible : {false, true, false}) {

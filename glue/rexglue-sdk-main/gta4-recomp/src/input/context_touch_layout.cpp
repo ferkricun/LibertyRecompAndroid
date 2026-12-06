@@ -43,7 +43,7 @@ const char* ActionIconId(TouchAction action) {
       "zoom_out", "edit_done", "edit_reset", "edit_smaller", "edit_larger", "edit_opacity",
       "edit_handedness", "edit_floating", "edit_camera_speed", "edit_aim_speed", "weapon_select", "activity_right_stick",
       "edit_vehicle_speed", "edit_flight_speed", "edit_invert_y",
-      "activity_primary", "activity_secondary",
+      "activity_primary", "activity_secondary", "melee_kick", "melee_block",
   };
   static_assert(names.size() == static_cast<size_t>(TouchAction::kCount));
   const auto index = static_cast<size_t>(action);
@@ -713,6 +713,12 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
     compact(A::kCameraCycle, "CAMERA", X_INPUT_GAMEPAD_BACK, 0, !phone);
     compact(A::kLookBehind, "LOOK BACK", X_INPUT_GAMEPAD_RIGHT_THUMB, 0, !phone);
     compact(A::kPhone, "PHONE", X_INPUT_GAMEPAD_DPAD_UP, 0, !phone);
+  }
+  if (mode == ContextTouchMode::kOnFoot && options.melee && !phone) {
+    // Distinct semantic IDs, no XInput or keyboard aliases. The touch
+    // replay merges only retail action records 62 and 63.
+    compact(A::kMeleeKick, "KICK", 0, 0);
+    compact(A::kMeleeBlock, "BLOCK", 0, 0);
   }
 
   if (options.weapon_wheel_open) {

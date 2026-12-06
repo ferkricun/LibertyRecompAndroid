@@ -54,7 +54,7 @@ enum class TouchAction : uint16_t {
   kScript, kZoomIn, kZoomOut, kEditDone, kEditReset, kEditSmaller, kEditLarger,
   kEditOpacity, kEditHandedness, kEditFloating, kEditCameraSpeed, kEditAimSpeed,
   kWeaponSelect, kActivityRightStick, kEditVehicleSpeed, kEditFlightSpeed, kEditInvertY,
-  kActivityPrimary, kActivitySecondary, kCount,
+  kActivityPrimary, kActivitySecondary, kMeleeKick, kMeleeBlock, kCount,
 };
 
 enum class ContextTouchControlKind : uint8_t {
