@@ -13,5 +13,6 @@
 --gta4_profile_native_detailed_cpu=false
 --gta4_profile_native_detailed_gpu=false
 --gta4_native_max_queued_frames=3
-# The 30 FPS guard (environment reflection rate only now) is off by default.
+# Android adaptive pass quality is enabled in the renderer by default.
+# Set --gta4_android_adaptive_quality=0 to keep all manual pass settings fixed.
 --gta4_fps_guard=0

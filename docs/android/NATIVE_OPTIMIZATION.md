@@ -499,3 +499,45 @@ and other workload differences remain possible. A larger audio queue cannot
 fix sustained production below playback demand. Compare cold and warmed runs
 at the same fixed scene, record clocks/thermal status and isolate shadows and
 reflections separately before changing renderer semantics or audio rate.
+
+## Adaptive Android renderer and quality-preserving hot-path work
+
+The device reported up to 42.8% missing audio blocks; sustained production
+starvation is the symptom, not proof of a particular CPU/GPU or thermal cause.
+Prior recorder samples identify texture preparation and frame-map lookups as
+hot. Enlarge the recent prepared-binding cache from 16 to 128 entries (1 KiB
+on ARM64) without changing its key, validity or invalidation rules. Avoid a
+second linear probe on normal frame-map insertion while preserving duplicate
+and generation semantics. Neither optimization changes selected graphics quality.
+
+Android now has an independent adaptive 30 FPS fallback, active by default
+(`gta4_android_adaptive_quality=4`; safe mode sets 0). The old `gta4_fps_guard`
+was disabled in bundled args and its steps were effectively identical. New
+levels are a per-frame overlay, never saved into user graphics settings:
+
+| Level | Environment | Water | Sun shadows |
+| --- | --- | --- | --- |
+| 0 | manual | manual | manual |
+| 1 | every 2 | manual | manual |
+| 2 | every 3 | every 2 | manual |
+| 3 | every 3 | every 2 | every 2 |
+| 4 | every 4 | every 3 | off |
+
+Manually lower/off settings are preserved. Each escalation needs 3 seconds
+of sustained smoothed frame times over 36 ms and at least 5 seconds between
+changes; level 4 requires over 45 ms at level 3. Recovery is one step after
+45 seconds at or below 34.5 ms. Long pauses reset timers. Diagnostics do not
+apply the adaptive pass overlay. This reuses existing pass-skipping logic;
+shadow reuse can lag moving shadows, and level 4 removes sun shadows. No
+change to resolution, controls, simulation, audio sample rate, or thermal
+limits. Device verification of shadow pass reuse and actual FPS is necessary.
+Use `--gta4_android_adaptive_quality=2` to disallow shadow changes, or 0 to opt
+out. Observe `android-adaptive-quality:` logcat lines while testing.
+
+Host regression (no game assets):
+```sh
+c++ -std=c++20 -Wall -Wextra -Werror -I glue/rexglue-sdk-main/src/graphics/gta4_native \\
+  glue/rexglue-sdk-main/tests/regression/android_adaptive_quality_test.cpp -o /tmp/android_adaptive_quality_test
+/tmp/android_adaptive_quality_test
+```
+Full Android build and on-device acceptance remain required.

@@ -26,6 +26,7 @@
 #include "native_texture_image_identity.h"
 #include "native_texture_upload_batch.h"
 #include "native_gpu_profile_policy.h"
+#include "android_adaptive_quality.h"
 #include "temporal/camera_math.h"
 #include "temporal/sampling.h"
 #include "../gta4_metal/temporal/draw_policy.h"
@@ -334,6 +335,11 @@ REXCVAR_DEFINE_DOUBLE(gta4_native_depth_bias_slope_scale, 1.0, "GTA IV/Graphics/
 REXCVAR_DEFINE_UINT32(gta4_native_debug_force_depth_clamp, 0, "GTA IV/Graphics/Native Renderer",
                       "Diagnostics: force depth clamp on draws without color targets (1) or all draws (2)")
     .range(0, 2);
+REXCVAR_DEFINE_UINT32(gta4_android_adaptive_quality, REX_PLATFORM_ANDROID ? 4 : 0,
+                      "GTA IV/Performance",
+                      "Android 30 FPS fallback: 0 disables; 1-4 permit progressively cheaper "
+                      "reflection/shadow updates; level 4 can disable sun shadows under severe load")
+    .range(0, 4);
 REXCVAR_DEFINE_UINT32(gta4_fps_guard, 3, "GTA IV/Performance",
                       "30 FPS guard: highest content reduction step it may take when frames miss "
                       "the 30 Hz budget (0 = off; 1-3 = environment reflection every other "
@@ -7306,7 +7312,7 @@ void Gta4NativeGraphicsSystem::FinishPresent(NativeCommand& command,
   }
   SignalGuestFrameComplete(present.device, present.submitted_frame);
   ClearNativeFrameCommands();
-  UpdateDynamicDrawDistance();
+  if (published) UpdateDynamicDrawDistance();
 }
 
 void Gta4NativeGraphicsSystem::UpdateDynamicDrawDistance() {
@@ -7316,19 +7322,31 @@ void Gta4NativeGraphicsSystem::UpdateDynamicDrawDistance() {
   // between 1.0 and the minimum every ~30 s: it now drops only while two
   // windows in a row miss the 30 Hz target clearly, in small spaced steps,
   // and climbs back once the last three seconds average near the target.
-  if (rex::cvar::GetFlagByName("gta4_dynamic_draw_distance") != "true") {
-    dynamic_draw_distance_factor_ = 1.0;
-    return;
-  }
+  const bool dynamic_distance = rex::cvar::GetFlagByName("gta4_dynamic_draw_distance") == "true";
   const uint64_t now = rex::chrono::Clock::QueryHostTickCount();
   const uint64_t frequency = rex::chrono::Clock::QueryHostTickFrequency();
   const uint64_t last = dynamic_draw_distance_last_tick_;
   dynamic_draw_distance_last_tick_ = now;
   if (!last || !frequency) return;
   const double interval_ms = double(now - last) * 1000.0 / double(frequency);
-  if (interval_ms > 250.0) return;  // Loading screens, pauses.
+  if (interval_ms > 250.0) {
+    fps_guard_slow_since_tick_ = fps_guard_fast_since_tick_ = 0;
+    return;  // Loading screens, pauses.
+  }
   dynamic_draw_distance_interval_ms_ =
       dynamic_draw_distance_interval_ms_ * 0.9 + std::min(interval_ms, 100.0) * 0.1;
+#if REX_PLATFORM_ANDROID
+  // Pass reduction is independent of the dynamic draw-distance setting.
+  UpdateFpsGuard(dynamic_draw_distance_interval_ms_, now, frequency);
+#endif
+  if (!dynamic_distance) {
+    dynamic_draw_distance_factor_ = 1.0;
+    if (dynamic_draw_distance_published_ != 1.0) {
+      rex::cvar::SetFlagByName("gta4_draw_distance_dynamic_factor", "1.0");
+      dynamic_draw_distance_published_ = 1.0;
+    }
+    return;
+  }
   double minimum = 0.7;
   try {
     minimum = std::clamp(std::stod(rex::cvar::GetFlagByName("gta4_dynamic_draw_distance_min")), 0.25, 1.0);
@@ -7356,7 +7374,9 @@ void Gta4NativeGraphicsSystem::UpdateDynamicDrawDistance() {
     }
   }
   factor = std::clamp(factor, minimum, 1.0);
+#if !REX_PLATFORM_ANDROID
   UpdateFpsGuard(dynamic_draw_distance_interval_ms_, now, frequency);
+#endif
   if (std::abs(factor - dynamic_draw_distance_published_) >= 0.0099) {
     rex::cvar::SetFlagByName("gta4_draw_distance_dynamic_factor", fmt::format("{:.3f}", factor));
     dynamic_draw_distance_published_ = factor;
@@ -7390,17 +7410,24 @@ void Gta4NativeGraphicsSystem::ApplyFpsGuardLevel(uint32_t level) {
 }
 
 void Gta4NativeGraphicsSystem::UpdateFpsGuard(double interval_ms, uint64_t now, uint64_t frequency) {
-  // Steps down after 3 s over budget (at most every 5 s) once the draw
-  // distance alone has not been enough, and back up only after 30 s with
-  // headroom, so the picture does not visibly oscillate.
+#if REX_PLATFORM_ANDROID
+  const uint32_t maximum = REXCVAR_GET(gta4_android_adaptive_quality);
+#else
   const uint32_t maximum = REXCVAR_GET(gta4_fps_guard);
+#endif
   const auto seconds_since = [&](uint64_t tick) {
     return tick ? double(now - tick) / double(frequency) : 0.0;
   };
   // Recovery counts ~29 fps as on budget: a GPU-bound scene that settles just
   // under 30 (one 50 ms frame every few seconds) otherwise never recovers
   // and keeps shadows short indefinitely.
-  if (interval_ms > 36.0) {
+  const double slow_threshold =
+#if REX_PLATFORM_ANDROID
+      fps_guard_level_ == 3 ? 45.0 : 36.0;
+#else
+      36.0;
+#endif
+  if (interval_ms > slow_threshold) {
     if (!fps_guard_slow_since_tick_) fps_guard_slow_since_tick_ = now;
     fps_guard_fast_since_tick_ = 0;
   } else if (interval_ms <= 34.5) {
@@ -7410,6 +7437,22 @@ void Gta4NativeGraphicsSystem::UpdateFpsGuard(double interval_ms, uint64_t now, 
     fps_guard_slow_since_tick_ = 0;
     fps_guard_fast_since_tick_ = 0;
   }
+#if REX_PLATFORM_ANDROID
+  // Apply an overlay to pass intervals at record time, not CVars: manual
+  // settings survive recovery, restart and safe mode.
+  const uint32_t next = AndroidNextQualityLevel(
+      fps_guard_level_, maximum, interval_ms, seconds_since(fps_guard_slow_since_tick_),
+      seconds_since(fps_guard_fast_since_tick_),
+      fps_guard_changed_tick_ ? seconds_since(fps_guard_changed_tick_) : 5.0);
+  if (next != fps_guard_level_) {
+    fps_guard_level_ = next;
+    fps_guard_changed_tick_ = now;
+    fps_guard_slow_since_tick_ = fps_guard_fast_since_tick_ = 0;
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "android-adaptive-quality: level=%u frame-ms=%.1f", next, interval_ms);
+  }
+  return;
+#else
   // A disabled guard leaves the reflection intervals to the user's settings:
   // applying its level 0 at start reset them to every frame.
   if (!maximum && (fps_guard_applied_level_ == UINT32_MAX || fps_guard_applied_level_ == 0)) {
@@ -7429,6 +7472,7 @@ void Gta4NativeGraphicsSystem::UpdateFpsGuard(double interval_ms, uint64_t now, 
     fps_guard_changed_tick_ = now;
   }
   if (fps_guard_level_ != fps_guard_applied_level_) ApplyFpsGuardLevel(fps_guard_level_);
+#endif
 }
 
 void Gta4NativeGraphicsSystem::SignalGuestFrameComplete(uint32_t device, uint32_t frame) {
@@ -19449,7 +19493,9 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
   // within a frame and published once at the end, so any earlier draw of this
   // batch is as valid a source as the previous one. Cleared wherever
   // previous_prepared_draw is.
-  std::array<const NativeCommand*, 16> prepared_draw_cache{};
+  // 1 KiB on ARM64: reduce conflict misses between recurring material draws.
+  constexpr unsigned kPreparedDrawCacheBits = 7;
+  std::array<const NativeCommand*, 1u << kPreparedDrawCacheBits> prepared_draw_cache{};
   // With the worker's signatures on both draws, equal inputs are equal
   // signatures (a 64-bit hash of the same fields the full comparison reads).
   const auto prepared_inputs_equal = [](const NativeCommand& previous, const NativeCommand& next) {
@@ -19463,7 +19509,8 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
   };
   const bool use_prepared_draw_cache = REXCVAR_GET(gta4_native_prepared_binding_cache);
   const auto prepared_draw_slot = [](const NativeCommand& draw) {
-    if (draw.texture_inputs_signature) return size_t(draw.texture_inputs_signature >> 60);
+    if (draw.texture_inputs_signature)
+      return size_t(draw.texture_inputs_signature >> (64 - kPreparedDrawCacheBits));
     uint64_t hash = uint64_t(draw.used_texture_mask) * 0x9E3779B97F4A7C15ull;
     for (uint32_t mask = draw.used_texture_mask; mask; mask &= mask - 1) {
       const uint32_t stage = uint32_t(std::countr_zero(mask));
@@ -19471,7 +19518,7 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
       hash = (hash ^ uint64_t(reinterpret_cast<uintptr_t>(draw.textures[stage].get()))) *
              0xBF58476D1CE4E5B9ull;
     }
-    return size_t(hash >> 60);
+    return size_t(hash >> (64 - kPreparedDrawCacheBits));
   };
   const bool reuse_prepared_bindings = !trace_reflections && !FireTraceConfig().enabled &&
       !EmissionTraceConfig().pipeline_full_readback && !PhoneTraceConfig().enabled &&
@@ -31115,7 +31162,18 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         PhoneTraceConfig().readbacks));
   }
   const uint32_t debug_skip_gpu_range = REXCVAR_GET(gta4_native_debug_skip_gpu_range);
-  const uint32_t water_reflection_interval = REXCVAR_GET(gta4_native_water_reflection_interval);
+  const AndroidPassIntervals requested_pass_intervals{
+      REXCVAR_GET(gta4_native_water_reflection_interval),
+      REXCVAR_GET(gta4_native_environment_reflection_interval),
+      REXCVAR_GET(gta4_native_shadow_interval)};
+  const auto effective_pass_intervals = AndroidAdaptiveIntervals(
+#if REX_PLATFORM_ANDROID
+      diagnostic_frame ? 0u : std::min(fps_guard_level_, REXCVAR_GET(gta4_android_adaptive_quality)),
+#else
+      0u,
+#endif
+      requested_pass_intervals);
+  const uint32_t water_reflection_interval = effective_pass_intervals.water;
   bool skip_water_reflection =
       water_reflection_interval > 1 && submitted_frame % water_reflection_interval != 0;
   // A13: the water reflection only feeds the scene water. Skip it in frames
@@ -31179,8 +31237,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       g_water_reflections_skipped.fetch_add(1, std::memory_order_relaxed);
     }
   }
-  const uint32_t environment_reflection_interval =
-      REXCVAR_GET(gta4_native_environment_reflection_interval);
+  const uint32_t environment_reflection_interval = effective_pass_intervals.environment;
   const uint32_t water_reflection_min_indices =
       diagnostic_frame ? 0u : REXCVAR_GET(gta4_native_water_reflection_min_indices);
   const uint32_t shadow_min_indices =
@@ -31194,7 +31251,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
   const bool environment_reflection_off = environment_reflection_interval == 0 && !diagnostic_frame;
   // The shadow pass is about half of the draws at the bridge; on skipped
   // frames its draws, clears and resolves are dropped like a reflection's.
-  const uint32_t shadow_interval = diagnostic_frame ? 1u : REXCVAR_GET(gta4_native_shadow_interval);
+  const uint32_t shadow_interval = diagnostic_frame ? 1u : effective_pass_intervals.shadows;
   const bool skip_shadows = shadow_interval > 1 && submitted_frame % shadow_interval != 0;
   const bool shadows_off = shadow_interval == 0;
   // The pass tag (kRetailWarpShadow) reaches the renderer only while the

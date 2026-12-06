@@ -129,7 +129,8 @@ inline constexpr auto kRegistry = std::to_array<Entry>({
     {"android_thermal_guard_hot_c", Kind::kSetting, "", "thermal guard start temperature"},
     {"android_thermal_guard_cool_c", Kind::kSetting, "", "thermal guard end temperature"},
     {"android_thermal_log", Kind::kDiagnostic, "", ""},
-    {"gta4_fps_guard", Kind::kGameplay, "0", "environment reflections reduced when frames run long"},
+    {"gta4_fps_guard", Kind::kGameplay, "0", "desktop environment reflections reduced when frames run long"},
+    {"gta4_android_adaptive_quality", Kind::kGameplay, "0", "Android adaptive reflection and shadow pass frequency"},
     // --- Gameplay (densities are user settings: safe mode keeps them) ---
     {"gta4_ped_density_scale", Kind::kSetting, "", "pedestrian density"},
     {"gta4_scenario_ped_density_scale", Kind::kSetting, "", "scenario pedestrian density"},

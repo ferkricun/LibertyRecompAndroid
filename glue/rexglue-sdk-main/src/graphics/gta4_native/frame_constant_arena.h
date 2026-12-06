@@ -72,17 +72,15 @@ class FrameGenerationMap {
   }
 
   InsertResult Insert(const Key& key, const Value& value) {
-    if (Value* existing = Find(key)) {
-      return {existing, false};
+    // The usual case has spare capacity. Probe once, rather than Find()
+    // followed by an identical walk to the first empty slot.
+    if (!buckets_.empty() && size_ < buckets_.size() / 2) {
+      return FindOrInsertWithoutGrowth(key, value);
     }
-    if (!EnsureInsertionCapacity()) {
-      return {};
-    }
-    Bucket* bucket = InsertWithoutGrowth(key, value);
-    if (!bucket) {
-      return {};
-    }
-    return {&bucket->value, true};
+    // Do not grow or invalidate pointers on a duplicate at the threshold.
+    if (Value* existing = Find(key)) return {existing, false};
+    if (!EnsureInsertionCapacity()) return {};
+    return FindOrInsertWithoutGrowth(key, value);
   }
 
   bool CanResetGeneration() const { return generation_ < kMaximumGeneration; }
@@ -187,6 +185,29 @@ class FrameGenerationMap {
       }
     }
     return size_ == previous_size;
+  }
+
+  InsertResult FindOrInsertWithoutGrowth(const Key& key, const Value& value) {
+    if (buckets_.empty()) return {};
+    const uint64_t hash = MixHash(hasher_(key));
+    const uint64_t wanted = (generation_ << kTagBits) | Tag(hash);
+    const size_t mask = buckets_.size() - 1;
+    size_t index = hash & mask;
+    for (size_t probe = 0; probe < buckets_.size(); ++probe) {
+      const uint64_t stamp = stamps_[index];
+      if ((stamp >> kTagBits) != generation_) {
+        Bucket& bucket = buckets_[index];
+        bucket.key = key;
+        bucket.value = value;
+        stamps_[index] = wanted;
+        ++size_;
+        return {&bucket.value, true};
+      }
+      if (stamp == wanted && equal_(buckets_[index].key, key))
+        return {&buckets_[index].value, false};
+      index = (index + 1) & mask;
+    }
+    return {};
   }
 
   Bucket* InsertWithoutGrowth(const Key& key, const Value& value) {
