@@ -76,6 +76,12 @@ bool ContextTouchHudLayoutActive() noexcept;
 // epoch == 0 selects the latest frozen poll for host adapters.
 bool GetTouchNativePadState(uint64_t epoch, TouchNativePadState* output) noexcept;
 
+// Retail type-6 button masks, scoped exclusively to the native melee
+// registration group (control + 776). Never publish as global XInput.
+constexpr uint32_t kTouchMeleeKickMask = 0x80;
+constexpr uint32_t kTouchMeleeBlockMask = 0x40;
+uint32_t GetTouchMeleeNativeMask(uint64_t epoch, uint32_t input_user) noexcept;
+
 // Called only at the original, already admitted scoped-camera zoom decoder.
 int32_t MergeTouchScopedZoom(uint64_t epoch, uint32_t input_user, uint32_t action,
                             int32_t original) noexcept;

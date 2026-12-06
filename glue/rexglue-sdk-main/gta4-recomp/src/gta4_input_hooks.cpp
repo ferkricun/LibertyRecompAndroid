@@ -2229,6 +2229,112 @@ extern "C" void sub_828CCD60(PPCContext& ctx, uint8_t* base) {
   }
 }
 
+// Native sub_822B7DD0 polls four registration groups. Its second call
+// (return PC 822B7E98) processes melee only. sub_822B6560 binds records
+// 62/63 to type 6, masks 0x80/0x40 in that group in both control schemes.
+// sub_828D3058 also writes the per-action circular history, unlike the
+// former post-replay touch injection. Temporarily merge the touch bits
+// exclusively around this native group; ordinary X/A never see them.
+extern "C" void sub_828D3058(PPCContext& ctx, uint8_t* base) {
+  using namespace gta4::input;
+  constexpr uint32_t kMeleeGroupCaller = 0x822B7E98;
+  constexpr uint32_t kMeleeGroupOffset = 776;
+  const uint32_t group = ctx.r3.u32;
+  if (!base || ctx.lr != kMeleeGroupCaller || group <= kMeleeGroupOffset ||
+      group > UINT32_MAX - 4200) {
+    __imp__sub_828D3058(ctx, base);
+    return;
+  }
+  const uint32_t control = group - kMeleeGroupOffset;
+  const uint32_t user = LoadU32(base, group + 4);
+  const auto scene = GetTouchContextSnapshot();
+  const uint32_t mask = user < kRetailControllerRecordCount &&
+      LoadU32(base, control + kControlUserIndexOffset) == user
+      ? GetTouchMeleeNativeMask(scene.epoch, user) : 0;
+  if (!mask) {
+    __imp__sub_828D3058(ctx, base);
+    return;
+  }
+
+  // Validate the generated registration, rather than guessing masks for
+  // arbitrary groups or modified retail control mappings.
+  const uint32_t count = LoadU32(base, group);
+  uint32_t registered = 0;
+  if (count <= 64) {
+    for (uint32_t i = 0; i < count; ++i) {
+      const uint32_t type = LoadU32(base, group + 8 + i * 4);
+      const uint32_t flags = LoadU32(base, group + 264 + i * 4);
+      const uint32_t record = LoadU32(base, group + 520 + i * 4);
+      if (type != 6 || flags >> 24 != 0xff) continue;
+      if (record == ActionAddress(control, Action::kMeleeKick) &&
+          (flags & 0xffffff) == kTouchMeleeKickMask) registered |= kTouchMeleeKickMask;
+      if (record == ActionAddress(control, Action::kMeleeBlock) &&
+          (flags & 0xffffff) == kTouchMeleeBlockMask) registered |= kTouchMeleeBlockMask;
+    }
+  }
+  const uint32_t admitted = mask & registered;
+  if (!admitted) {
+    if (REXCVAR_GET(gta4_touch_trace))
+      REXLOG_INFO("gta4-touch: epoch={} owner=melee-native group={:08X} registration-mismatch count={} requested={:02X}",
+                  scene.epoch, group, count, mask);
+    __imp__sub_828D3058(ctx, base);
+    return;
+  }
+
+  const uint32_t address = kRetailControllerRecordsAddress +
+      user * kRetailControllerRecordStride + kRetailControllerFlagsOffset;
+  const uint32_t original = LoadU32(base, address);
+  // The guest routine only reads this raw word. Restore it on scope exit,
+  // before the vehicle/frontend/ordinary control groups can inspect it.
+  {
+    struct RestoreRawFlags {
+      uint8_t* base;
+      uint32_t address, value;
+      ~RestoreRawFlags() { StoreU32(base, address, value); }
+    } restore{base, address, original};
+    StoreU32(base, address, original | admitted);
+    __imp__sub_828D3058(ctx, base);
+  }
+  if (REXCVAR_GET(gta4_touch_trace)) {
+    const auto decoded = [&](Action action, uint32_t offset) {
+      const uint32_t record = ActionAddress(control, action);
+      return uint32_t{rex::input::mnk::DecodeActionMagnitude(
+          LoadU8(base, record), LoadU8(base, record + offset))};
+    };
+    REXLOG_INFO("gta4-touch: epoch={} owner=melee-native control={:08X} mask={:02X} "
+                "kick={}/{} block={}/{} restored={}", scene.epoch, control, admitted,
+                decoded(Action::kMeleeKick, 2), decoded(Action::kMeleeKick, 3),
+                decoded(Action::kMeleeBlock, 2), decoded(Action::kMeleeBlock, 3),
+                LoadU32(base, address) == original);
+  }
+}
+
+// sub_823C4890 is the verified on-foot combat admission consumer. It checks
+// aim and the current/previous action bytes; observe its actual result, but
+// never force admission or bypass the title's target/animation rules.
+extern "C" void sub_823C4890(PPCContext& ctx, uint8_t* base) {
+  using namespace gta4::input;
+  const auto scene = GetTouchContextSnapshot();
+  const uint32_t mask = base && ctx.r4.u32 == scene.player_identity &&
+      REXCVAR_GET(gta4_touch_trace) ? GetTouchMeleeNativeMask(scene.epoch, scene.input_user) : 0;
+  uint32_t control = 0, aim = 0, kick = 0, block = 0;
+  if (mask) {
+    PPCContext selector{};
+    __imp__sub_821B41E8(selector, base);
+    control = selector.r3.u32;
+    if (control && LoadU32(base, control + kControlUserIndexOffset) == scene.input_user) {
+      aim = ReadActionRaw(base, control, Action::kAim);
+      kick = ReadActionRaw(base, control, Action::kMeleeKick);
+      block = ReadActionRaw(base, control, Action::kMeleeBlock);
+    }
+  }
+  __imp__sub_823C4890(ctx, base);
+  if (mask)
+    REXLOG_INFO("gta4-touch: epoch={} owner=melee-consumer control={:08X} "
+                "aim={} kick={} block={} admitted={}", scene.epoch, control,
+                aim, kick, block, ctx.r3.u32);
+}
+
 extern "C" void sub_822B7DD0(PPCContext& ctx, uint8_t* base) {
   const uint32_t control = ctx.r3.u32;
   const uint32_t caller = ctx.lr;

@@ -1392,42 +1392,17 @@ bool MergeAxis(uint8_t* base, uint32_t control, Action negative, Action positive
   return merge.changed;
 }
 
-bool MergeMeleeAction(uint8_t* base, uint32_t control, Action action, bool pressed) {
-  if (!pressed) return false;
-  const uint32_t address = ActionAddress(control, action);
-  const uint8_t current = LoadU8(base, address + kActionCurrentOffset);
-  const uint8_t merged = rex::input::mnk::MergeActionMagnitude(
-      LoadU8(base, address), current, 255);
-  if (merged != current) StoreU8(base, address + kActionCurrentOffset, merged);
-  return true;
-}
-
 void OnControlReplay(PPCContext&, uint8_t* base, uint32_t control, uint32_t, uint64_t epoch) {
   if (!rex::input::TouchControlsActive()) return;
   std::lock_guard lock(g_runtime.mutex);
   const auto scene = GetTouchContextSnapshot();
   if (g_runtime.epoch != epoch || g_runtime.frozen_epoch != epoch || !base || !control ||
-      !g_runtime.context.input_user_known || g_runtime.editor_session ||
-      !GameplayPresentationAdmittedLocked(scene) ||
+      !g_runtime.context.gameplay_allowed || !g_runtime.context.input_user_known ||
+      g_runtime.editor_session || !GameplayPresentationAdmittedLocked(scene) ||
       control > std::numeric_limits<uint32_t>::max() - kLastInputTimeOffset - sizeof(uint32_t) ||
       LoadU32(base, control + kControlUserIndexOffset) != g_runtime.context.input_user) return;
   const auto mode = g_runtime.layout.mode;
   bool changed = false;
-  const bool melee_admitted = mode == ContextTouchMode::kOnFoot &&
-      scene.base_mode == ContextTouchMode::kOnFoot && !scene.phone_visible &&
-      !g_runtime.weapon_wheel_open &&
-      (scene.gameplay_allowed || scene.activity.native_combat);
-  if (melee_admitted && (g_runtime.melee_kick || g_runtime.melee_block)) {
-    changed |= MergeMeleeAction(base, control, Action::kMeleeKick, g_runtime.melee_kick);
-    changed |= MergeMeleeAction(base, control, Action::kMeleeBlock, g_runtime.melee_block);
-    if (REXCVAR_GET(gta4_touch_trace))
-      REXLOG_INFO("gta4-touch: epoch={} owner=melee-action control={:08X} kick={} block={}",
-                  epoch, control, g_runtime.melee_kick, g_runtime.melee_block);
-  }
-  if (!g_runtime.context.gameplay_allowed) {
-    if (changed) StoreU32(base, control + kLastInputTimeOffset, LoadU32(base, kGameInputTimeAddress));
-    return;
-  }
   if (mode == ContextTouchMode::kOnFoot || mode == ContextTouchMode::kPhone) {
     changed |= MergeAxis(base, control, Action::kMoveLeft, Action::kMoveRight, g_runtime.movement_x);
     changed |= MergeAxis(base, control, Action::kMoveUp, Action::kMoveDown, g_runtime.movement_y);
@@ -1809,6 +1784,22 @@ bool GetTouchNativePadState(uint64_t epoch, TouchNativePadState* output) noexcep
       g_runtime.native_pad.epoch != g_runtime.epoch) return false;
   *output = g_runtime.native_pad;
   return true;
+}
+
+uint32_t GetTouchMeleeNativeMask(uint64_t epoch, uint32_t input_user) noexcept {
+  if (GTA4_TouchTitleInputOwned() || !rex::input::TouchControlsActive() ||
+      GamepadTouchLayoutSelected()) return 0;
+  std::lock_guard lock(g_runtime.mutex);
+  const auto scene = GetTouchContextSnapshot();
+  if (!epoch || epoch != g_runtime.epoch || epoch != g_runtime.frozen_epoch ||
+      !g_runtime.context.input_user_known || input_user != g_runtime.context.input_user ||
+      g_runtime.editor_session || g_runtime.weapon_wheel_open ||
+      g_runtime.layout.mode != ContextTouchMode::kOnFoot ||
+      scene.base_mode != ContextTouchMode::kOnFoot || scene.phone_visible ||
+      !(scene.gameplay_allowed || scene.activity.native_combat) ||
+      !GameplayPresentationAdmittedLocked(scene)) return 0;
+  return (g_runtime.melee_kick ? kTouchMeleeKickMask : 0) |
+         (g_runtime.melee_block ? kTouchMeleeBlockMask : 0);
 }
 
 int32_t MergeTouchScopedZoom(uint64_t epoch, uint32_t input_user, uint32_t action,

@@ -381,3 +381,26 @@ fixed-stick setting remains an opt-out. Map, camera gain and direction are
 unchanged. Device acceptance: move from upper/middle/lower free left points,
 look on the right while moving, and test kick and held block against a real
 opponent with lock-on. Check action traces if the animation does not respond.
+
+## Native combat-group replay after device failure
+
+Device log contained 72 late-injection traces for actions 62/63; neither move
+worked. Generated retail evidence: sub_822B6560 registers the five melee
+records in the control+776 group (type 6, kick mask 0x80, block 0x40 in both
+schemes). sub_822B7DD0 invokes sub_828D3058 for this group at return PC
+822B7E98. The group decoder reads the per-user raw word at 831C4FF8+56*user+4,
+advances previous action bytes and the optional 64-entry, eight-byte-stride
+history, and writes the history sample when a stronger button value wins.
+sub_822B7CD8 allocates that history for the melee records. The previous
+post-replay merge only wrote current, not the history. This is a concrete
+incompatibility, not yet proof that it alone caused the device symptom.
+
+Route frozen touch mask through the verified native group call, validate
+its actual type/mask/record registration and restore the raw word immediately
+after the retail call. Never publish global X/A, and remove the redundant
+late action merge. No target/animation rule is forced. sub_823C4890 reads
+aim and melee current/previous bytes and is traced separately without changing
+its result; 82163CE0 is a rising-edge predicate and 822D3230 a falling-edge
+predicate. The new logs distinguish native record delivery from admission.
+Regression tests cover mask gating, user/epoch isolation, short tap/hold/release,
+cancel and absence of late mutation. Device/build verification still required.

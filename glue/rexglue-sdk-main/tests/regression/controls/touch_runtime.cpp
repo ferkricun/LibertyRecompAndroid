@@ -911,50 +911,41 @@ void OnFootAttackAlwaysAvailable() {
   assert(std::string_view(Control(A::kContext).label.data()) == "ENTER");
   facts.melee = false; Poll();
   assert(Control(A::kMeleeKick).visible && Control(A::kMeleeBlock).visible);
-  const auto prepare = [](uint32_t control, uint32_t user) {
-    PrepareControl(control, user);
-    for (const auto action : {Action::kMeleeKick, Action::kMeleeBlock}) {
-      const uint32_t address = ActionAddress(control, action);
-      StoreU8(guest, address, 0xFF);
-      StoreU8(guest, address + kActionCurrentOffset, 0xFF);
-    }
-  };
-  const auto magnitude = [](uint32_t control, Action action) {
-    return rex::input::mnk::DecodeActionMagnitude(
-        LoadU8(guest, ActionAddress(control, action)), Current(control, action));
-  };
-  const auto replay = [&] {
-    prepare(kControlA, 0); prepare(kControlOther, 1);
-    OnControlReplay(ppc, guest, kControlA, 0, facts.epoch);
-    OnControlReplay(ppc, guest, kControlOther, 0, facts.epoch);
-    assert(magnitude(kControlOther, Action::kMeleeKick) == 0);
-    assert(magnitude(kControlOther, Action::kMeleeBlock) == 0);
-  };
   Send(110, Phase::kDown, kick); Send(110, Phase::kUp, kick);
   assert(Freeze().buttons == 0);
-  replay();
-  assert(magnitude(kControlA, Action::kMeleeKick) == 255);
-  assert(magnitude(kControlA, Action::kMeleeBlock) == 0);
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == kTouchMeleeKickMask);
+  assert(GetTouchMeleeNativeMask(facts.epoch, 1) == 0);
+  assert(GetTouchMeleeNativeMask(facts.epoch + 1, 0) == 0);
+  PrepareControl(kControlA, 0);
+  for (const auto action : {Action::kMeleeKick, Action::kMeleeBlock}) {
+    const uint32_t address = ActionAddress(kControlA, action);
+    StoreU8(guest, address, 0);
+    StoreU8(guest, address + kActionCurrentOffset, 0);
+  }
+  OnControlReplay(ppc, guest, kControlA, 0, facts.epoch);
+  assert(Current(kControlA, Action::kMeleeKick) == 0);
+  assert(Current(kControlA, Action::kMeleeBlock) == 0);
   Poll();
   Send(110, Phase::kDown, block);
   assert(Freeze().buttons == 0);
-  replay();
-  assert(magnitude(kControlA, Action::kMeleeKick) == 0);
-  assert(magnitude(kControlA, Action::kMeleeBlock) == 255);
-  Poll(); Freeze(); replay();
-  assert(magnitude(kControlA, Action::kMeleeBlock) == 255);
-  Poll(); Send(110, Phase::kUp, block); Freeze(); replay();
-  assert(magnitude(kControlA, Action::kMeleeBlock) == 0);
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == kTouchMeleeBlockMask);
+  title_owned = true;
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == 0);
+  title_owned = false;
+  Poll(); Freeze();
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == kTouchMeleeBlockMask);
+  Poll(); Send(110, Phase::kUp, block); Freeze();
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == 0);
   Poll(); Send(110, Phase::kDown, kick); Send(110, Phase::kCancel, kick);
-  Freeze(); replay();
-  assert(magnitude(kControlA, Action::kMeleeKick) == 0);
+  Freeze();
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == 0);
   g_runtime.melee_until_ns = 1;
   Poll();
   for (size_t i=0;i<g_runtime.layout.control_count;++i) {
     const auto& control = g_runtime.layout.controls[i];
     assert(!control.visible || !IsMeleeAction(control.action));
   }
-  std::cout << "PASS dedicated melee records, no pad aliases, sub-poll tap, held block, cancel, user isolation and expiry\n";
+  std::cout << "PASS melee native group masks, no global pad or late-record aliases, sub-poll tap, held block, cancel, user isolation and expiry\n";
 
   Reset();
   for (const bool eligible : {false, true, false}) {
