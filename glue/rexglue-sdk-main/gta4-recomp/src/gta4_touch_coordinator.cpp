@@ -769,8 +769,11 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
   }
 
   if (map_active) {
-    g_replay.map_x = g_map_stick_x;
-    g_replay.map_y = g_map_stick_y;
+    const auto pan = gta4::input::ResolveTouchMapPan(
+        {g_replay.map_x, g_replay.map_y},
+        {g_map_stick_x, g_map_stick_y}, g_map_gesture.active());
+    g_replay.map_x = pan.horizontal;
+    g_replay.map_y = pan.vertical;
   } else {
     ResetMapStick();
   }
