@@ -17,6 +17,12 @@ jobs:
       - name: Check shell syntax
         run: |
           for script in os/android/scripts/*.sh; do bash -n "$script"; done
+      - name: Native frontend input regression
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I glue/rexglue-sdk-main/gta4-recomp/src \
+            glue/rexglue-sdk-main/tests/regression/native_frontend_input_test.cpp \
+            -o /tmp/native_frontend_input_test
+          /tmp/native_frontend_input_test
       - name: Check restricted manifest
         run: |
           python3 - <<'PY'
