@@ -54,6 +54,11 @@ constexpr uint32_t kMapZoomMaximum = 5;
 
 constexpr uint32_t kFrontendChannel = 0;
 constexpr uint32_t kFrontendChannelTableAddress = 0x82CC7BD0;
+// Retail channel 0 stores a widget slot, not a widget pointer. The map
+// consumer resolves this slot through the same table as sub_8229C478.
+constexpr uint32_t kPrimaryFrontendWidgetSlotAddress = 0x82BFA10C;
+constexpr uint32_t kFrontendWidgetAllocatedTableAddress = 0x82CC7BDC;
+constexpr uint32_t kFrontendWidgetActiveOffset = 3109;
 constexpr uint32_t kFrontendHudCaller = 0x8229E7C0;
 constexpr uint32_t kFrontendRowVisibleOffset = 2944;
 constexpr uint32_t kFrontendRowSelectableOffset = 2964;
@@ -615,6 +620,41 @@ bool FrontendReplayCurrent(uint8_t* base, uint64_t epoch) noexcept {
                                          LoadU32(base, kPauseMenuTransitionAddress)));
 }
 
+// Called on the guest input thread after navigation arbitration, before
+// publishing this poll's map actions. Do not simulate SELECT: that action
+// has unrelated frontend and waypoint semantics. Use retail's own widget
+// activation helper (the gate tested by sub_82252488).
+void ActivateTouchMapWidget(PPCContext& context, uint8_t* base, uint64_t epoch,
+                            bool map_admitted) {
+  if (!base || !map_admitted || !g_replay.map_active ||
+      !g_replay.frontend_scope.pause_menu || !FrontendReplayCurrent(base, epoch) ||
+      !g_replay.actions.WantsMapInteraction() ||
+      !rex::input::TouchPointerInputActive() || !rex::input::TouchControlsActive() ||
+      GTA4_TouchTitleInputOwned() || gta4::input::ContextTouchEditorCapturesInput() ||
+      rex::input::GamepadTouchLayoutSelected()) return;
+  const uint32_t slot = LoadU32(base, kPrimaryFrontendWidgetSlotAddress);
+  if (!gta4::touch::ValidMapWidgetSlot(slot)) return;
+  const bool allocated = LoadU8(base, kFrontendWidgetAllocatedTableAddress + slot) != 0;
+  if (!allocated) return;
+  const uint32_t object = LoadU32(base, kFrontendChannelTableAddress + slot * sizeof(uint32_t));
+  if (!object || object > UINT32_MAX - kFrontendWidgetActiveOffset) return;
+  const bool active = LoadU8(base, object + kFrontendWidgetActiveOffset) != 0;
+  if (!gta4::touch::ShouldActivateMapWidget(map_admitted, true, g_replay.actions,
+                                           slot, allocated, object, active)) return;
+
+  PPCContext nested = context;
+  nested.r3.u32 = slot;
+  __imp__sub_8229C478(nested, base);
+  const bool observed = LoadU8(base, object + kFrontendWidgetActiveOffset) != 0;
+  if (REXCVAR_GET(gta4_touch_trace)) {
+    REXLOG_INFO(
+        "gta4-touch: epoch={} owner=map-activation slot={} widget={:08X} "
+        "active={}->{} pan={}/{} zoom={} accept={}",
+        epoch, slot, object, active, observed, g_replay.actions.map_x,
+        g_replay.actions.map_y, g_replay.actions.zoom_steps, g_replay.actions.accept);
+  }
+}
+
 void ApplyMapZoom(uint8_t* base, uint64_t epoch) noexcept {
   if (!g_replay.actions.zoom_steps || !g_replay.map_active) {
     return;
@@ -820,6 +860,7 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
       ResetTransactions();
     }
   }
+  ActivateTouchMapWidget(context, base, epoch, direct_tabs && screen == kMapScreen);
   ApplyMapZoom(base, epoch);
   if (context_controls_active) {
     g_context_controls_were_active = true;
