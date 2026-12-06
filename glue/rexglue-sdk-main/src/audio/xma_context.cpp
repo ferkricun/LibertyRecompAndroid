@@ -17,6 +17,7 @@
 #include <rex/audio/xma/decoder.h>
 #include <rex/audio/xma/helpers.h>
 #include "xma_decoder_lifecycle.h"
+#include "xma_packet_copy.h"
 #include <rex/dbg.h>
 #include <rex/logging.h>
 #include <rex/memory/ring_buffer.h>
@@ -588,8 +589,6 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
 
   uint8_t* current_input_buffer = GetCurrentInputBuffer(data);
 
-  input_buffer_.fill(0);
-
   if (!data->output_buffer_block_count) {
     REXAPU_ERROR("XmaContext {}: Error - Received 0 for output_buffer_block_count!", id());
     data->error_status = 4;
@@ -658,7 +657,8 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
   const uint32_t next_packet_index = packet_index + packet_to_skip;
 
   // Frame header split across packet boundary.
-  if (packet_info.current_frame_size_ == 0) {
+  const bool assembled_split_header = packet_info.current_frame_size_ == 0;
+  if (assembled_split_header) {
     const uint8_t* next_packet = GetNextPacket(data, next_packet_index, current_input_packet_count);
     if (!next_packet) {
       SwapInputBuffer(data);
@@ -692,37 +692,47 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
     return;
   }
 
-  if (packet_info.isLastFrameInPacket()) {
-    if (stream.BitsRemaining() < packet_info.current_frame_size_) {
+  static_assert(kDecoderPadding >= AV_INPUT_BUFFER_PADDING_SIZE);
+  uint32_t padding_start = relative_offset & 7;
+  if (packet_info.current_frame_size_ >= kBitsPerFrameHeader &&
+      packet_info.current_frame_size_ <= kBitsPerPacket - relative_offset &&
+      CopyResidentXmaFrame(std::span<const uint8_t>(packet, kBytesPerPacket),
+                           relative_offset, packet_info.current_frame_size_,
+                           xma_frame_, AV_INPUT_BUFFER_PADDING_SIZE)) {
+    // All required bits are in the current packet. The helper copies only
+    // those bytes and clears the decoder padding, including dirty reuse.
+  } else {
+    // Keep the previous split-frame behavior, including zero-filled missing
+    // second-packet data for malformed/non-last frames. A split header has
+    // already overwritten both halves and must not be cleared here.
+    if (!assembled_split_header) input_buffer_.fill(0);
+    if (packet_info.isLastFrameInPacket() &&
+        stream.BitsRemaining() < packet_info.current_frame_size_) {
       const uint8_t* next_packet =
           GetNextPacket(data, next_packet_index, current_input_packet_count);
       if (!next_packet) {
         data->error_status = 4;
         return;
       }
-      std::memcpy(input_buffer_.data() + kBytesPerPacketData, next_packet + kBytesPerPacketHeader,
-                  kBytesPerPacketData);
+      std::memcpy(input_buffer_.data() + kBytesPerPacketData,
+                  next_packet + kBytesPerPacketHeader, kBytesPerPacketData);
     }
+    std::memcpy(input_buffer_.data(), packet + kBytesPerPacketHeader, kBytesPerPacketData);
+    stream = BitStream(input_buffer_.data(), (kBitsPerPacket - kBitsPerPacketHeader) * 2);
+    stream.SetOffset(relative_offset - kBitsPerPacketHeader);
+    if (packet_info.current_frame_size_ < kBitsPerFrameHeader ||
+        packet_info.current_frame_size_ > stream.BitsRemaining()) {
+      data->error_status = 4;
+      handoff::Record("xma-error", id_, {packet_info.current_frame_size_,
+                      stream.BitsRemaining()}, "frame-exceeds-assembled-packets");
+      return;
+    }
+    xma_frame_.fill(0);
+    padding_start = static_cast<uint8_t>(
+        stream.Copy(xma_frame_.data() + 1, packet_info.current_frame_size_));
   }
-
-  std::memcpy(input_buffer_.data(), packet + kBytesPerPacketHeader, kBytesPerPacketData);
-
-  stream = BitStream(input_buffer_.data(), (kBitsPerPacket - kBitsPerPacketHeader) * 2);
-  stream.SetOffset(relative_offset - kBitsPerPacketHeader);
-  if (packet_info.current_frame_size_ < kBitsPerFrameHeader ||
-      packet_info.current_frame_size_ > stream.BitsRemaining()) {
-    data->error_status = 4;
-    handoff::Record("xma-error", id_, {packet_info.current_frame_size_,
-                    stream.BitsRemaining()}, "frame-exceeds-assembled-packets");
-    return;
-  }
-
-  xma_frame_.fill(0);
-
-  const uint32_t padding_start =
-      static_cast<uint8_t>(stream.Copy(xma_frame_.data() + 1, packet_info.current_frame_size_));
-
-  raw_frame_.fill(0);
+  // ConvertFrame writes every sample that can be consumed after a successful
+  // decode; failed decodes do not publish a new PCM frame.
 
   const uint64_t handoff_decode_start=handoff::Enabled()?handoff::Clock():0;
   if (PrepareDecoder(data->sample_rate, bool(data->is_stereo)) < 0) {

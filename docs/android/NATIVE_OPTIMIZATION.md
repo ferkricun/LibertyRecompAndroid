@@ -614,3 +614,29 @@ Compare existing audio health reports, CPU frame capture and audio handoff
 trace if needed; do not enable verbose touch traces during benchmarking.
 The wait-any change is shared by POSIX hosts and needs threading regression
 coverage and an Android build.
+
+## XMA resident packet fast path
+
+The existing ARM64 PCM conversion is already vectorized. For ordinary frames
+contained in one XMA packet, avoid clearing the two-packet scratch buffer,
+copying an entire 2044-byte packet, and clearing the entire FFmpeg packet
+buffer. Copy only the frame's occupied bytes, mask its boundary bits, and
+zero the exact FFmpeg-required padding. Retain the previous split-frame
+assembly and cursor/loop logic. Allocate 64 additional bytes for decoder
+padding and assert against the bundled FFmpeg requirement. Successful PCM
+conversion overwrites every sample subsequently exposed to the guest, so
+remove the redundant full PCM scratch clear on every decode (stream reset
+still clears buffers). No change to codec, PCM conversion, rate, channels,
+voice count or timing policy.
+
+Host isolated test (bitwise comparison against a per-bit reference, dirty
+buffer reuse, packet ends, invalid bounds and padding):
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I glue/rexglue-sdk-main/src/audio \
+  glue/rexglue-sdk-main/tests/regression/xma_packet_copy_test.cpp \
+  -o /tmp/xma_packet_copy_test && /tmp/xma_packet_copy_test
+```
+The isolated test passed on the host; native FFmpeg integration, split-frame
+and real audio playback still require Android build/device validation.
+This is a memory traffic reduction, not a demonstrated FPS gain.
