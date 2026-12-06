@@ -210,8 +210,8 @@ void MovementCameraAndReplay() {
   Send(11, Phase::kMove, 1150, 350);
   Send(11, Phase::kMove, 850 + kCameraStep, 350);
   Send(11, Phase::kUp, 850 + kCameraStep, 350);
-  assert(Freeze().right_x == 0 && g_runtime.look_x == kCameraUnits);
-  assert(Freeze().right_x == 0 && g_runtime.look_x == kCameraUnits);
+  assert(Freeze().right_x == NativeAxis(kCameraUnits) && g_runtime.look_x == kCameraUnits);
+  assert(Freeze().right_x == NativeAxis(kCameraUnits) && g_runtime.look_x == kCameraUnits);
   PrepareControl(kControlA, 0);
   PrepareControl(kControlB, 0);
   PrepareControl(kControlOther, 1);
@@ -223,9 +223,33 @@ void MovementCameraAndReplay() {
   assert(Current(kControlA, Action::kLookRight) == Current(kControlB, Action::kLookRight));
   assert(Current(kControlOther, Action::kLookRight) == 127);
   assert(LoadU32(guest, kControlA + kLastInputTimeOffset) == 1234);
-  Poll(); Freeze();
-  assert(g_runtime.look_x == 0);
-  std::cout << "PASS camera sums before quantization; Up survives once; replay covers same-user objects\n";
+  Poll(); const auto neutral = Freeze();
+  assert(g_runtime.look_x == 0 && neutral.right_x == 0 && neutral.right_y == 0);
+  std::cout << "PASS camera sums before quantization; native right stick and replay cover same-user objects\n";
+
+  // The left lower screen formerly belonged to an invisible floating-stick
+  // region. A free point there must now own camera, even with floating on.
+  for (const auto mode : {ContextTouchMode::kOnFoot, ContextTouchMode::kVehicleAutomobile}) {
+    Reset(mode);
+    assert(g_runtime.preferences.floating_stick);
+    const auto stick = Control(A::kMove);
+    Send(17, Phase::kDown, stick);
+    Send(17, Phase::kMove, stick.center_x + stick.radius * 0.5f, stick.center_y);
+    const auto action = Control(mode == ContextTouchMode::kOnFoot ? A::kFire : A::kAccelerate);
+    Send(18, Phase::kDown, action);
+    Send(19, Phase::kDown, 350, 500);
+    assert(g_runtime.pointers.at(19).control.kind == ContextTouchControlKind::kLookSurface);
+    Send(19, Phase::kMove, 350 + kCameraStep, 500 + kCameraStep);
+    const auto simultaneous = Freeze();
+    assert(simultaneous.left_x > 0 && simultaneous.right_x > 0 && simultaneous.right_y < 0);
+    assert(simultaneous.right_trigger == 255 ||
+           (simultaneous.buttons & rex::input::X_INPUT_GAMEPAD_B));
+    Poll();
+    Send(19, Phase::kUp, 350 + kCameraStep, 500 + kCameraStep);
+    const auto released = Freeze();
+    assert(released.left_x > 0 && released.right_x == 0 && released.right_y == 0);
+  }
+  std::cout << "PASS lower-left free space supports camera with simultaneous stick and action\n";
 
   Reset();
   Send(12, Phase::kDown, 850, 350);
@@ -299,8 +323,10 @@ void VehiclePhoneAndComposite() {
   const auto onfoot_fire = Control(A::kFire);
   Send(23, Phase::kDown, onfoot_fire);
   Send(23, Phase::kMove, onfoot_fire.center_x + kCameraStep, onfoot_fire.center_y);
-  assert(Freeze().right_trigger == 255 && g_runtime.look_x != 0);
-  std::cout << "PASS Fire-origin drag retains Fire while contributing relative aim\n";
+  const auto fire_only = Freeze();
+  assert(fire_only.right_trigger == 255 && g_runtime.look_x == 0 &&
+         fire_only.right_x == 0 && fire_only.right_y == 0);
+  std::cout << "PASS Fire-origin drag retains Fire without acquiring camera\n";
 }
 
 void ScopePinchAndNativeHook() {
@@ -816,19 +842,18 @@ void OnFootAttackAlwaysAvailable() {
   std::cout << "PASS unarmed and unknown-weapon on-foot attack stays available and melee uses native Punch input\n";
 
   Reset();
-  assert(!Control(A::kContext, false).visible);
-  facts.can_enter_vehicle = true;
-  Poll();
-  const auto enter = Control(A::kContext);
-  assert(std::string_view(enter.label.data()) == "ENTER");
-  Send(110, Phase::kDown, enter);
-  Send(110, Phase::kUp, enter);
-  assert(Freeze().buttons & rex::input::X_INPUT_GAMEPAD_Y);
-  facts.can_enter_vehicle = false;
-  Poll();
-  assert(!Control(A::kContext, false).visible);
-  assert(!(Freeze().buttons & rex::input::X_INPUT_GAMEPAD_Y));
-  std::cout << "PASS native vehicle eligibility shows Enter and emits one native Y tap\n";
+  for (const bool eligible : {false, true, false}) {
+    facts.can_enter_vehicle = eligible;
+    Poll();
+    const auto enter = Control(A::kContext);
+    assert(std::string_view(enter.label.data()) == "ENTER");
+    Send(110, Phase::kDown, enter);
+    Send(110, Phase::kUp, enter);
+    assert(Freeze().buttons & rex::input::X_INPUT_GAMEPAD_Y);
+    Poll();
+    assert(!(Freeze().buttons & rex::input::X_INPUT_GAMEPAD_Y));
+  }
+  std::cout << "PASS Enter stays accessible across eligibility changes and emits one native Y tap\n";
 }
 
 void BetweenPollSuspension() {

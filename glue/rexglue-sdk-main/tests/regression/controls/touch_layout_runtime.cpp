@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
               for (const auto action : {TouchAction::kRunSprint, TouchAction::kJumpClimb,
                    TouchAction::kAim, TouchAction::kWeaponWheel, TouchAction::kCameraCycle,
                    TouchAction::kLookBehind, TouchAction::kPhone}) require_action(action);
-              if (options.can_enter_vehicle || options.editing) require_action(TouchAction::kContext);
+              require_action(TouchAction::kContext);
               if (!options.melee) {
                 require_action(TouchAction::kCover);
                 require_action(TouchAction::kCrouch);
@@ -223,7 +223,7 @@ int main(int argc, char** argv) {
       attack|=c.action==TouchAction::kFire && c.trigger_side==2;
       enter|=c.action==TouchAction::kContext;
     }
-    assert(attack&&!enter);
+    assert(attack&&enter);
     options.can_enter_vehicle=true;
     const auto nearby=BuildContextTouchLayout(ContextTouchMode::kOnFoot,v,{},options);
     bool enter_nearby=false;
@@ -231,7 +231,28 @@ int main(int argc, char** argv) {
       enter_nearby|=nearby.controls[i].visible && nearby.controls[i].action==TouchAction::kContext;
     assert(enter_nearby);
   }
-  std::cout<<"PASS on-foot Attack stays available armed or unarmed and Enter requires native eligibility\n";
+  std::cout<<"PASS on-foot Attack and Enter stay available armed or unarmed without eligibility gating\n";
+
+  // Camera covers the entire logical surface, including the area outside
+  // safe insets used for placing circular controls.
+  auto inset=View(1280,720);
+  inset.safe_x=40; inset.safe_y=20;
+  inset.safe_width=1200; inset.safe_height=680;
+  for (const bool contextual : {false,true}) {
+    const auto full=BuildContextTouchLayout(ContextTouchMode::kOnFoot,inset,{},
+                                           {.contextual=contextual});
+    bool found=false;
+    for(size_t i=0;i<full.control_count;++i) {
+      const auto& c=full.controls[i];
+      if(c.kind!=ContextTouchControlKind::kLookSurface || !c.visible) continue;
+      found=true;
+      assert(ContextTouchControlContains(c,inset,1,1));
+      assert(ContextTouchControlContains(c,inset,1,719));
+      assert(ContextTouchControlContains(c,inset,1279,1));
+      assert(ContextTouchControlContains(c,inset,1279,719));
+    }
+    assert(found);
+  }
 
   options={.contextual=true,.phone_visible=true};
   const auto phone=BuildContextTouchLayout(ContextTouchMode::kVehicleAutomobile,v,{},options);

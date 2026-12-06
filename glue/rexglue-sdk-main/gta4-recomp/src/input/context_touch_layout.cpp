@@ -127,12 +127,18 @@ void AddCircle(ContextTouchLayout& layout, ContextTouchControlKind kind, rex::ui
 }
 
 void AddLookSurface(ContextTouchLayout& layout, const ContextTouchViewport& viewport) {
+  // Safe-area insets constrain button placement, not camera gestures.
+  // Pointer coordinates are host-logical or guest-output coordinates.
+  const float width = viewport.host_space ? viewport.logical_width : viewport.output_width;
+  const float height = viewport.host_space ? viewport.logical_height : viewport.output_height;
   ContextTouchControl control{
       .kind = ContextTouchControlKind::kLookSurface,
-      .minimum_x = viewport.safe_x + viewport.safe_width * 0.30f,
-      .minimum_y = viewport.safe_y,
-      .maximum_x = viewport.safe_x + viewport.safe_width,
-      .maximum_y = viewport.safe_y + viewport.safe_height,
+      .minimum_x = 0.0f,
+      .minimum_y = 0.0f,
+      .maximum_x = std::max(viewport.safe_x + viewport.safe_width,
+                            std::isfinite(width) ? width : 0.0f),
+      .maximum_y = std::max(viewport.safe_y + viewport.safe_height,
+                            std::isfinite(height) ? height : 0.0f),
   };
   AddControl(layout, control);
 }
@@ -207,14 +213,8 @@ ContextTouchLayout BuildContextTouchLayout(
         ButtonDescription{rex::ui::VirtualKey::kQ, "COVER"},
         ButtonDescription{rex::ui::VirtualKey::kUp, "PHONE"},
     };
-    std::array<ButtonDescription, buttons.size()> available{};
-    size_t available_count = 0;
-    for (const auto& button : buttons) {
-      if (button.key == rex::ui::VirtualKey::kF && !options.can_enter_vehicle && !options.editing) continue;
-      available[available_count++] = button;
-    }
-    AddButtonGrid(layout, std::span(available).first(available_count), right, bottom, padding,
-                  button_radius, button_gap);
+    // Keep Enter accessible; the retail interaction decides whether entry is legal.
+    AddButtonGrid(layout, buttons, right, bottom, padding, button_radius, button_gap);
     AddLookSurface(layout, viewport);
   } else if (mode == ContextTouchMode::kVehicleAutomobile ||
              mode == ContextTouchMode::kVehicleBike || mode == ContextTouchMode::kVehicleBoat) {
@@ -451,8 +451,9 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       hidden(A::kAim, "AIM", 0, 1, V::kRButton);
       hidden(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, V::kShift);
       hidden(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, V::kSpace);
-      if (!options.melee && !options.phone_visible && mode == ContextTouchMode::kOnFoot &&
-          (options.can_enter_vehicle || options.editing)) {
+      // The native preferred-vehicle query can be conservative or temporarily
+      // empty. Do not hide the only way to request the game's normal Y action.
+      if (!options.melee && !options.phone_visible && mode == ContextTouchMode::kOnFoot) {
         primary(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0, 4, V::kF);
       }
       hidden(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0, V::kF);
@@ -491,7 +492,6 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       AddLookSurface(layout, viewport);
       auto& camera = layout.controls[layout.control_count - 1];
       camera.action = A::kCamera;
-      camera.minimum_x = viewport.safe_x;
     }
   }
 
@@ -661,7 +661,7 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
   const bool phone = options.phone_visible || mode == ContextTouchMode::kPhone;
   if (on_foot) {
     compact(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0,
-            !options.melee && (options.can_enter_vehicle || options.editing) && !phone,
+            !options.melee && !phone,
             K::kNativeButton, V::kF);
     compact(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, !phone, K::kNativeButton, V::kShift);
     compact(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, !phone, K::kNativeButton, V::kSpace);

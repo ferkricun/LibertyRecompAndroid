@@ -280,8 +280,8 @@ bool IsStick(const ContextTouchControl& control) {
 }
 
 bool IsCamera(const ContextTouchControl& control) {
-  return control.kind == ContextTouchControlKind::kLookSurface ||
-         control.action == TouchAction::kFire || control.action == TouchAction::kVehicleFire;
+  // The origin determines ownership: buttons never become camera gestures.
+  return control.kind == ContextTouchControlKind::kLookSurface;
 }
 
 bool SameControlIdentity(const ContextTouchControl& a, const ContextTouchControl& b) {
@@ -750,6 +750,14 @@ size_t FindControlLocked(float x, float y) {
     const auto& c = layout.controls[i];
     if (c.visible && c.kind == ContextTouchControlKind::kActivitySurface && PointInside(c, x, y)) return i;
   }
+  // After visible controls and activity regions, the full-screen look
+  // surface wins. A floating movement stick may float from its visible
+  // circle, but must not silently reserve half the gameplay screen.
+  for (size_t i = 0; i < layout.control_count; ++i) {
+    if (layout.controls[i].visible &&
+        layout.controls[i].kind == ContextTouchControlKind::kLookSurface &&
+        PointInside(layout.controls[i], x, y)) return i;
+  }
   const auto& v = layout.viewport;
   if (!g_runtime.editing && g_runtime.preferences.floating_stick &&
       x >= v.safe_x && x <= v.safe_x + v.safe_width &&
@@ -760,11 +768,6 @@ size_t FindControlLocked(float x, float y) {
       if (layout.controls[i].visible &&
           layout.controls[i].kind == ContextTouchControlKind::kMovementStick) return i;
     }
-  }
-  for (size_t i = 0; i < layout.control_count; ++i) {
-    if (layout.controls[i].visible &&
-        layout.controls[i].kind == ContextTouchControlKind::kLookSurface &&
-        PointInside(layout.controls[i], x, y)) return i;
   }
   return layout.control_count;
 }
@@ -1256,10 +1259,29 @@ void FreezeLocked(uint64_t epoch) {
     if (!g_runtime.context.activity.valid || g_runtime.context.activity.native_combat) {
       pad.left_x = NativeAxis(g_runtime.movement_x);
       pad.left_y = NativeAxis(-g_runtime.movement_y);
-      pad.right_x = NativeAxis(g_runtime.right_x);
-      pad.right_y = NativeAxis(-g_runtime.right_y);
+      // Ordinary touch-look used to reach only action-record replay. Feed
+      // the retail XInput right stick as well, so camera modes that read
+      // native axes directly can consume the same frozen relative sample.
+      // Retain the script/physical-stick-shaped axes in their own modes.
+      const auto mode = g_runtime.layout.mode;
+      const bool gameplay_look = mode == ContextTouchMode::kOnFoot ||
+          mode == ContextTouchMode::kPhone || IsVehicle(mode);
+      const bool right_stick_owned = std::any_of(g_runtime.pointers.begin(),
+          g_runtime.pointers.end(), [](const auto& item) {
+            return !item.second.editing &&
+                item.second.control.kind == ContextTouchControlKind::kRightStick;
+          });
+      const bool use_look = gameplay_look && !right_stick_owned;
+      pad.right_x = NativeAxis(use_look ? g_runtime.look_x : g_runtime.right_x);
+      pad.right_y = NativeAxis(use_look ? -g_runtime.look_y : -g_runtime.right_y);
     }
     MergeWeaponSelectionLocked(pad, epoch);
+  }
+  if (REXCVAR_GET(gta4_touch_trace) && (g_runtime.look_x || g_runtime.look_y)) {
+    REXLOG_INFO("gta4-touch: epoch={} owner=gameplay-camera mode={} delta={:.3f},{:.3f} "
+                "look={}/{} native-right={}/{} active={}", epoch,
+                static_cast<uint32_t>(g_runtime.layout.mode), dx, dy,
+                g_runtime.look_x, g_runtime.look_y, pad.right_x, pad.right_y, pad.active);
   }
   g_runtime.native_pad = pad;
 }

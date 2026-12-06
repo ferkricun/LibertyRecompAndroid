@@ -293,3 +293,29 @@ unrelated controller cursor selection. No missions are started or game state
 changed beyond the native GPS waypoint. Log map-pin-target and snapped/blip
 fields for device validation. Full Android build and visual confirmation of
 both free pin calibration and icon snapping remain required.
+
+## Gameplay touch camera and vehicle entry follow-up
+
+The contextual camera now owns every free point of the display after visible
+buttons, sticks, native HUD actions and activity surfaces are resolved. Safe
+insets constrain button placement only. Floating movement retains its original
+down position within the visible stick, but no longer steals free gameplay
+space. Button-origin gestures do not acquire camera; a separate finger can
+look while movement, aim or fire is held. Camera samples are frozen per input
+poll and published to the native right stick as well as the existing bounded
+signed-action merge. There is no change to pause-map gestures, scoped pinch,
+physical-controller routing or script activity stick semantics.
+
+On-foot Enter remains visible outside phone/melee/modal contexts even when
+the preferred-vehicle query is false. Pressing it issues the normal native Y
+button; the title still decides whether and how entry is possible.
+
+Hardware acceptance: with the contextual layout, drag on both sides and in
+all four free screen quadrants; walk/steer with one finger and look with
+another, then add Fire/Aim with a third. Verify horizontal and vertical
+camera response on foot and in vehicles, neutral camera after release or
+cancel, and no look motion from a button-origin drag. Approach parked and
+occupied vehicles from different angles and check Enter invokes the normal
+retail action. With trace enabled, filter logcat for owner=gameplay-camera to
+compare quantized samples with published right-stick values. Verify map and
+cutscene controls remain unchanged.
