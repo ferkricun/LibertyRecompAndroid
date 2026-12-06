@@ -129,6 +129,7 @@ struct ReplaySnapshot {
   std::optional<gta4::touch::MapCoordinate> screen_tap;
   std::optional<gta4::touch::MapCoordinate> direct_delta, direct_waypoint;
   bool direct_applied = false;
+  bool clear_waypoint = false;
   bool frontend_active = false;
   bool map_active = false;
   bool context_controls_active = false;
@@ -185,7 +186,6 @@ VirtualKeySnapshot g_virtual_keys;
 gta4::touch::FrontendTransaction g_frontend_transaction;
 gta4::touch::TapTransaction g_minimap_transaction;
 gta4::touch::TapTransaction g_navigation_transaction;
-gta4::touch::FrontendNavigation g_navigation_action = gta4::touch::FrontendNavigation::kResume;
 uint32_t g_navigation_tab_target = 0;
 std::atomic<uint32_t> g_touch_pause_screen{0};
 uint64_t g_hud_presentation_revision = 0;
@@ -202,6 +202,7 @@ void ClearDirectMapRequest() noexcept {
   g_replay.screen_tap.reset();
   g_replay.direct_delta.reset();
   g_replay.direct_waypoint.reset();
+  g_replay.clear_waypoint = false;
 }
 bool g_context_controls_were_active = false;
 std::atomic<bool> g_title_input_owned{false};
@@ -409,12 +410,15 @@ void AccumulateMapOutput(const MapGestureOutput& output,
       g_replay.screen_delta.x = std::clamp(g_replay.screen_delta.x + dx, -1.0, 1.0);
       g_replay.screen_delta.y = std::clamp(g_replay.screen_delta.y + dy, -1.0, 1.0);
     }
-    if (output.waypoint) {
+    if (output.waypoint || output.clear_waypoint) {
       const auto point = NormalizedPoint(event);
-      if (point.x >= 0 && point.x <= 1 &&
-          point.y > gta4::touch::kPauseHeaderHeight &&
-          point.y < gta4::touch::kMapCanvasBottom) {
-        g_replay.screen_tap = gta4::touch::MapCoordinate{point.x, point.y};
+      if (gta4::touch::MapCanvasContains(point)) {
+        if (output.clear_waypoint) {
+          g_replay.screen_tap.reset();
+          g_replay.clear_waypoint = true;
+        } else if (!g_replay.clear_waypoint) {
+          g_replay.screen_tap = gta4::touch::MapCoordinate{point.x, point.y};
+        }
       }
     }
   }
@@ -440,13 +444,12 @@ bool ProcessNavigationEvent(const AbsolutePointerEvent& event, uint32_t screen, 
         return true;
       }
     }
-    for (const auto action : {Navigation::kResume, Navigation::kMarker}) {
-      const auto bounds = gta4::touch::PauseHeaderActionBounds(action, direct_tabs ? screen : 0);
-      if (!bounds.contains(point)) continue;
+    const auto resume = gta4::touch::PauseHeaderActionBounds(Navigation::kResume,
+                                                             direct_tabs ? screen : 0);
+    if (resume.contains(point)) {
       if (g_navigation_transaction.Begin(event.pointer_id, event.generation, screen, point,
-                                         1.0f, 1.0f, bounds)) {
+                                         1.0f, 1.0f, resume)) {
         g_navigation_tab_target = 0;
-        g_navigation_action = action;
       }
       return true;
     }
@@ -462,8 +465,7 @@ bool ProcessNavigationEvent(const AbsolutePointerEvent& event, uint32_t screen, 
       if (g_navigation_tab_target) {
         if (g_navigation_tab_target != screen) g_replay.actions.RequestTab(g_navigation_tab_target);
       } else {
-        g_replay.actions.pause |= g_navigation_action == Navigation::kResume;
-        g_replay.actions.accept |= g_navigation_action == Navigation::kMarker;
+        g_replay.actions.pause = true;
       }
     }
   } else {
@@ -477,14 +479,15 @@ void ProcessMapEvent(const AbsolutePointerEvent& event, uint64_t epoch) {
   const Point point{event.x, event.y};
   switch (event.phase) {
     case AbsolutePointerPhase::kDown:
+      if (!gta4::touch::MapCanvasContains(NormalizedPoint(event))) return;
       output = g_map_gesture.Down(event.pointer_id, event.generation, point, event.output_width,
-                                  event.output_height);
+                                  event.output_height, event.timestamp_ns);
       break;
     case AbsolutePointerPhase::kMove:
       output = g_map_gesture.Move(event.pointer_id, event.generation, point);
       break;
     case AbsolutePointerPhase::kUp:
-      output = g_map_gesture.Up(event.pointer_id, event.generation, point);
+      output = g_map_gesture.Up(event.pointer_id, event.generation, point, event.timestamp_ns);
       break;
     case AbsolutePointerPhase::kCancel:
       output = g_map_gesture.Cancel(event.pointer_id, event.generation);
@@ -496,10 +499,11 @@ void ProcessMapEvent(const AbsolutePointerEvent& event, uint64_t epoch) {
     REXLOG_INFO(
         "gta4-touch: epoch={} event={} pointer={} generation={} owner=map phase={} "
         "pointer-pan={:.7g},{:.7g} zoom-steps={} pinch={} "
-        "waypoint={} cancelled={}",
+        "waypoint={} clear={} cancelled={} touch={:.5f},{:.5f}",
         epoch, event.sequence, event.pointer_id, event.generation,
         static_cast<uint32_t>(event.phase), output.pan_x, output.pan_y,
-        output.zoom_steps, output.pinch, output.waypoint, output.cancelled);
+        output.zoom_steps, output.pinch, output.waypoint, output.clear_waypoint, output.cancelled,
+        NormalizedPoint(event).x, NormalizedPoint(event).y);
   }
 }
 
@@ -659,6 +663,12 @@ void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
     return;
   }
   const bool pan = g_replay.screen_delta.x != 0 || g_replay.screen_delta.y != 0;
+  if (pan) g_replay.clear_waypoint = false;
+  if (g_replay.clear_waypoint) {
+    g_replay.actions.CancelMap();
+    ResetMapPan();
+    return; // no projection needed to clear a waypoint
+  }
   if (!pan && !g_replay.screen_tap) return;
   MapProjectionSnapshot snapshot;
   {
@@ -672,21 +682,30 @@ void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
       std::isfinite(zoom) && zoom > 0 && snapshot.zoom > 0 &&
       std::abs(zoom-snapshot.zoom) <= std::max(1.0f, zoom*0.03f) && bounds.has_value();
   if (fresh && pan) {
-    const auto delta = snapshot.projection.Delta(g_replay.screen_delta);
+    const auto delta = snapshot.projection.AlignDisplayedMap().Delta(g_replay.screen_delta);
     if (gta4::touch::BoundedMapWorld(delta)) g_replay.direct_delta = delta;
   } else if (fresh && g_replay.screen_tap) {
-    // Absolute touch uses a frame whose camera center still matches the game.
-    // Never fall back to PIN/Accept at the wrong position.
-    const double x=LoadFloat(base,kMapCenter), y=LoadFloat(base,kMapCenter+4);
-    if (std::hypot(x-snapshot.camera.x,y-snapshot.camera.y)<=std::max(1.0,double(zoom)*0.001)) {
-      const auto point = snapshot.projection.WorldAt(*g_replay.screen_tap);
-      if (bounds->Contains(point)) g_replay.direct_waypoint = point;
+    // Compare the rendered projection itself, not just camera globals,
+    // which the title may have advanced to the next frame.
+    const gta4::touch::MapCoordinate camera{LoadFloat(base,kMapCenter),LoadFloat(base,kMapCenter+4)};
+    const auto aligned = snapshot.projection.AlignDisplayedMap();
+    const auto point = aligned.WorldAt(*g_replay.screen_tap);
+    const bool camera_matches = aligned.MatchesCamera(camera, zoom);
+    if (camera_matches && bounds->Contains(point)) g_replay.direct_waypoint = point;
+    if (REXCVAR_GET(gta4_touch_trace)) {
+      const auto center=aligned.WorldAt({0.5,0.5});
+      REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-calibration touch={},{} camera={},{} projected-center={},{} world={},{} matched={} in-bounds={} basis-x={},{} basis-y={},{}",
+                  epoch,g_replay.screen_tap->x,g_replay.screen_tap->y,camera.x,camera.y,
+                  center.x,center.y,point.x,point.y,camera_matches,bounds->Contains(point),
+                  aligned.along_x.x,aligned.along_x.y,aligned.along_y.x,aligned.along_y.y);
     }
   }
   if (g_replay.direct_delta) {
     // The native controller is not also driven by the same touch.
     g_replay.actions.map_x = g_replay.actions.map_y = 0;
   } else if (pan) {
+    // Retail's controller-axis fallback has its own directional convention.
+    // Do not change that path based on the observed projection reflection.
     g_replay.actions.map_x = gta4::touch::MapFallbackAxis(g_replay.actions.map_x);
     g_replay.actions.map_y = gta4::touch::MapFallbackAxis(g_replay.actions.map_y);
   }
@@ -916,7 +935,7 @@ void GTA4_TouchConsumePoll(PPCContext& context, uint8_t* base, uint64_t epoch) {
     g_replay.actions.map_x = pan[0];
     g_replay.actions.map_y = pan[1];
     if (g_replay.actions.accept) {
-      // Explicit PIN wins over simultaneous canvas contacts, not over tabs/exit.
+      // Native accept must not combine with simultaneous canvas gestures.
       g_replay.actions.CancelMap();
       g_map_gesture.Reset();
       ResetMapPan();
@@ -958,8 +977,19 @@ void GTA4_TouchEnsureMapWidgetActive(PPCContext& context, uint8_t* base, uint64_
       gta4::input::GamepadTouchLayoutSelected() || g_replay.actions.accept ||
       g_replay.actions.pause || g_replay.actions.tab_target ||
       g_replay.actions.conflicting_tabs) return;
-  if (!g_replay.direct_delta && !g_replay.direct_waypoint) return;
+  if (!g_replay.direct_delta && !g_replay.direct_waypoint && !g_replay.clear_waypoint) return;
   g_replay.direct_applied = true;
+  if (g_replay.clear_waypoint) {
+    const uint32_t before = LoadU32(base,kMapWaypointHandle);
+    if (before) {
+      PPCContext nested = context;
+      __imp__sub_8224F9D0(nested,base);
+    }
+    if (REXCVAR_GET(gta4_touch_trace))
+      REXLOG_INFO("gta4-touch: epoch={} owner=map-clear-pin handle={:08X}->{:08X}",
+                  epoch,before,LoadU32(base,kMapWaypointHandle));
+    return;
+  }
   const auto bounds = ReadMapBounds(base);
   if (!bounds) return;
   if (g_replay.direct_delta) {
@@ -989,15 +1019,16 @@ void GTA4_TouchEnsureMapWidgetActive(PPCContext& context, uint8_t* base, uint64_
     nested.f2.f64 = point.y;
     __imp__sub_8224F8A8(nested,base);
     if (REXCVAR_GET(gta4_touch_trace))
-      REXLOG_INFO("gta4-touch: epoch={} owner=map-direct-pin world={},{} handle={:08X}->{:08X}",
-                  epoch,point.x,point.y,before,LoadU32(base,kMapWaypointHandle));
+      REXLOG_INFO("gta4-touch: epoch={} owner=map-direct-pin touch={},{} world={},{} handle={:08X}->{:08X}",
+                  epoch,g_replay.screen_tap->x,g_replay.screen_tap->y,point.x,point.y,
+                  before,LoadU32(base,kMapWaypointHandle));
   }
 }
 
 bool GTA4_TouchMapPanPending(uint64_t epoch) noexcept {
   return g_replay.epoch == epoch && g_replay.map_active &&
       (g_replay.actions.map_x || g_replay.actions.map_y ||
-       g_replay.direct_delta || g_replay.direct_waypoint);
+       g_replay.direct_delta || g_replay.direct_waypoint || g_replay.clear_waypoint);
 }
 
 uint32_t GTA4_TouchPauseScreen() noexcept {
@@ -1337,6 +1368,8 @@ extern "C" void sub_82333CD0(PPCContext& context, uint8_t* base) {
   if (batch.count != batch.points.size()) return;
   batch.count=0;
   const auto projection=gta4::touch::MapProjection::Fit(batch.points);
+  // A one-frame camera lag must not discard useful drag scale. The strict
+  // center check is applied only to absolute waypoint placement.
   if (!projection) return;
   bool trace=false;
   {

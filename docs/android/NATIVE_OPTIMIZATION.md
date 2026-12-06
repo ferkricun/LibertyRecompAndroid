@@ -226,3 +226,28 @@ dead-band-compensated fallback, while a tap cannot place an inaccurate pin.
 Device verification must check owner=map-projection, owner=map-direct-pan and
 owner=map-direct-pin logs; their actual on-screen correspondence and native
 Android build have not been established by the isolated policy regression.
+
+
+## Device follow-up: horizontal alignment, waypoint gesture and menu polish
+
+The device trace shows negative X and Y inverse bases (e.g. epoch 158:
+-13645.129 and -5564.675); user validation confirms that only horizontal drag
+is reversed. Align the captured projection by reflecting its X axis about the
+output midpoint when the X basis is negative. Use the same aligned transform
+for both drag and waypoint placement, without renormalizing the already
+output-normalized vertex coordinates. This is a device-informed calibration
+hypothesis, pending visual confirmation. Reject absolute pin placement if the projected center no longer matches camera
+globals (allow the small authored Y offset observed in the trace). Do not discard
+the relative drag scale due to a one-frame camera lag. Record normalized touch positions with waypoint logs.
+
+PIN is removed from the header and its hit-testing. Tap the map to place or
+replace a waypoint; hold still for 650 ms and release to clear it through the
+original removal routine, without needing a projection. Drag and pinch never
+clear a waypoint. The eight header cells keep stable geometry; a continuous
+black background, larger text, amber underline and compact Resume replace the
+large tab tiles. The map footer replaces the old controller prompts with a
+touch gesture hint. No change to physical controller input.
+
+Hardware verification: left/right and vertical motion, tap known streets on
+both sides of the map at several zoom levels, hold to clear, confirm no marker
+from drag/pinch, verify tabs and Resume. Full native build remains necessary.

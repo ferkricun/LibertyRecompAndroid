@@ -37,6 +37,30 @@ struct MapProjection {
     return {origin_world.x + delta.x, origin_world.y + delta.y};
   }
 
+  // Retail projected X is mirrored relative to the displayed map on Android.
+  // Device trace confirms the negative X basis and the reversed drag; Y
+  // already follows the finger. Reflect about the output midpoint, not
+  // about a guessed map rectangle. Keep the same transform for pan and tap.
+  [[nodiscard]] MapProjection AlignDisplayedMap() const noexcept {
+    auto aligned = *this;
+    if (along_x.x < 0) {
+      aligned.origin_screen.x = 1.0 - origin_screen.x;
+      aligned.along_x.x = -along_x.x;
+      aligned.along_x.y = -along_x.y;
+    }
+    return aligned;
+  }
+
+  [[nodiscard]] bool MatchesCamera(MapCoordinate camera, double zoom) const noexcept {
+    if (!BoundedMapWorld(camera) || !std::isfinite(zoom) || zoom <= 0) return false;
+    const auto center = WorldAt({0.5, 0.5});
+    // Actual device traces have a small authored Y offset, proportional to
+    // zoom, but a stale camera matrix can be hundreds of units away.
+    return FiniteMapCoordinate(center) &&
+           std::abs(center.x-camera.x) <= std::max(1.0, zoom*0.0005) &&
+           std::abs(center.y-camera.y) <= std::max(1.5, zoom*0.002);
+  }
+
   // Four points from the same tile/view. Use the most stable triangle and
   // independently verify the fourth; reject perspective/degenerate/stale data.
   [[nodiscard]] static std::optional<MapProjection> Fit(

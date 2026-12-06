@@ -100,15 +100,17 @@ int main() {
   const auto marker = PauseHeaderActionBounds(N::kMarker, 3);
   const auto resume_map = PauseHeaderActionBounds(N::kResume, 3);
   const auto resume_other = PauseHeaderActionBounds(N::kResume, 4);
-  assert(marker.valid() && resume_map.valid() && resume_other.valid());
+  assert(!marker.valid() && resume_map.valid() && resume_other.valid());
   assert(!PauseHeaderActionBounds(N::kMarker, 4).valid());
   assert(!PauseHeaderActionBounds(N::kPrevious, 3).valid());
-  assert(marker.right == resume_map.left && marker.left == resume_other.left);
+  assert(resume_map.left == resume_other.left && resume_map.right == resume_other.right);
+  assert(!MapCanvasContains({0.5f,0.1f}) && !MapCanvasContains({0.5f,0.9f}));
+  assert(MapCanvasContains({0.5f,0.5f}));
   assert(!marker.contains({0.83f, 0.78f}) && !resume_map.contains({0.95f, 0.92f}));
   for (uint32_t target : gta4::frontend_menu::policy::kPauseTabScreens) {
     const auto bounds = PauseTabBounds(target);
     assert(bounds.top == 0.0f && bounds.bottom == kPauseHeaderHeight);
-    assert(bounds.right < marker.left);
+    assert(bounds.right < resume_map.left);
   }
 
   // Jitter cannot activate/pan the map. Threshold crossing includes full travel.
@@ -152,6 +154,18 @@ int main() {
   assert(output.pinch && output.zoom_steps == 1 && !output.waypoint);
   output = gesture.Up(10, 12, {120, 100});
   assert(output.pinch && !output.waypoint && output.pan_x == 0);
+
+  // Long stationary hold clears, never creates a waypoint. Pan/pinch
+  // must not be classified as a hold even when they last longer.
+  assert(gesture.Down(12,13,{100,300},1280,720,1000000000ull).consumed);
+  output=gesture.Up(12,13,{102,303},1700000000ull);
+  assert(output.clear_waypoint && !output.waypoint && !gesture.active());
+  assert(gesture.Down(13,14,{100,300},1280,720,2000000000ull).consumed);
+  output=gesture.Up(13,14,{130,300},2800000000ull);
+  assert(!output.clear_waypoint && !output.waypoint && output.pan_x==30);
+  assert(gesture.Down(14,15,{100,300},1280,720,3000000000ull).consumed);
+  output=gesture.Up(14,15,{102,300},3100000000ull);
+  assert(output.waypoint && !output.clear_waypoint);
 
   FrontendActions direct{.map_x = 60, .map_y = 40, .zoom_steps = 2,
                          .accept = true, .previous = true};
@@ -250,6 +264,21 @@ int main() {
   assert(std::abs(center.x-600)<1e-6 && std::abs(center.y-300)<1e-6);
   const auto shift=projection->Delta({0.4,0.05});
   assert(std::abs(shift.x-1000)<1e-6 && std::abs(shift.y)<1e-6);
+  // Reproduce the negative horizontal and vertical basis seen on Z Flip 6.
+  const MapProjection native_projection{
+      .origin_world={200,550},.origin_screen={0.5,0.5},
+      .along_x={-13645.129,0},.along_y={0,-5564.675}};
+  const auto displayed=native_projection.AlignDisplayedMap();
+  assert(displayed.WorldAt({0.5,0.5}).x==200);
+  assert(displayed.WorldAt({0.75,0.5}).x>200);
+  assert(displayed.WorldAt({0.25,0.5}).x<200);
+  assert(displayed.Delta({0,0.1}).y==native_projection.Delta({0,0.1}).y);
+  assert(displayed.Delta({0.1,0}).x==-native_projection.Delta({0.1,0}).x);
+  assert(displayed.MatchesCamera({200,555},6540));
+  assert(!displayed.MatchesCamera({260,555},6540));
+  assert(!displayed.MatchesCamera({200,650},6540));
+  const auto once=displayed.AlignDisplayedMap();
+  assert(once.along_x.x==displayed.along_x.x);
   auto invalid_samples=samples;
   invalid_samples[3].screen.x+=0.1;
   assert(!MapProjection::Fit(invalid_samples));

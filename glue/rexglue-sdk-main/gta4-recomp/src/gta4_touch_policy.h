@@ -280,6 +280,7 @@ struct MapGestureOutput {
   float pan_y = 0.0f;
   int32_t zoom_steps = 0;
   bool waypoint = false;
+  bool clear_waypoint = false;
   bool pinch = false;
   bool consumed = false;
   bool cancelled = false;
@@ -288,7 +289,8 @@ struct MapGestureOutput {
 class MapGesture {
  public:
   MapGestureOutput Down(uint64_t pointer_id, uint64_t generation, Point point,
-                        float output_width, float output_height) noexcept {
+                        float output_width, float output_height,
+                        uint64_t timestamp_ns = 0) noexcept {
     MapGestureOutput output;
     if (!ValidPoint(point) || !ValidOutput(output_width, output_height)) {
       return output;
@@ -309,7 +311,8 @@ class MapGesture {
     if (!contact) {
       return output;
     }
-    *contact = {.point = point, .start = point, .pointer_id = pointer_id, .active = true};
+    *contact = {.point = point, .start = point, .pointer_id = pointer_id,
+                .down_ns = timestamp_ns, .active = true};
     ++contact_count_;
     output.consumed = true;
     if (contact_count_ == contacts_.size()) {
@@ -361,7 +364,8 @@ class MapGesture {
     return output;
   }
 
-  MapGestureOutput Up(uint64_t pointer_id, uint64_t generation, Point point) noexcept {
+  MapGestureOutput Up(uint64_t pointer_id, uint64_t generation, Point point,
+                      uint64_t timestamp_ns = 0) noexcept {
     MapGestureOutput output;
     Contact* contact = Find(pointer_id);
     if (!contact) {
@@ -374,10 +378,13 @@ class MapGesture {
     }
     // Android may coalesce final movement into ACTION_UP, including pinch.
     output = Move(pointer_id, generation, point);
-    const bool waypoint = contact_count_ == 1 && !ever_pinched_ && !contact->moved;
+    const bool tap = contact_count_ == 1 && !ever_pinched_ && !contact->moved;
+    const bool held = tap && contact->down_ns && timestamp_ns >= contact->down_ns &&
+                      timestamp_ns - contact->down_ns >= 650000000ull;
     contact->active = false;
     --contact_count_;
-    output.waypoint = waypoint;
+    output.waypoint = tap && !held;
+    output.clear_waypoint = held;
     if (!contact_count_) {
       Reset();
     } else {
@@ -425,6 +432,7 @@ class MapGesture {
     Point point{};
     Point start{};
     uint64_t pointer_id = 0;
+    uint64_t down_ns = 0;
     bool active = false;
     bool moved = false;
   };

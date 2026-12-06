@@ -111,44 +111,69 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
     if (scene.map && pause_screen != gta4::frontend_menu::policy::kPauseTabScreens.front())
       return false;
     auto* draw = ImGui::GetForegroundDrawList();
-    auto draw_cell = [&](gta4::touch::Rect b, const char* label, bool selected, bool action) {
+    constexpr ImU32 amber = IM_COL32(238, 176, 50, 255);
+    auto* font = ImGui::GetFont();
+    // One continuous black header covers the retail glyphs. The active
+    // section has a restrained underline, rather than a large gray block.
+    const float header_bottom = y + gta4::touch::kPauseHeaderHeight * h;
+    const float text_y = y + gta4::touch::kPauseHeaderHeight * h * 0.51f;
+    const auto draw_cell = [&](gta4::touch::Rect b, const char* label,
+                               bool selected, bool action) {
       if (!b.valid()) return;
-      const ImVec2 lo(x + b.left * w, y + b.top * h);
-      const ImVec2 hi(x + b.right * w, y + b.bottom * h);
-      if (selected || action) {
-        draw->AddRectFilled(lo, hi, selected ? IM_COL32(43, 49, 55, 255)
-                                             : IM_COL32(25, 29, 33, 255));
-      }
-      if (selected) {
-        const float underline = std::max(2.0f, (hi.y - lo.y) * 0.045f);
-        draw->AddRectFilled(ImVec2(lo.x, hi.y - underline), hi, IM_COL32(239, 176, 45, 255));
-      }
-      auto* font = ImGui::GetFont();
-      float size = std::min(ImGui::GetFontSize() * 1.70f, (hi.y - lo.y) * 0.32f);
-      const float available = (hi.x - lo.x) * 0.86f;
+      const float left = x + b.left*w, right = x + b.right*w;
+      const float width = right-left;
+      float size = std::min(ImGui::GetFontSize()*1.85f, h*0.052f);
+      const float available = width*0.82f;
       auto extent = font->CalcTextSizeA(size, 10000.0f, 0.0f, label);
-      if (extent.x > available && extent.x > 0.0f) {
-        size *= available / extent.x;
+      if (extent.x > available && extent.x > 0) {
+        size *= available/extent.x;
         extent = font->CalcTextSizeA(size, 10000.0f, 0.0f, label);
       }
-      draw->AddText(font, size, ImVec2((lo.x + hi.x - extent.x) * 0.5f,
-                                      (lo.y + hi.y - extent.y) * 0.5f),
-                    selected ? IM_COL32(239, 176, 45, 255) :
-                        action ? IM_COL32_WHITE : IM_COL32(205, 209, 214, 255), label);
+      const float center_x = (left+right)*0.5f;
+      const float center_y = pause_screen ? text_y : (y+header_bottom)*0.5f;
+      if (action) {
+        const float pad_x = width*0.07f, pad_y = size*0.43f;
+        const ImVec2 lo(left+pad_x, center_y-size*0.5f-pad_y);
+        const ImVec2 hi(right-pad_x, center_y+size*0.5f+pad_y);
+        draw->AddRectFilled(lo, hi, IM_COL32(26, 27, 28, 255), 5.0f);
+        draw->AddRect(lo, hi, IM_COL32(100, 96, 88, 255), 5.0f);
+      }
+      draw->AddText(font,size,ImVec2(center_x-extent.x*0.5f,center_y-extent.y*0.5f),
+                    selected ? amber : IM_COL32(224,224,220,255),label);
+      if (selected) {
+        const float half = std::min(width*0.36f, extent.x*0.5f+width*0.08f);
+        const float line_y = center_y + size*0.83f;
+        draw->AddRectFilled(ImVec2(center_x-half,line_y),
+                            ImVec2(center_x+half,line_y+std::max(2.0f,h*0.004f)),amber);
+      }
     };
     if (pause_screen) {
-      draw->AddRectFilled(ImVec2(x, y),
-                          ImVec2(x + w, y + gta4::touch::kPauseHeaderHeight * h),
-                          IM_COL32(12, 15, 18, 255));
+      draw->AddRectFilled(ImVec2(x,y),ImVec2(x+w,header_bottom),IM_COL32(5,5,5,255));
+      draw->AddLine(ImVec2(x,header_bottom-1),ImVec2(x+w,header_bottom-1),
+                    IM_COL32(65,65,63,255),1.0f);
       const auto& screens = gta4::frontend_menu::policy::kPauseTabScreens;
-      for (size_t i = 0; i < screens.size(); ++i) {
+      for (size_t i=0;i<screens.size();++i) {
         draw_cell(gta4::touch::PauseTabBounds(screens[i]),
-                  gta4::touch::kPauseTabLabels[i], screens[i] == pause_screen, false);
+                  gta4::touch::kPauseTabLabels[i],screens[i]==pause_screen,false);
+      }
+      if (scene.map) {
+        // Replace only the old controller prompts on the right; retain the
+        // native date/time/money on the left and the map itself.
+        draw->AddRectFilled(ImVec2(x+w*0.42f,y+h*0.825f),
+                            ImVec2(x+w,y+h),IM_COL32(0,0,0,255));
+        const char* hint="Tap: waypoint   |   Hold: clear   |   Pinch: zoom";
+        float size=std::min(ImGui::GetFontSize()*1.25f,h*0.031f);
+        auto extent=font->CalcTextSizeA(size,10000.0f,0.0f,hint);
+        if (extent.x>w*0.54f && extent.x>0) {
+          size*=w*0.54f/extent.x;
+          extent=font->CalcTextSizeA(size,10000.0f,0.0f,hint);
+        }
+        draw->AddText(font,size,ImVec2(x+w*0.975f-extent.x,y+h*0.9f-extent.y*0.5f),
+                      IM_COL32(169,169,165,255),hint);
       }
     }
     using N = gta4::touch::FrontendNavigation;
-    draw_cell(gta4::touch::PauseHeaderActionBounds(N::kMarker, pause_screen), "PIN", false, true);
-    draw_cell(gta4::touch::PauseHeaderActionBounds(N::kResume, pause_screen), "RESUME", false, true);
+    draw_cell(gta4::touch::PauseHeaderActionBounds(N::kResume,pause_screen),"Resume",false,true);
     return true;
   };
   const bool navigation_visible = draw_navigation();

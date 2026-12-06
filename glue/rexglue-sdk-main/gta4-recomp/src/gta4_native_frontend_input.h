@@ -26,14 +26,14 @@ struct FrontendInputScope {
 // wins over tab switching; a single tab request wins over map/row actions.
 // Opposite tab requests cancel one another.
 // Shared output-space geometry for the only visible pause navigation strip.
-// Seven tabs stay fixed; PIN is map-only and RESUME uses the last slot(s).
+// Seven tabs and RESUME stay fixed on every pause page. Map gestures own waypoints.
 // Retail TOP_position_of_top_line defaults to 0.192; cover the old title
 // glyphs and the divider, not just the upper 13% of the image.
 inline constexpr float kPauseHeaderHeight = 0.20f;
 inline constexpr float kMapCanvasBottom = 0.81f;
-inline constexpr float kPauseHeaderSlots = 9.0f;
+inline constexpr float kPauseHeaderSlots = 8.0f;
 inline constexpr std::array<const char*, 7> kPauseTabLabels{
-    "MAP", "BRIEF", "STATS", "CONTROLS", "AUDIO", "DISPLAY", "GAME"};
+    "Map", "Brief", "Stats", "Controls", "Audio", "Display", "Game"};
 
 inline Rect PauseTabBounds(uint32_t screen) noexcept {
   const auto& screens = frontend_menu::policy::kPauseTabScreens;
@@ -55,11 +55,8 @@ inline uint32_t HitPauseTab(Point point) noexcept {
 
 inline Rect PauseHeaderActionBounds(FrontendNavigation action,
                                    uint32_t pause_screen) noexcept {
-  const bool map = pause_screen == frontend_menu::policy::kPauseTabScreens.front();
-  if (action == FrontendNavigation::kMarker && map)
-    return {7.0f / kPauseHeaderSlots, 0.0f, 8.0f / kPauseHeaderSlots, kPauseHeaderHeight};
   if (action == FrontendNavigation::kResume) {
-    const float left = pause_screen ? (map ? 8.0f : 7.0f) / kPauseHeaderSlots : 0.82f;
+    const float left = pause_screen ? 7.0f / kPauseHeaderSlots : 0.82f;
     return {left, 0.0f, 1.0f, kPauseHeaderHeight};
   }
   return {};
@@ -67,6 +64,10 @@ inline Rect PauseHeaderActionBounds(FrontendNavigation action,
 
 inline bool PauseHeaderContains(Point point) noexcept {
   return Rect{0.0f, 0.0f, 1.0f, kPauseHeaderHeight}.contains(point);
+}
+
+inline bool MapCanvasContains(Point point) noexcept {
+  return Rect{0.0f, kPauseHeaderHeight, 1.0f, kMapCanvasBottom}.contains(point);
 }
 
 struct FrontendActions {
