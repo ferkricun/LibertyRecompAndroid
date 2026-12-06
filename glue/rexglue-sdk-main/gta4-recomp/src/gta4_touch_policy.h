@@ -280,6 +280,7 @@ struct MapGestureOutput {
   float pan_y = 0.0f;
   int32_t zoom_steps = 0;
   bool waypoint = false;
+  bool pinch = false;
   bool consumed = false;
   bool cancelled = false;
 };
@@ -315,6 +316,7 @@ class MapGesture {
       ever_pinched_ = true;
       suppress_single_contact_ = true;
       pinch_reference_ = ContactDistance();
+      output.pinch = true;
     }
     return output;
   }
@@ -333,7 +335,9 @@ class MapGesture {
     const Point previous = contact->point;
     contact->point = point;
     output.consumed = true;
+    const bool was_moved = contact->moved;
     UpdateTravel(*contact);
+    output.pinch = ever_pinched_;
     if (contact_count_ == contacts_.size()) {
       const float distance = ContactDistance();
       if (std::isfinite(distance) && pinch_step_ > 0.0f) {
@@ -348,9 +352,11 @@ class MapGesture {
       }
       return output;
     }
-    if (!suppress_single_contact_) {
-      output.pan_x = point.x - previous.x;
-      output.pan_y = point.y - previous.y;
+    if (!suppress_single_contact_ && contact->moved) {
+      // Ignore tap jitter; preserve initial displacement on threshold crossing.
+      const Point origin = was_moved ? previous : contact->start;
+      output.pan_x = point.x - origin.x;
+      output.pan_y = point.y - origin.y;
     }
     return output;
   }
@@ -366,16 +372,8 @@ class MapGesture {
       output.cancelled = true;
       return output;
     }
-    const Point previous = contact->point;
-    contact->point = point;
-    UpdateTravel(*contact);
-    output.consumed = true;
-    // Android may coalesce the final movement into ACTION_UP. Preserve it
-    // without turning a tap or the trailing finger of a pinch into a drag.
-    if (contact_count_ == 1 && !suppress_single_contact_ && contact->moved) {
-      output.pan_x = point.x - previous.x;
-      output.pan_y = point.y - previous.y;
-    }
+    // Android may coalesce final movement into ACTION_UP, including pinch.
+    output = Move(pointer_id, generation, point);
     const bool waypoint = contact_count_ == 1 && !ever_pinched_ && !contact->moved;
     contact->active = false;
     --contact_count_;
@@ -479,6 +477,39 @@ class MapGesture {
   float pinch_reference_ = 0.0f;
   bool ever_pinched_ = false;
   bool suppress_single_contact_ = false;
+};
+
+// Retain sub-unit motion across polls without creating motion on idle polls.
+// Saturation discards excess rather than accumulating a post-release backlog.
+class MapPanAccumulator {
+ public:
+  void Add(float dx, float dy, float width, float height) noexcept {
+    x_ = AddAxis(x_, dx, width);
+    y_ = AddAxis(y_, dy, height);
+  }
+
+  [[nodiscard]] std::array<int32_t, 2> Take(bool gesture_active) noexcept {
+    const auto x = static_cast<int32_t>(x_);
+    const auto y = static_cast<int32_t>(y_);
+    if (gesture_active) {
+      x_ -= float(x);
+      y_ -= float(y);
+    } else {
+      Reset();
+    }
+    return {x, y};
+  }
+
+  void Reset() noexcept { x_ = y_ = 0.0f; }
+
+ private:
+  static float AddAxis(float total, float delta, float extent) noexcept {
+    if (!std::isfinite(delta) || !std::isfinite(extent) || extent <= 0.0f) return total;
+    const double scaled = double(delta) * 1020.0 / double(extent);
+    return static_cast<float>(std::clamp(double(total) + scaled, -255.0, 255.0));
+  }
+  float x_ = 0.0f;
+  float y_ = 0.0f;
 };
 
 [[nodiscard]] inline int32_t ScaleMapPan(float delta, float output_extent) noexcept {

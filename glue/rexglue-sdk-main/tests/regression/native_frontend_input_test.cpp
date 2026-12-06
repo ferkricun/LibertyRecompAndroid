@@ -92,6 +92,65 @@ int main() {
   assert(!PauseTabBounds(1).valid());
   assert(HitPauseTab({0.5f, 0.5f}) == 0);
   assert(HitPauseTab({0.95f, 0.92f}) == 0);
+  assert(HitPauseTab({0.5f, 0.92f}) == 0);
+  assert(PauseHeaderContains({0.0f, 0.05f}));
+  assert(!PauseHeaderContains({0.5f, 0.5f}));
+  using N = FrontendNavigation;
+  const auto marker = PauseHeaderActionBounds(N::kMarker, 3);
+  const auto resume_map = PauseHeaderActionBounds(N::kResume, 3);
+  const auto resume_other = PauseHeaderActionBounds(N::kResume, 4);
+  assert(marker.valid() && resume_map.valid() && resume_other.valid());
+  assert(!PauseHeaderActionBounds(N::kMarker, 4).valid());
+  assert(!PauseHeaderActionBounds(N::kPrevious, 3).valid());
+  assert(marker.right == resume_map.left && marker.left == resume_other.left);
+  assert(!marker.contains({0.83f, 0.78f}) && !resume_map.contains({0.95f, 0.92f}));
+  for (uint32_t target : gta4::frontend_menu::policy::kPauseTabScreens) {
+    const auto bounds = PauseTabBounds(target);
+    assert(bounds.top == 0.0f && bounds.bottom == kPauseHeaderHeight);
+    assert(bounds.right < marker.left);
+  }
+
+  // Jitter cannot activate/pan the map. Threshold crossing includes full travel.
+  assert(gesture.Down(8, 10, {100, 100}, 1280, 720).consumed);
+  output = gesture.Move(8, 10, {103, 104});
+  assert(output.pan_x == 0 && output.pan_y == 0);
+  output = gesture.Move(8, 10, {120, 120});
+  assert(output.pan_x == 20 && output.pan_y == 20);
+  output = gesture.Up(8, 10, {120, 120});
+  assert(output.pan_x == 0 && output.pan_y == 0 && !output.waypoint);
+  assert(gesture.Down(9, 11, {100, 100}, 1280, 720).consumed);
+  assert(gesture.Move(9, 11, {104, 104}).pan_x == 0);
+  output = gesture.Up(9, 11, {105, 105});
+  assert(output.waypoint && output.pan_x == 0 && output.pan_y == 0);
+
+  MapPanAccumulator accumulator;
+  accumulator.Add(1, -1, 2040, 2040);
+  auto delta = accumulator.Take(true);
+  assert(delta[0] == 0 && delta[1] == 0);
+  delta = accumulator.Take(true);
+  assert(delta[0] == 0 && delta[1] == 0);
+  accumulator.Add(1, -1, 2040, 2040);
+  delta = accumulator.Take(true);
+  assert(delta[0] == 1 && delta[1] == -1);
+  accumulator.Add(2, -2, 2040, 2040);
+  delta = accumulator.Take(false);
+  assert(delta[0] == 1 && delta[1] == -1);
+  accumulator.Add(5000, -5000, 2040, 2040);
+  delta = accumulator.Take(false);
+  assert(delta[0] == 255 && delta[1] == -255);
+  delta = accumulator.Take(false);
+  assert(delta[0] == 0 && delta[1] == 0);
+  accumulator.Add(20, 20, 1020, 1020);
+  accumulator.Reset();
+  delta = accumulator.Take(false);
+  assert(delta[0] == 0 && delta[1] == 0);
+
+  assert(gesture.Down(10, 12, {100, 100}, 1280, 720).consumed);
+  assert(gesture.Down(11, 12, {200, 100}, 1280, 720).pinch);
+  output = gesture.Up(11, 12, {300, 100});
+  assert(output.pinch && output.zoom_steps == 1 && !output.waypoint);
+  output = gesture.Up(10, 12, {120, 100});
+  assert(output.pinch && !output.waypoint && output.pan_x == 0);
 
   FrontendActions direct{.map_x = 60, .map_y = 40, .zoom_steps = 2,
                          .accept = true, .previous = true};

@@ -178,3 +178,27 @@ Pending: identify the actual map center and screen-to-world transform,
 add direct waypoint placement, validate direct tab selection, measure touch latency,
 and validate sustained performance on a real device. No performance target
 is claimed until measurements exist.
+
+## Unified map touch interface (blocks 2 and 3)
+
+The optimization branch retains the map focus fix and integrates the top
+navigation design. The contextual pause overlay draws one opaque top strip,
+with seven stable direct retail tabs, PIN (map only) and RESUME. The map stick
+and its hit target are removed; the former stick/button area belongs to the map
+canvas. Native map list geometry no longer intercepts map contacts. Tap jitter
+is ignored, fractional motion survives between input polls and the last motion
+on release is included. A pinch cancels pending pan for that poll. Tab/resume/PIN
+arbitration prevents conflicting actions.
+
+The original widget activation helper is also checked before the retail map
+consumer, subject to existing admission, scope and allocation checks. This is
+focus only, not synthesized SELECT. PIN still uses the retail selected position;
+direct tap-to-world waypoint placement is not claimed without recovering the
+inverse map transform and validating it on hardware.
+
+Hardware acceptance: enter Map without pressing PIN, drag horizontally and
+vertically (including the former joystick area), pinch in/out, release without
+continued motion, switch all seven tabs, reopen Map, and use PIN after positioning
+the native cursor. Verify no duplicate navigation, unintended waypoint or movement
+from a plain tap. Compare map-activation, map-replay and map-consumer traces.
+Full Android compilation and device validation remain necessary.

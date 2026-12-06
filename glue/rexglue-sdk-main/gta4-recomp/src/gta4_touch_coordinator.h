@@ -40,6 +40,7 @@ uint32_t GTA4_TouchPauseScreen() noexcept;
 uint32_t GTA4_TouchTakePauseTabTarget(uint8_t* base, uint64_t epoch);
 // Guest input thread only; diagnostic indication, not proof of retail consumption.
 bool GTA4_TouchMapPanPending(uint64_t epoch) noexcept;
+void GTA4_TouchEnsureMapWidgetActive(PPCContext& context, uint8_t* base, uint64_t epoch);
 void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base,
                                     uint32_t control, uint32_t caller,
                                     uint64_t epoch);

@@ -16,8 +16,6 @@
 #include "input/context_touch_settings.h"
 #include "input/gamepad_touch_overlay.h"
 
-uint32_t GTA4_TouchMapStickVisual() noexcept;
-
 namespace gta4::input {
 
 ContextTouchOverlay::ContextTouchOverlay(rex::ui::ImGuiDrawer* drawer,
@@ -109,65 +107,47 @@ void ContextTouchOverlay::OnDraw(ImGuiIO& io) {
     const float x = presentation.physical_output_x * sx;
     const float y = presentation.physical_output_y * sy;
     if (!(w > 0 && h > 0)) return false;
-    auto* draw = ImGui::GetForegroundDrawList();
-    if (scene.map) {
-      const ImVec2 center(x + 0.12f * w, y + 0.78f * h);
-      const float radius = 0.11f * h;
-      draw->AddCircleFilled(center, radius, IM_COL32(15, 18, 22, 150), 48);
-      draw->AddCircle(center, radius, IM_COL32(255, 255, 255, 190), 48, 2.0f);
-      const uint32_t stick = GTA4_TouchMapStickVisual();
-      ImVec2 thumb = center;
-      if (stick & (1u << 20)) {
-        thumb.x += radius * 0.58f * (int((stick >> 10) & 1023u) - 255) / 255.0f;
-        thumb.y += radius * 0.58f * (int(stick & 1023u) - 255) / 255.0f;
-      }
-      draw->AddCircleFilled(thumb, radius * 0.42f, IM_COL32(255, 255, 255, 120), 32);
-    }
     const uint32_t pause_screen = GTA4_TouchPauseScreen();
+    if (scene.map && pause_screen != gta4::frontend_menu::policy::kPauseTabScreens.front())
+      return false;
+    auto* draw = ImGui::GetForegroundDrawList();
+    auto draw_cell = [&](gta4::touch::Rect b, const char* label, bool selected, bool action) {
+      if (!b.valid()) return;
+      const ImVec2 lo(x + b.left * w, y + b.top * h);
+      const ImVec2 hi(x + b.right * w, y + b.bottom * h);
+      if (selected || action) {
+        draw->AddRectFilled(lo, hi, selected ? IM_COL32(43, 49, 55, 255)
+                                             : IM_COL32(25, 29, 33, 255));
+      }
+      if (selected) {
+        const float underline = std::max(2.0f, (hi.y - lo.y) * 0.045f);
+        draw->AddRectFilled(ImVec2(lo.x, hi.y - underline), hi, IM_COL32_WHITE);
+      }
+      auto* font = ImGui::GetFont();
+      float size = std::min(ImGui::GetFontSize() * 1.15f, (hi.y - lo.y) * 0.43f);
+      const float available = (hi.x - lo.x) * 0.86f;
+      auto extent = font->CalcTextSizeA(size, 10000.0f, 0.0f, label);
+      if (extent.x > available && extent.x > 0.0f) {
+        size *= available / extent.x;
+        extent = font->CalcTextSizeA(size, 10000.0f, 0.0f, label);
+      }
+      draw->AddText(font, size, ImVec2((lo.x + hi.x - extent.x) * 0.5f,
+                                      (lo.y + hi.y - extent.y) * 0.5f),
+                    selected || action ? IM_COL32_WHITE : IM_COL32(205, 209, 214, 255), label);
+    };
     if (pause_screen) {
-      constexpr std::array<const char*, 7> labels{
-          "MAP", "BRIEF", "STATS", "CONTROLS", "AUDIO", "DISPLAY", "GAME"};
+      draw->AddRectFilled(ImVec2(x, y),
+                          ImVec2(x + w, y + gta4::touch::kPauseHeaderHeight * h),
+                          IM_COL32(12, 15, 18, 255));
       const auto& screens = gta4::frontend_menu::policy::kPauseTabScreens;
       for (size_t i = 0; i < screens.size(); ++i) {
-        const auto b = gta4::touch::PauseTabBounds(screens[i]);
-        const ImVec2 lo(x + b.left * w, y + b.top * h);
-        const ImVec2 hi(x + b.right * w, y + b.bottom * h);
-        const bool selected = screens[i] == pause_screen;
-        const float rounding = (hi.y - lo.y) * 0.16f;
-        draw->AddRectFilled(lo, hi, selected ? IM_COL32(55, 100, 145, 235)
-                                             : IM_COL32(15, 18, 22, 205), rounding);
-        draw->AddRect(lo, hi, IM_COL32(255, 255, 255, 190), rounding);
-        auto* font = ImGui::GetFont();
-        float size = std::min(ImGui::GetFontSize(), (hi.y - lo.y) * 0.42f);
-        const auto extent = font->CalcTextSizeA(size, 10000.0f, 0.0f, labels[i]);
-        if (extent.x > (hi.x - lo.x) * 0.9f)
-          size *= (hi.x - lo.x) * 0.9f / extent.x;
-        const auto fitted = font->CalcTextSizeA(size, 10000.0f, 0.0f, labels[i]);
-        draw->AddText(font, size, ImVec2((lo.x + hi.x - fitted.x) * 0.5f,
-                                        (lo.y + hi.y - fitted.y) * 0.5f),
-                      IM_COL32_WHITE, labels[i]);
+        draw_cell(gta4::touch::PauseTabBounds(screens[i]),
+                  gta4::touch::kPauseTabLabels[i], screens[i] == pause_screen, false);
       }
     }
     using N = gta4::touch::FrontendNavigation;
-    for (const auto action : {N::kPrevious, N::kNext, N::kResume, N::kMarker}) {
-      if (pause_screen && (action == N::kPrevious || action == N::kNext)) continue;
-      if (action == N::kMarker && !scene.map) continue;
-      const auto b = gta4::touch::FrontendNavigationBounds(
-          action, float(presentation.output_width) / presentation.output_height);
-      if (!b.valid()) continue;
-      const ImVec2 lo(x + b.left * w, y + b.top * h);
-      const ImVec2 hi(x + b.right * w, y + b.bottom * h);
-      const float rounding = (hi.y - lo.y) * 0.24f;
-      draw->AddRectFilled(lo, hi, IM_COL32(15, 18, 22, 190), rounding);
-      draw->AddRect(lo, hi, IM_COL32(255, 255, 255, 190), rounding);
-      const char* label = action == N::kPrevious ? "<" : action == N::kNext ? ">" : action == N::kMarker ? "PIN" : "RESUME";
-      auto* font = ImGui::GetFont();
-      const float size = std::min(ImGui::GetFontSize(), (hi.y - lo.y) * 0.45f);
-      const auto extent = font->CalcTextSizeA(size, hi.x - lo.x, 0.0f, label);
-      draw->AddText(font, size, ImVec2((lo.x + hi.x - extent.x) * 0.5f,
-                                      (lo.y + hi.y - extent.y) * 0.5f),
-                    IM_COL32_WHITE, label);
-    }
+    draw_cell(gta4::touch::PauseHeaderActionBounds(N::kMarker, pause_screen), "PIN", false, true);
+    draw_cell(gta4::touch::PauseHeaderActionBounds(N::kResume, pause_screen), "RESUME", false, true);
     return true;
   };
   const bool navigation_visible = draw_navigation();

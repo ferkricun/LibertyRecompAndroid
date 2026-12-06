@@ -2525,6 +2525,10 @@ extern "C" void sub_82252488(PPCContext& ctx, uint8_t* base) {
     for (size_t i = 0; i < fields.size(); ++i)
       before[i] = gta4::input::LoadU32(base, fields[i]);
   }
+  if (entry_context.r3.u32 && base) {
+    PPCContext focus_context = entry_context;
+    GTA4_TouchEnsureMapWidgetActive(focus_context, base, GTA4_TouchCurrentEpoch());
+  }
   __imp__sub_82252488(ctx, base);
   if (trace_map) {
     std::array<uint32_t, fields.size()> after{};

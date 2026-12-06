@@ -25,15 +25,20 @@ struct FrontendInputScope {
 // Keep UI navigation and map gestures in one deterministic batch. Resume
 // wins over tab switching; a single tab request wins over map/row actions.
 // Opposite tab requests cancel one another.
-// Shared output-space geometry: draw and input use the same seven tab cells.
-// Reserve the bottom-right corner for Resume and keep the map stick separate.
+// Shared output-space geometry for the only visible pause navigation strip.
+// Seven tabs stay fixed; PIN is map-only and RESUME uses the last slot(s).
+inline constexpr float kPauseHeaderHeight = 0.13f;
+inline constexpr float kPauseHeaderSlots = 9.0f;
+inline constexpr std::array<const char*, 7> kPauseTabLabels{
+    "MAP", "BRIEF", "STATS", "CONTROLS", "AUDIO", "DISPLAY", "GAME"};
+
 inline Rect PauseTabBounds(uint32_t screen) noexcept {
   const auto& screens = frontend_menu::policy::kPauseTabScreens;
   for (size_t i = 0; i < screens.size(); ++i) {
     if (screens[i] != screen) continue;
-    constexpr float left = 0.22f, width = 0.61f / 7.0f, gap = 0.003f;
-    return {left + float(i) * width + gap, 0.87f,
-            left + float(i + 1) * width - gap, 0.975f};
+    constexpr float gap = 0.001f;
+    return {float(i) / kPauseHeaderSlots + gap, 0.0f,
+            float(i + 1) / kPauseHeaderSlots - gap, kPauseHeaderHeight};
   }
   return {};
 }
@@ -43,6 +48,22 @@ inline uint32_t HitPauseTab(Point point) noexcept {
     if (PauseTabBounds(screen).contains(point)) return screen;
   }
   return 0;
+}
+
+inline Rect PauseHeaderActionBounds(FrontendNavigation action,
+                                   uint32_t pause_screen) noexcept {
+  const bool map = pause_screen == frontend_menu::policy::kPauseTabScreens.front();
+  if (action == FrontendNavigation::kMarker && map)
+    return {7.0f / kPauseHeaderSlots, 0.0f, 8.0f / kPauseHeaderSlots, kPauseHeaderHeight};
+  if (action == FrontendNavigation::kResume) {
+    const float left = pause_screen ? (map ? 8.0f : 7.0f) / kPauseHeaderSlots : 0.82f;
+    return {left, 0.0f, 1.0f, kPauseHeaderHeight};
+  }
+  return {};
+}
+
+inline bool PauseHeaderContains(Point point) noexcept {
+  return Rect{0.0f, 0.0f, 1.0f, kPauseHeaderHeight}.contains(point);
 }
 
 struct FrontendActions {
