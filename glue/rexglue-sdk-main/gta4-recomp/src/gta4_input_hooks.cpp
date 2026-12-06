@@ -2113,7 +2113,13 @@ extern "C" void sub_828CCD60(PPCContext& ctx, uint8_t* base) {
   GTA4_SonyEndPoll(ctx, base);
   const uint32_t touch_tab = GTA4_TouchTakePauseTabTarget(base, touch_epoch);
   if (touch_tab != 0) {
-    gta4::frontend_menu::SelectPauseTab(ctx, base, touch_tab);
+    const uint32_t previous_screen = gta4::input::LoadU32(base, 0x82BFA124);
+    const bool applied = gta4::frontend_menu::SelectPauseTab(ctx, base, touch_tab);
+    if (REXCVAR_GET(gta4_touch_trace)) {
+      REXLOG_INFO("gta4-touch: epoch={} owner=tab-direct screen={} target={} observed={} applied={}",
+                  touch_epoch, previous_screen, touch_tab,
+                  gta4::input::LoadU32(base, 0x82BFA124), applied);
+    }
   }
   gta4::input::ProcessPauseTabShoulders(ctx, base, epoch, touch_tab != 0);
   gta4::GTA4MotionBridge::Get().SetReloadContextActive(
