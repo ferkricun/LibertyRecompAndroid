@@ -831,6 +831,11 @@ uint32_t GTA4_TouchMapStickVisual() noexcept {
   return g_map_stick_visual.load(std::memory_order_relaxed);
 }
 
+bool GTA4_TouchMapPanPending(uint64_t epoch) noexcept {
+  return g_replay.epoch == epoch && g_replay.map_active &&
+      (g_replay.actions.map_x || g_replay.actions.map_y);
+}
+
 uint32_t GTA4_TouchPauseScreen() noexcept {
   return g_touch_pause_screen.load(std::memory_order_acquire);
 }
