@@ -640,3 +640,18 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
 The isolated test passed on the host; native FFmpeg integration, split-frame
 and real audio playback still require Android build/device validation.
 This is a memory traffic reduction, not a demonstrated FPS gain.
+
+## Descriptor working-set admission fast path
+
+The indexed Vulkan working-set planner used to probe every image and sampler
+identity once to count missing bindings, then again when assigning them.
+Skip the preliminary probes whenever free capacity covers all stages, or
+covers the number of non-null stages. Only a nearly full page requires exact
+unique-missing counting, which can stop on the first excess entry. Identity
+zero is already mapped to the reserved null slot and never needs a lookup.
+This preserves page selection, insertion order, all non-null identity
+comparisons, previous assignments, and frame-fence ownership. It does not
+change descriptor limits, Vulkan state, shaders, or graphics options.
+Added regression coverage for roomy, sparse, duplicate, full and rollover
+pages plus frame retirement. Full runtime tests and device measurements
+are still required. Savings depend on the actual indexed path and draw mix.

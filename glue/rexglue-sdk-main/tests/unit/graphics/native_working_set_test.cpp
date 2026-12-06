@@ -236,3 +236,66 @@ TEST_CASE("explicit present modes cannot be overridden by the macOS FIFO prefere
   REQUIRE_FALSE(fifo.immediate);
   REQUIRE_FALSE(fifo.mailbox);
 }
+
+TEST_CASE("descriptor fast capacity checks preserve null, duplicates and rollover",
+          "[renderer-performance]") {
+  n::NativeDescriptorWorkingSet<21> p;
+  REQUIRE(p.Begin(48, 48, 3));
+  std::array<uint64_t, 21> images{}, samplers{};
+  for (size_t i = 0; i < images.size(); ++i) {
+    images[i] = i + 1;
+    samplers[i] = i + 101;
+  }
+  auto first = p.Assign(images, samplers);
+  REQUIRE(first);
+  REQUIRE(first->page == 0);
+  for (size_t i = 0; i < images.size(); ++i) {
+    images[i] += 21;
+    samplers[i] += 21;
+  }
+  auto second = p.Assign(images, samplers);
+  REQUIRE(second);
+  REQUIRE(second->page == 0);
+  REQUIRE(p.page(0).image_lookup.size() == 43);
+  images.fill(0);
+  samplers.fill(0);
+  images[2] = 43; images[3] = 44; images[4] = 45;
+  samplers[2] = 143; samplers[3] = 144; samplers[4] = 145;
+  auto sparse = p.Assign(images, samplers);
+  REQUIRE(sparse);
+  REQUIRE(sparse->page == 0);
+  REQUIRE(sparse->images[0] == 0);
+  REQUIRE(sparse->samplers[20] == 0);
+  images.fill(46);
+  samplers.fill(146);
+  images[1] = 47;
+  samplers[1] = 147;
+  auto full = p.Assign(images, samplers);
+  REQUIRE(full);
+  REQUIRE(full->page == 0);
+  REQUIRE(full->images[0] == full->images[20]);
+  REQUIRE(p.page(0).image_lookup.size() == 48);
+  REQUIRE(p.page(0).sampler_lookup.size() == 48);
+  auto repeat = p.Assign(images, samplers);
+  REQUIRE(repeat);
+  REQUIRE(repeat->page == 0);
+  REQUIRE(repeat->images == full->images);
+  REQUIRE(repeat->samplers == full->samplers);
+  images[0] = 48;
+  auto rollover = p.Assign(images, samplers);
+  REQUIRE(rollover);
+  REQUIRE(rollover->page == 1);
+  REQUIRE(p.page(0).image_lookup.size() == 48);
+  REQUIRE(p.page(1).images.at(rollover->images[0]) == 48);
+  REQUIRE(p.MarkSubmitted(3));
+  REQUIRE_FALSE(p.Begin(48, 48, 3, 2));
+  REQUIRE(p.Begin(48, 48, 3, 3));
+  images.fill(0);
+  samplers.fill(0);
+  auto nulls = p.Assign(images, samplers);
+  REQUIRE(nulls);
+  REQUIRE(nulls->page == 0);
+  REQUIRE(p.page(0).image_lookup.size() == 1);
+  REQUIRE(p.page(0).sampler_lookup.size() == 1);
+  REQUIRE(nulls->images == nulls->samplers);
+}

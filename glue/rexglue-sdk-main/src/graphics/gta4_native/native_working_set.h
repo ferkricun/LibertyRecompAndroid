@@ -83,8 +83,8 @@ class NativeDescriptorWorkingSet {
     if (!active_pages_ && !StartPage())
       return std::nullopt;
     auto fits = [&](const Page& page) {
-      return page.image_lookup.size() + Missing(page.image_lookup, images) <= image_capacity_ &&
-             page.sampler_lookup.size() + Missing(page.sampler_lookup, samplers) <= sampler_capacity_;
+      return Fits(page.image_lookup, images, image_capacity_) &&
+             Fits(page.sampler_lookup, samplers, sampler_capacity_);
     };
     if (!fits(pages_[active_pages_ - 1])) {
       if (!StartPage() || !fits(pages_[active_pages_ - 1]))
@@ -114,19 +114,32 @@ class NativeDescriptorWorkingSet {
   uint64_t epoch() const { return epoch_; }
 
  private:
-  static size_t Missing(const FrameGenerationMap<uint64_t, uint32_t>& lookup,
-                        const std::array<uint64_t, Stages>& keys) {
-    size_t count = 0;
-    for (size_t i = 0; i < Stages; ++i)
-      if (!lookup.Find(keys[i]) &&
-          std::find(keys.begin(), keys.begin() + i, keys[i]) == keys.begin() + i)
-        ++count;
-    return count;
+  static bool Fits(const FrameGenerationMap<uint64_t, uint32_t>& lookup,
+                   const std::array<uint64_t, Stages>& keys, uint32_t capacity) {
+    if (lookup.size() > capacity) return false;
+    const size_t free = capacity - lookup.size();
+    // Even if every stage needs a new descriptor, this page fits. Avoid a
+    // full preliminary hash-table pass on the common non-full page.
+    if (free >= Stages) return true;
+    // Zero is permanently mapped to the dimension-correct null slot. Counting
+    // nonzero stages is a cheap upper bound before probing a nearly full page.
+    size_t nonzero = 0;
+    for (uint64_t key : keys) nonzero += key != 0;
+    if (free >= nonzero) return true;
+    size_t missing = 0;
+    for (size_t i = 0; i < Stages; ++i) {
+      if (keys[i] && !lookup.Find(keys[i]) &&
+          std::find(keys.begin(), keys.begin() + i, keys[i]) == keys.begin() + i &&
+          ++missing > free) return false;
+    }
+    return true;
   }
   static uint32_t Insert(FrameGenerationMap<uint64_t, uint32_t>& lookup,
                          const FrameGenerationMap<uint64_t, uint32_t>& previous,
                          std::vector<uint64_t>& values, uint64_t key,
                          uint32_t capacity, size_t& free_cursor) {
+    // Reset reserves slot zero; it never needs to probe the table.
+    if (!key) return 0;
     if (const auto* existing = lookup.Find(key)) return *existing;
     uint32_t index = UINT32_MAX;
     if (const auto* old = previous.Find(key); old && *old < values.size() && !values[*old]) {
