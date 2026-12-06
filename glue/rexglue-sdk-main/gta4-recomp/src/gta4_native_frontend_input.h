@@ -31,7 +31,7 @@ inline Rect PauseTabBounds(uint32_t screen) noexcept {
   const auto& screens = frontend_menu::policy::kPauseTabScreens;
   for (size_t i = 0; i < screens.size(); ++i) {
     if (screens[i] != screen) continue;
-    constexpr float left = 0.22f, width = 0.66f / 7.0f, gap = 0.003f;
+    constexpr float left = 0.22f, width = 0.61f / 7.0f, gap = 0.003f;
     return {left + float(i) * width + gap, 0.87f,
             left + float(i + 1) * width - gap, 0.975f};
   }
@@ -82,7 +82,7 @@ struct FrontendActions {
     tab_target = 0;
     const int direction = TakeTabDirection();
     if (pause || conflicting_tabs || !frontend_menu::policy::IsPauseTabScreen(current)) return 0;
-    if (direct) return direct != current ? direct : 0;
+    if (direct) return direct != current && frontend_menu::policy::IsPauseTabScreen(direct) ? direct : 0;
     if (!direction) return 0;
     uint32_t target = 0;
     const auto relative = direction < 0 ? frontend_menu::policy::PauseTabDirection::kPrevious
