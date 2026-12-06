@@ -7423,14 +7423,20 @@ void Gta4NativeGraphicsSystem::UpdateFpsGuard(double interval_ms, uint64_t now, 
   // and keeps shadows short indefinitely.
   const double slow_threshold =
 #if REX_PLATFORM_ANDROID
-      fps_guard_level_ == 3 ? 45.0 : 36.0;
+      AndroidQualitySlowThreshold(fps_guard_level_);
 #else
       36.0;
 #endif
   if (interval_ms > slow_threshold) {
     if (!fps_guard_slow_since_tick_) fps_guard_slow_since_tick_ = now;
     fps_guard_fast_since_tick_ = 0;
-  } else if (interval_ms <= 34.5) {
+  } else if (interval_ms <=
+#if REX_PLATFORM_ANDROID
+             kAndroidQualityRecoveryMs
+#else
+             34.5
+#endif
+  ) {
     if (!fps_guard_fast_since_tick_) fps_guard_fast_since_tick_ = now;
     fps_guard_slow_since_tick_ = 0;
   } else {
@@ -7606,6 +7612,7 @@ Gta4NativeGraphicsSystem::SnapshotPipeline(const NativeCommand& command, bool dr
       std::pmr::polymorphic_allocator<NativePipelineState>(&snapshot_pool_), pipeline_state_);
   snapshot->render_targets = colors;
   snapshot->depth_stencil = depth;
+  snapshot->required_vertex_stream_mask = UINT32_MAX;
   last_pipeline_snapshot_ = std::move(snapshot);
   return last_pipeline_snapshot_;
 }
@@ -19536,7 +19543,7 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
   uint32_t draw_count = 0;
   uint32_t resolve_count = 0;
   uint32_t depth_handoff_count = 0;
-  std::unordered_set<uint64_t> packed_alias_generations;
+  size_t packed_alias_count = 0;
   std::vector<NativeCommand*> texture_commands;
   texture_commands.reserve(current_frame_.size());
   // The worker counted these while assembling; temporal prefilter draws are
@@ -19549,9 +19556,10 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
     draw_count = frame_constant_bound_.all_draws;
     resolve_count = frame_constant_bound_.resolves;
     depth_handoff_count = frame_constant_bound_.depth_handoffs;
-    packed_alias_generations.insert(frame_constant_bound_.packed_alias_generations.begin(),
-                                    frame_constant_bound_.packed_alias_generations.end());
+    // Assembly already deduplicated aliases. Only their count is used here.
+    packed_alias_count = frame_constant_bound_.packed_alias_generations.size();
   } else {
+    std::unordered_set<uint64_t> packed_alias_generations;
     for (auto& command : current_frame_) {
       texture_commands.push_back(&command);
       if (command.temporal_prefilter) texture_commands.push_back(command.temporal_prefilter.get());
@@ -19573,6 +19581,7 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
         ++depth_handoff_count;
       }
     }
+    packed_alias_count = packed_alias_generations.size();
   }
   uint32_t combined_descriptor_count = resolve_count + depth_handoff_count;
   uint32_t combined_set_count = resolve_count + depth_handoff_count;
@@ -19595,7 +19604,7 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
   }
   // Every shared fullscreen layout now allocates two combined descriptors.
   // Reserve an initialization plus each possible resolve refresh per alias.
-  const uint64_t alias_sets = uint64_t(packed_alias_generations.size()) *
+  const uint64_t alias_sets = uint64_t(packed_alias_count) *
                               (uint64_t(resolve_count) + 1u);
   const uint64_t descriptor_budget = uint64_t(combined_descriptor_count) * 2u + alias_sets * 2u;
   const uint64_t set_budget = uint64_t(combined_set_count) + alias_sets;
@@ -24162,27 +24171,40 @@ bool Gta4NativeGraphicsSystem::RecordPrimitiveUp(VkCommandBuffer command_buffer,
 bool Gta4NativeGraphicsSystem::GetRequiredVertexStreams(
     const NativePipelineState& state,
     std::array<bool, kVertexStreamCount>& required_streams) const {
+  static_assert(kVertexStreamCount <= 30);
+  constexpr uint32_t kUnknown = UINT32_MAX;
+  constexpr uint32_t kInvalid = UINT32_MAX - 1;
   required_streams.fill(false);
-  if (!state.vertex_shader_resource || !state.vertex_declaration_resource) {
-    return false;
-  }
-
-  for (const NativeVertexInput& shader_input : state.vertex_shader_resource->vertex_inputs) {
-    const VertexElement* matching_element = nullptr;
-    for (const VertexElement& element : state.vertex_declaration_resource->elements) {
-      if (ConvertVertexUsageToLocation(element.usage, element.usage_index) ==
-          shader_input.location) {
-        matching_element = &element;
-        break;
+  auto memo = std::atomic_ref(state.required_vertex_stream_mask);
+  uint32_t mask = memo.load(std::memory_order_relaxed);
+  if (mask == kUnknown) {
+    mask = 0;
+    if (!state.vertex_shader_resource || !state.vertex_declaration_resource) {
+      mask = kInvalid;
+    } else {
+      for (const NativeVertexInput& shader_input : state.vertex_shader_resource->vertex_inputs) {
+        for (const VertexElement& element : state.vertex_declaration_resource->elements) {
+          if (ConvertVertexUsageToLocation(element.usage, element.usage_index) !=
+              shader_input.location) continue;
+          if (element.stream >= kVertexStreamCount) {
+            mask = kInvalid;
+          } else {
+            mask |= uint32_t(1) << element.stream;
+          }
+          // Preserve the original first-match behavior, including invalid streams.
+          break;
+        }
+        if (mask == kInvalid) break;
       }
     }
-    if (!matching_element) {
-      continue;
-    }
-    if (matching_element->stream >= kVertexStreamCount) {
-      return false;
-    }
-    required_streams[matching_element->stream] = true;
+    // Concurrent readers may calculate the same immutable result.
+    memo.store(mask, std::memory_order_relaxed);
+  }
+  if (mask == kInvalid) return false;
+  while (mask) {
+    const auto stream = std::countr_zero(mask);
+    required_streams[stream] = true;
+    mask &= mask - 1;
   }
   return true;
 }
@@ -31353,6 +31375,17 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       continue;  // Recorded as part of the previous DrawPrimitiveUp batch.
     }
     const NativeCommand& queued_command = current_frame_[command_index];
+    // Pass checks below used to classify a draw again when multiple optional
+    // reductions overlapped. All checks occur before recording mutates state.
+    performance::GpuRange cached_skip_range = performance::GpuRange::kCount;
+    bool skip_range_computed = false;
+    const auto skip_range = [&] {
+      if (!skip_range_computed) {
+        cached_skip_range = performance_range_for_command(queued_command);
+        skip_range_computed = true;
+      }
+      return cached_skip_range;
+    };
     // Optional small-draw culling in the water reflection and shadow passes.
     if ((water_reflection_min_indices || shadow_min_indices) &&
         queued_command.type == CommandType::kDrawIndexedPrimitive &&
@@ -31360,7 +31393,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       DrawIndexedPrimitiveCommand draw{};
       std::memcpy(&draw, queued_command.bytes.data(), sizeof(draw));
       if (draw.index_count < std::max(water_reflection_min_indices, shadow_min_indices)) {
-        const performance::GpuRange range = performance_range_for_command(queued_command);
+        const performance::GpuRange range = skip_range();
         if (range == performance::GpuRange::kWaterReflections && !skip_water_reflection &&
             draw.index_count < water_reflection_min_indices) {
           g_water_reflection_draws_culled.fetch_add(1, std::memory_order_relaxed);
@@ -31381,7 +31414,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
          queued_command.type == CommandType::kDrawIndexedPrimitive ||
          queued_command.type == CommandType::kClear || queued_command.type == CommandType::kResolve)) {
       // One classification serves both checks.
-      const performance::GpuRange range = performance_range_for_command(queued_command);
+      const performance::GpuRange range = skip_range();
       if ((skip_water_reflection && range == performance::GpuRange::kWaterReflections) ||
           (skip_environment_reflection && range == performance::GpuRange::kEnvironmentReflections) ||
           (skip_shadows && range == performance::GpuRange::kRetailWarpShadow)) {
@@ -31392,7 +31425,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         (queued_command.type == CommandType::kDrawPrimitive ||
          queued_command.type == CommandType::kDrawPrimitiveUp ||
          queued_command.type == CommandType::kDrawIndexedPrimitive)) {
-      const performance::GpuRange range = performance_range_for_command(queued_command);
+      const performance::GpuRange range = skip_range();
       if ((water_reflection_off && range == performance::GpuRange::kWaterReflections) ||
           (environment_reflection_off && range == performance::GpuRange::kEnvironmentReflections) ||
           (shadows_off && (range == performance::GpuRange::kRetailWarpShadow ||

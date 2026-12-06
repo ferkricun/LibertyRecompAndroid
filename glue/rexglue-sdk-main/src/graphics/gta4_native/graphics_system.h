@@ -304,6 +304,10 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     // attribution (string searches over both filenames); 0xFFFF: not computed.
     mutable uint16_t translucent_range_memo = 0xFFFF;
     mutable uint16_t shader_category_memo = 0xFFFF;
+    // Immutable snapshot: shader/declaration pair never changes after publish.
+    // Atomic-ref accessed by the worker/recorder if both request the layout.
+    alignas(std::atomic_ref<uint32_t>::required_alignment)
+        mutable uint32_t required_vertex_stream_mask = UINT32_MAX;
   };
 
   struct NativePersistentBufferEntry;

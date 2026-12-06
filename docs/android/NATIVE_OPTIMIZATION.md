@@ -541,3 +541,24 @@ c++ -std=c++20 -Wall -Wextra -Werror -I glue/rexglue-sdk-main/src/graphics/gta4_
 /tmp/android_adaptive_quality_test
 ```
 Full Android build and on-device acceptance remain required.
+
+## Follow-up: fewer recorder and background CPU costs, tighter 30 FPS guard
+
+User reports substantially improved playability after the adaptive quality
+change, with occasional sub-30 FPS. No new measured frame times are available.
+Reuse the immutable pipeline snapshot's vertex-stream requirement mask (atomic
+relaxed access for concurrent readers, first matching declaration element and
+invalid-layout behavior preserved). The recorder no longer rebuilds a hash set
+of already-deduplicated packed depth aliases just to obtain its size. Reuse the
+pass classification within overlapping skip checks. None changes the graphics
+settings or resource lifetimes.
+
+The background vertex-cache optimizer rejects saturated queues before copying,
+drops jobs for retired mesh ranges, and runs at nice +5 on Android. The original
+index ordering remains the fallback until a reordered range becomes ready. This
+reduces speculative CPU competition without removing geometry. The guard now
+starts its lower steps above 34.8 ms (rather than 36), with recovery at <=33.8 ms
+(rather than 34.5); keep the severe 45 ms threshold for disabling sun shadows and
+all existing cooldowns. These are conservative tuning choices, not measured FPS.
+Run the existing standalone android_adaptive_quality_test.cpp; also validate the
+full build, map/controls, mesh streaming, shadows, and audio on device.

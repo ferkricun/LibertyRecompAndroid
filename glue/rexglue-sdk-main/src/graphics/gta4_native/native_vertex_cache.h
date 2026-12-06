@@ -19,6 +19,9 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#if defined(__ANDROID__)
+#include <sys/resource.h>
+#endif
 
 namespace rex::graphics::gta4_native {
 
@@ -196,6 +199,9 @@ class NativeVertexCacheOptimizer {
   // Copies the indices; false (nothing queued) when the queue is full.
   bool Enqueue(std::shared_ptr<NativeVertexCacheRange> range, const void* indices,
                uint32_t index_count, bool index32) {
+    // Reject an already saturated queue before allocating/copying a range.
+    // The mutex below remains authoritative if the count changes meanwhile.
+    if (pending_count_.load(std::memory_order_relaxed) >= kMaxPending) return false;
     Job job{std::move(range), {}, index_count, index32};
     job.source.resize(size_t(index_count) * (index32 ? 4 : 2));
     std::memcpy(job.source.data(), indices, job.source.size());
@@ -203,6 +209,7 @@ class NativeVertexCacheOptimizer {
       std::lock_guard lock(mutex_);
       if (jobs_.size() >= kMaxPending) return false;
       jobs_.push_back(std::move(job));
+      pending_count_.store(jobs_.size(), std::memory_order_relaxed);
     }
     condition_.notify_one();
     return true;
@@ -220,6 +227,11 @@ class NativeVertexCacheOptimizer {
   NativeVertexCacheOptimizer() { std::thread([this] { Run(); }).detach(); }
 
   void Run() {
+#if defined(__ANDROID__)
+    // Speculative mesh optimization must not compete on equal terms with
+    // the guest, recorder or audio producer. Failure leaves normal priority.
+    (void)setpriority(PRIO_PROCESS, 0, 5);
+#endif
     for (;;) {
       Job job;
       {
@@ -227,7 +239,11 @@ class NativeVertexCacheOptimizer {
         condition_.wait(lock, [this] { return !jobs_.empty(); });
         job = std::move(jobs_.front());
         jobs_.pop_front();
+        pending_count_.store(jobs_.size(), std::memory_order_relaxed);
       }
+      // Only the job owns this range if its source mesh has been retired.
+      // No future draw can retrieve that range; discard speculative work.
+      if (job.range.use_count() == 1) continue;
       job.range->indices.resize(job.source.size());
       const uint32_t triangles = job.index_count / 3;
       const bool ok =
@@ -247,6 +263,7 @@ class NativeVertexCacheOptimizer {
   std::mutex mutex_;
   std::condition_variable condition_;
   std::deque<Job> jobs_;
+  std::atomic<size_t> pending_count_{0};
 };
 
 // Post-transform cache misses for a FIFO cache of `cache_size` (diagnostics).

@@ -15,6 +15,10 @@ int main() {
   static_assert(AndroidAdaptiveIntervals(2,{0,4,0}).shadows == 0);
   static_assert(AndroidNextQualityLevel(0,4,40,2,0,5) == 0);
   static_assert(AndroidNextQualityLevel(0,4,40,3,0,5) == 1);
+  static_assert(AndroidNextQualityLevel(0,4,34.7,3,0,5) == 0);
+  static_assert(AndroidNextQualityLevel(0,4,35.0,3,0,5) == 1);
+  static_assert(AndroidNextQualityLevel(2,4,34.2,0,45,50) == 2);
+  static_assert(AndroidNextQualityLevel(2,4,33.7,0,45,50) == 1);
   static_assert(AndroidNextQualityLevel(3,4,40,10,0,5) == 3);
   static_assert(AndroidNextQualityLevel(3,4,46,3,0,5) == 4);
   static_assert(AndroidNextQualityLevel(4,4,33,0,44,50) == 4);

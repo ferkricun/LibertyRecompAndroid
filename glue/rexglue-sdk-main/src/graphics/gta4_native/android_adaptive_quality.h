@@ -13,6 +13,10 @@ struct AndroidPassIntervals {
 };
 
 constexpr uint32_t kAndroidMaxQualityReduction = 4;
+constexpr double kAndroidQualityRecoveryMs = 33.8;
+constexpr double AndroidQualitySlowThreshold(uint32_t level) {
+  return level == 3 ? 45.0 : 34.8;
+}
 
 constexpr AndroidPassIntervals AndroidAdaptiveIntervals(
     uint32_t level, AndroidPassIntervals requested) {
@@ -37,8 +41,8 @@ constexpr uint32_t AndroidNextQualityLevel(uint32_t level, uint32_t maximum,
   level = std::min(level, maximum);
   if (!maximum || since_change_seconds < 5.0) return level;
   if (level < maximum && slow_seconds >= 3.0 &&
-      interval_ms > (level == 3 ? 45.0 : 36.0)) return level + 1;
-  if (level > 0 && fast_seconds >= 45.0 && interval_ms <= 34.5) return level - 1;
+      interval_ms > AndroidQualitySlowThreshold(level)) return level + 1;
+  if (level > 0 && fast_seconds >= 45.0 && interval_ms <= kAndroidQualityRecoveryMs) return level - 1;
   return level;
 }
 
