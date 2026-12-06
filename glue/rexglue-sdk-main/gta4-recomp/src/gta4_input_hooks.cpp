@@ -34,8 +34,7 @@
 #include <mutex>
 #include <unordered_map>
 
-int GTA4_TouchTakePauseTabDirection(uint8_t* base, uint64_t epoch);
-
+REXCVAR_DECLARE(bool, gta4_touch_trace);
 REXCVAR_DEFINE_BOOL(gta4_native_input_trace, false, "GTA IV/Input",
                     "Trace native keyboard/mouse poll epochs and action injection");
 REXCVAR_DEFINE_BOOL(gta4_mouse_aim_toggle, false, "GTA IV/Input",
@@ -2112,14 +2111,9 @@ extern "C" void sub_828CCD60(PPCContext& ctx, uint8_t* base) {
   const gta4::input::InputEpoch epoch =
       gta4::input::CaptureEpoch(ctx, base, caller, helicopter_controls);
   GTA4_SonyEndPoll(ctx, base);
-  const int touch_tab = GTA4_TouchTakePauseTabDirection(base, touch_epoch);
+  const uint32_t touch_tab = GTA4_TouchTakePauseTabTarget(base, touch_epoch);
   if (touch_tab != 0) {
-    uint32_t previous_screen = 0, target_screen = 0;
-    const auto direction = touch_tab < 0
-        ? gta4::frontend_menu::policy::PauseTabDirection::kPrevious
-        : gta4::frontend_menu::policy::PauseTabDirection::kNext;
-    gta4::frontend_menu::SwitchPauseTab(ctx, base, direction,
-                                       &previous_screen, &target_screen);
+    gta4::frontend_menu::SelectPauseTab(ctx, base, touch_tab);
   }
   gta4::input::ProcessPauseTabShoulders(ctx, base, epoch, touch_tab != 0);
   gta4::GTA4MotionBridge::Get().SetReloadContextActive(
@@ -2513,7 +2507,35 @@ extern "C" void sub_82252488(PPCContext& ctx, uint8_t* base) {
   touch_context = entry_context;
   GTA4_TouchObserveControlReplay(touch_context, base, touch_control,
                                  entry_context.lr, GTA4_TouchCurrentEpoch());
+  // Retail sub_82252488 reads MapX/MapY and modifies these two coordinate
+  // pairs. Observe the original routine without changing its gates or clamps.
+  // The addresses are derived from the checked-in generated function.
+  const bool trace_map = REXCVAR_GET(gta4_touch_trace) && base &&
+      gta4::input::LoadU32(base, 0x82BFA124) == 3;
+  constexpr std::array<uint32_t, 5> fields{
+      0x82BFA358, 0x82BFA35C, 0x82BFA360, 0x82BFA364, 0x82BF9D94};
+  std::array<uint32_t, fields.size()> before{};
+  if (trace_map) {
+    for (size_t i = 0; i < fields.size(); ++i)
+      before[i] = gta4::input::LoadU32(base, fields[i]);
+  }
   __imp__sub_82252488(ctx, base);
+  if (trace_map) {
+    std::array<uint32_t, fields.size()> after{};
+    for (size_t i = 0; i < fields.size(); ++i)
+      after[i] = gta4::input::LoadU32(base, fields[i]);
+    if (before != after) {
+      REXLOG_INFO(
+          "gta4-touch: epoch={} owner=map-consumer caller={:08X} arg={} "
+          "position={:.6g},{:.6g}->{:.6g},{:.6g} reference={:.6g},{:.6g}->{:.6g},{:.6g} zoom={:.6g}->{:.6g}",
+          GTA4_TouchCurrentEpoch(), entry_context.lr, entry_context.r3.u32,
+          std::bit_cast<float>(before[0]), std::bit_cast<float>(before[1]),
+          std::bit_cast<float>(after[0]), std::bit_cast<float>(after[1]),
+          std::bit_cast<float>(before[2]), std::bit_cast<float>(before[3]),
+          std::bit_cast<float>(after[2]), std::bit_cast<float>(after[3]),
+          std::bit_cast<float>(before[4]), std::bit_cast<float>(after[4]));
+    }
+  }
 }
 
 extern "C" void sub_823D5800(PPCContext& ctx, uint8_t* base) {
