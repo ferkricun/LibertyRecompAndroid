@@ -10,6 +10,14 @@
 
 #include "gta4_init.h"
 
+#if defined(__ANDROID__)
+REXCVAR_DECLARE(double, gta4_draw_distance_dynamic_factor);
+REXCVAR_DECLARE(bool, gta4_dynamic_draw_distance);
+REXCVAR_DEFINE_BOOL(gta4_android_adaptive_population, true, "GTA IV/Performance",
+                    "Reduce new ambient traffic and pedestrians under sustained load; "
+                    "retain scenario pedestrians, parked cars and guest suppression");
+#endif
+
 REXCVAR_DEFINE_DOUBLE(gta4_traffic_density_scale, 1.25, "GTA IV/Population",
                       "Scale GTA IV's requested ambient traffic density")
     .range(0.0, 4.0)
@@ -66,9 +74,20 @@ void ScaleGuestMultiplier(uint8_t* base, uint32_t address,
   }
 }
 
+double AmbientScale(double configured_scale) {
+#if defined(__ANDROID__)
+  return gta4::population::AndroidAmbientScale(
+      configured_scale, REXCVAR_GET(gta4_draw_distance_dynamic_factor),
+      REXCVAR_GET(gta4_android_adaptive_population) &&
+          REXCVAR_GET(gta4_dynamic_draw_distance));
+#else
+  return configured_scale;
+#endif
+}
+
 void ScaleTraffic(uint8_t* base, std::string_view source) {
   ScaleGuestMultiplier(base, kRandomCarDensity,
-                       REXCVAR_GET(gta4_traffic_density_scale), source,
+                       AmbientScale(REXCVAR_GET(gta4_traffic_density_scale)), source,
                        "traffic");
 }
 
@@ -80,7 +99,7 @@ void ScaleParkedCars(uint8_t* base, std::string_view source) {
 
 void ScalePeds(uint8_t* base, std::string_view source) {
   ScaleGuestMultiplier(base, kPedDensity,
-                       REXCVAR_GET(gta4_ped_density_scale), source, "peds");
+                       AmbientScale(REXCVAR_GET(gta4_ped_density_scale)), source, "peds");
 }
 
 void ScaleScenarioPeds(uint8_t* base, std::string_view source) {

@@ -96,6 +96,20 @@ class MotionTracker {
   Vec3 position_, velocity_;
 };
 
+// Keep the retail preload margin as a floor. Above half the pending-request
+// limit, progressively remove only the extra speculative lead; at the limit
+// the original game margin is returned. Required/visible requests are intact.
+inline float CongestionLimitedMargin(float retail_margin, float extended_margin,
+                                    uint32_t pending, uint32_t limit) noexcept {
+  if (!limit || pending >= limit) return retail_margin;
+  if (!std::isfinite(retail_margin) || !std::isfinite(extended_margin) ||
+      extended_margin <= retail_margin) return retail_margin;
+  const double remaining = std::clamp(
+      2.0 * (1.0 - static_cast<double>(pending) / limit), 0.0, 1.0);
+  return static_cast<float>(retail_margin +
+                            (extended_margin - retail_margin) * remaining);
+}
+
 inline float PreloadMargin(float retail_margin, double minimum_margin, double maximum_margin,
                            double closing_speed, double readiness_seconds) noexcept {
   if (!std::isfinite(retail_margin) || retail_margin < 0 || retail_margin >= 500) return retail_margin;

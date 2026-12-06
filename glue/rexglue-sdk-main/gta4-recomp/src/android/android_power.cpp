@@ -20,6 +20,8 @@
 // thermal headroom Android 11) and need the device's power and thermal HALs;
 // without them the hints are skipped.
 #include <dirent.h>
+#include <cerrno>
+#include <sys/resource.h>
 #include <dlfcn.h>
 #include <time.h>
 #include <unistd.h>
@@ -121,6 +123,11 @@ std::vector<pid_t> BusiestThreads(std::unordered_map<pid_t, int64_t>& previous, 
     while (dirent* entry = readdir(directory)) {
       const pid_t tid = pid_t(std::atoi(entry->d_name));
       if (tid <= 0) continue;
+      // Speculative nice-positive work should not drive the frame's ADPF
+      // boost target. Critical and audio threads remain eligible.
+      errno = 0;
+      const int nice = getpriority(PRIO_PROCESS, tid);
+      if (errno == 0 && nice > 0) continue;
       const int64_t time = ThreadCpuNanoseconds(tid);
       if (time < 0) continue;
       current[tid] = time;
@@ -185,7 +192,9 @@ void PowerLoop() {
     if (now >= next_rank) {
       next_rank = now + kRankInterval;
       const std::vector<pid_t> busiest = BusiestThreads(rank_times, 4);
-      if (enabled && busiest != threads) {
+      // A failed session creation (e.g. transient thread exit) must be
+      // retried, including after the feature is toggled off and back on.
+      if (enabled && (busiest != threads || (!session && !busiest.empty()))) {
         if (session) api.close_session(session);
         session = nullptr;
         threads = busiest;

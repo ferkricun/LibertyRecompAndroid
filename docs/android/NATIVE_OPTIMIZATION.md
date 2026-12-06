@@ -562,3 +562,28 @@ starts its lower steps above 34.8 ms (rather than 36), with recovery at <=33.8 m
 all existing cooldowns. These are conservative tuning choices, not measured FPS.
 Run the existing standalone android_adaptive_quality_test.cpp; also validate the
 full build, map/controls, mesh streaming, shadows, and audio on device.
+
+## Dense scenes and pursuits: ambient load and streaming congestion
+
+User reports improved general performance but slowdowns in pursuits and crowded
+areas. No new scene-specific profile; plausible combined costs are world
+streaming, simulation, mesh work and draw submission. Android launch defaults
+already scale the four population channels to 0.4. Under sustained load the
+existing dynamic distance controller drops toward 0.80. At the original ambient
+traffic/ped setter boundaries, use that factor as a pressure signal: keep the
+configured scale at factor >=0.95, smoothly reduce it by at most 30% at <=0.80.
+Thus 0.4 becomes at most 0.28, not a hard global population cap. Only random
+traffic and ambient ped multipliers change. Scenario pedestrians, parked cars,
+zero/sentinel guest values and script-spawn hooks remain unmodified. No forced
+despawn. Recovery applies when the guest next requests the multiplier; actual
+spawn rates and mission balance require on-device validation. Safe mode or
+`--gta4_android_adaptive_population=false` disables this fallback.
+
+Android speculative streaming lead now decreases linearly between half the
+existing pending limit and the limit itself, keeping the retail margin floor
+and the same deadline ordering. This should reduce congestion while driving;
+may trade some earlier preload for lower pressure. The ADPF ranking ignores
+nice-positive speculative threads and retries transient session creation
+failures. When pinning is disabled, skip periodic thread enumeration.
+
+Host policy test: `c++ -std=c++20 -I glue/rexglue-sdk-main/gta4-recomp/src glue/rexglue-sdk-main/tests/regression/android_dense_scene_policy_test.cpp -o /tmp/dense-scene-test && /tmp/dense-scene-test`. Full Android build and pursuit/mission acceptance remain necessary.

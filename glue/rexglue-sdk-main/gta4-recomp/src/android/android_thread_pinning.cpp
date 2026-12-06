@@ -102,6 +102,10 @@ void PinningLoop() {
   for (;;) {
     std::this_thread::sleep_for(std::chrono::seconds(2));
     const uint32_t pinned = std::min<uint32_t>(REXCVAR_GET(gta4_thread_pinning), 4);
+    if (!pinned && !applied) {
+      previous.clear();
+      continue;  // Default: leave Android scheduling alone, no /proc scan.
+    }
     std::vector<std::pair<uint64_t, pid_t>> usage;
     std::vector<pid_t> audio;
     std::unordered_map<pid_t, uint64_t> current;

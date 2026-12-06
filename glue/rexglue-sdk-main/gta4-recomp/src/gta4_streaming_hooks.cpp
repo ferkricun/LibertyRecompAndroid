@@ -232,13 +232,18 @@ float EntityPreloadMargin(uint8_t* base, uint32_t entity, uint32_t view,
   world.distance = distance;
   world.threshold = draw_distance;
   world.deadline = ReadinessDeadline(world.now, distance, draw_distance, closing, false);
-  if (!config.modern || pending_count.load(std::memory_order_relaxed) >= config.pending_limit) {
-    return retail_margin;
-  }
+  const uint32_t pending = pending_count.load(std::memory_order_relaxed);
+  const uint32_t limit = config.pending_limit.load(std::memory_order_relaxed);
+  if (!config.modern || pending >= limit) return retail_margin;
   const double lead = std::clamp(
       static_cast<double>(observed_world_latency.load(std::memory_order_relaxed)) /
           kNanosecondsPerSecond, 0.75, 2.0);
-  return PreloadMargin(retail_margin, config.minimum, config.maximum, closing, lead);
+  const float extended = PreloadMargin(retail_margin, config.minimum, config.maximum, closing, lead);
+#if defined(__ANDROID__)
+  return CongestionLimitedMargin(retail_margin, extended, pending, limit);
+#else
+  return extended;
+#endif
 }
 
 // The caller of this classifier requests models for results 2 and 3 and
