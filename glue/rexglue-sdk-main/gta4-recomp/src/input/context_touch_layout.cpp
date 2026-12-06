@@ -383,9 +383,6 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
                               std::strcmp(label, "ATTACK") == 0)) icon_id = "punch";
     if (action == A::kContext && std::strcmp(label, "ENTER") == 0) icon_id = "enter_vehicle";
     if (action == A::kContext && std::strcmp(label, "EXIT") == 0) icon_id = "exit_vehicle";
-    if (action == A::kContext && std::strcmp(label, "ALT") == 0) icon_id = "melee_alternate";
-    if (action == A::kRunSprint && std::strcmp(label, "BLOCK") == 0) icon_id = "melee_block";
-    if (action == A::kJumpClimb && std::strcmp(label, "KICK") == 0) icon_id = "melee_kick";
     std::snprintf(c.icon_id.data(), c.icon_id.size(), "%s", icon_id);
     if (layout.control_count == layout.controls.size()) {
       overflow_control = c;
@@ -423,11 +420,14 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       right_stick.script = move.script;
     }
     if (mode == ContextTouchMode::kOnFoot || mode == ContextTouchMode::kPhone) {
-      if (options.melee) {
-        primary(A::kFire, "PUNCH", X_INPUT_GAMEPAD_B, 0, 0);
-        primary(A::kContext, "ALT", X_INPUT_GAMEPAD_Y, 0, 1);
-        primary(A::kJumpClimb, "KICK", X_INPUT_GAMEPAD_X, 0, 2);
-        primary(A::kRunSprint, "BLOCK", X_INPUT_GAMEPAD_A, 0, 3);
+      if (options.melee && mode == ContextTouchMode::kOnFoot && !options.phone_visible) {
+        // Only expose the confirmed native punch. X/A/Y are ordinary
+        // jump/sprint/context buttons, not reliable dedicated melee actions.
+        // Keep these controls at their ordinary unarmed locations.
+        primary(A::kFire, "PUNCH", X_INPUT_GAMEPAD_B, 0, 0, V::kLButton);
+        primary(A::kAim, "AIM", 0, 1, 1, V::kRButton);
+        primary(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, 2, V::kSpace);
+        primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 3, V::kShift);
       } else if (options.armed || options.aiming || options.in_cover) {
         primary(A::kFire, options.armed ? "FIRE" : "ATTACK",
                 (options.armed || options.phone_visible || mode == ContextTouchMode::kPhone) ? 0 : X_INPUT_GAMEPAD_B,
@@ -453,7 +453,7 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       hidden(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, V::kSpace);
       // The native preferred-vehicle query can be conservative or temporarily
       // empty. Do not hide the only way to request the game's normal Y action.
-      if (!options.melee && !options.phone_visible && mode == ContextTouchMode::kOnFoot) {
+      if (!options.phone_visible && mode == ContextTouchMode::kOnFoot) {
         primary(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0, 4, V::kF);
       }
       hidden(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0, V::kF);
@@ -661,7 +661,7 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
   const bool phone = options.phone_visible || mode == ContextTouchMode::kPhone;
   if (on_foot) {
     compact(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0,
-            !options.melee && !phone,
+            !phone,
             K::kNativeButton, V::kF);
     compact(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, !phone, K::kNativeButton, V::kShift);
     compact(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, !phone, K::kNativeButton, V::kSpace);

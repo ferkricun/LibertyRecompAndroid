@@ -344,3 +344,20 @@ fight, wait between punches and tap/hold kick and block; verify the combat
 layout returns to normal after the grace and clears on a phone/menu/vehicle
 transition. The 3x gain and grace duration are initial tuning values pending
 hardware feedback.
+
+## Camera tuning and removal of misleading melee buttons
+
+Follow-up hardware feedback confirms the original camera polarity was correct.
+Restore it in gameplay only, retain the existing invert-Y preference and raise
+the base gameplay gain from 36 to 72 units per logical pixel (6x the initial
+12-unit baseline, before clamping). The map and parachute/script camera paths
+are unchanged. Native stick and signed-action replay remain consistent.
+
+Remove the dedicated ALT/KICK/BLOCK presentation: the existing Y/X/A aliases
+are ordinary context/jump/sprint buttons and did not reliably execute melee
+moves on device. Keep the existing native punch and ordinary movement, aim,
+jump, sprint and vehicle-entry controls. Remove the melee grace timer, since
+there are no longer extra combat buttons to hold on screen. Dedicated melee
+actions still exist in retail; they are not exposed as separate touch icons
+until a correct, hardware-validated routing is available. Physical controller
+and keyboard mappings are unchanged.

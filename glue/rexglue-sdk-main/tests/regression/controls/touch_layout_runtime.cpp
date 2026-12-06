@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <string_view>
 
 using namespace gta4::input;
 
@@ -84,6 +85,11 @@ int main(int argc, char** argv) {
                    TouchAction::kAim, TouchAction::kWeaponWheel, TouchAction::kCameraCycle,
                    TouchAction::kLookBehind, TouchAction::kPhone}) require_action(action);
               require_action(TouchAction::kContext);
+              for (size_t i=0;i<layout.control_count;++i) {
+                const auto& c=layout.controls[i];
+                const std::string_view label(c.label.data());
+                assert(!c.visible || (label!="ALT" && label!="BLOCK" && label!="KICK"));
+              }
               if (!options.melee) {
                 require_action(TouchAction::kCover);
                 require_action(TouchAction::kCrouch);
@@ -220,7 +226,8 @@ int main(int argc, char** argv) {
     bool attack=false,enter=false;
     for(size_t i=0;i<foot.control_count;++i) {
       const auto& c=foot.controls[i]; if(!c.visible)continue;
-      attack|=c.action==TouchAction::kFire && c.trigger_side==2;
+      attack|=c.action==TouchAction::kFire &&
+          (armed ? c.trigger_side==2 : c.pad_buttons==rex::input::X_INPUT_GAMEPAD_B);
       enter|=c.action==TouchAction::kContext;
     }
     assert(attack&&enter);
