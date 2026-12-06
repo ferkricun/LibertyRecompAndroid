@@ -836,6 +836,15 @@ void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base, uint32_t
            ? FrontendReplayCurrent(base, epoch)
            : gta4::input::ContextTouchGameplayInputAdmitted()) &&
       !gta4::input::ContextTouchEditorCapturesInput();
+  if (!touch_replay_enabled && g_replay.epoch == epoch && g_replay.map_active &&
+      (g_replay.actions.map_x || g_replay.actions.map_y) && REXCVAR_GET(gta4_touch_trace)) {
+    REXLOG_INFO(
+        "gta4-touch: epoch={} owner=map-replay rejected caller={:08X} control={:08X} "
+        "screen={}->{} user={}->{} requested={}/{}",
+        epoch, caller, control, g_replay.frontend_scope.screen,
+        LoadU32(base, kCurrentScreenAddress), g_replay.input_user,
+        LoadU32(base, control + 3412), g_replay.actions.map_x, g_replay.actions.map_y);
+  }
   const bool controller_navigation =
       ReadAction(base, control, Action::kFrontendDown) ||
       ReadAction(base, control, Action::kFrontendUp) ||
@@ -853,8 +862,25 @@ void GTA4_TouchObserveControlReplay(PPCContext& context, uint8_t* base, uint32_t
   bool changed = false;
   if (touch_replay_enabled) {
     if (g_replay.map_active) {
-      changed |= MergeSignedAction(base, control, Action::kMapX, g_replay.actions.map_x);
-      changed |= MergeSignedAction(base, control, Action::kMapY, g_replay.actions.map_y);
+      const bool trace_pan = REXCVAR_GET(gta4_touch_trace) &&
+          (g_replay.actions.map_x || g_replay.actions.map_y);
+      const uint32_t x_address = ActionAddress(control, Action::kMapX);
+      const uint32_t y_address = ActionAddress(control, Action::kMapY);
+      const uint8_t before_x = trace_pan ? LoadU8(base, x_address + kActionCurrentOffset) : 0;
+      const uint8_t before_y = trace_pan ? LoadU8(base, y_address + kActionCurrentOffset) : 0;
+      const bool changed_x = MergeSignedAction(base, control, Action::kMapX, g_replay.actions.map_x);
+      const bool changed_y = MergeSignedAction(base, control, Action::kMapY, g_replay.actions.map_y);
+      changed |= changed_x || changed_y;
+      if (trace_pan) {
+        REXLOG_INFO(
+            "gta4-touch: epoch={} owner=map-replay caller={:08X} control={:08X} "
+            "requested={}/{} polarity={}/{} raw-x={}->{} raw-y={}->{} changed={}/{}",
+            epoch, caller, control, g_replay.actions.map_x, g_replay.actions.map_y,
+            unsigned(LoadU8(base, x_address)), unsigned(LoadU8(base, y_address)),
+            unsigned(before_x), unsigned(LoadU8(base, x_address + kActionCurrentOffset)),
+            unsigned(before_y), unsigned(LoadU8(base, y_address + kActionCurrentOffset)),
+            changed_x, changed_y);
+      }
     }
     changed |= MergeButton(base, control, Action::kFrontendAccept,
                            g_replay.actions.accept ? kPressed : 0);
