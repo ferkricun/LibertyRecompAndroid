@@ -366,9 +366,16 @@ class MapGesture {
       output.cancelled = true;
       return output;
     }
+    const Point previous = contact->point;
     contact->point = point;
     UpdateTravel(*contact);
     output.consumed = true;
+    // Android may coalesce the final movement into ACTION_UP. Preserve it
+    // without turning a tap or the trailing finger of a pinch into a drag.
+    if (contact_count_ == 1 && !suppress_single_contact_ && contact->moved) {
+      output.pan_x = point.x - previous.x;
+      output.pan_y = point.y - previous.y;
+    }
     const bool waypoint = contact_count_ == 1 && !ever_pinched_ && !contact->moved;
     contact->active = false;
     --contact_count_;
@@ -388,9 +395,9 @@ class MapGesture {
       return output;
     }
     output.consumed = true;
+    output.cancelled = true;
     if (generation != generation_) {
       Reset();
-      output.cancelled = true;
       return output;
     }
     contact->active = false;
