@@ -1379,3 +1379,35 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_draw_descriptor_inputs_test.cpp \
   -o /tmp/draw-descriptor-input-test && /tmp/draw-descriptor-input-test
 ```
+
+
+## Reduce repeated assembly texture walks
+
+The last measured RenderWorkerMain self symbol accounted for 3,397 of
+130,311 CPU samples. The worker's frame-bound accounting scanned all
+texture slots twice, for packed aliases and frontbuffer reader stamps.
+Combine those passes; preserve first-seen alias order and implicit
+postfx/depth handoff reads. Read stamps are written only by the assembly
+worker; skip a relaxed atomic store when the epoch is unchanged.
+The separate protection traversal, publication lock, resource lifetime
+and recorder's conservative newer-epoch policy remain unchanged.
+Reuse the draw-type predicate and avoid rechecking water shaders once
+the frame has already been classified as containing water.
+
+100,000 randomized command comparisons with a concurrent epoch reader
+passed on host with Clang ASan/UBSan and GCC. This is a standalone model
+of the assembly census, not integrated Vulkan or an ARM64 performance
+measurement. The added test is:
+
+```sh
+c++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_assembly_texture_reads_test.cpp \
+  -o /tmp/assembly-reads-test && /tmp/assembly-reads-test
+```
+
+An experimental short LZX match path using exact fixed-width copies
+passed 100,000 whole-window comparisons with ASan/UBSan but was slower
+on two synthetic short-match distributions on the host (median 133.60
+to 148.51 ms and 129.83 to 147.60 ms). It was not committed. No claim is
+made about ARM64 performance of that rejected variant.

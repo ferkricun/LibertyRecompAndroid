@@ -4,6 +4,7 @@
 #include "native_profile_labels.h"
 #include "graphics_system.h"
 #include "native_draw_descriptor_inputs.h"
+#include "native_assembly_texture_reads.h"
 #if defined(__ANDROID__)
 #include <android/log.h>
 #include <pthread.h>
@@ -6478,44 +6479,22 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
       {
         const NativeCommand& assembled = *owner;
         NativeConstantBound& bound = assembly_constant_bound_;
-        if (assembled.type == CommandType::kDrawPrimitive ||
-            assembled.type == CommandType::kDrawPrimitiveUp ||
-            assembled.type == CommandType::kDrawIndexedPrimitive) ++bound.all_draws;
+        const bool is_draw = assembled.type == CommandType::kDrawPrimitive ||
+                             assembled.type == CommandType::kDrawPrimitiveUp ||
+                             assembled.type == CommandType::kDrawIndexedPrimitive;
+        if (is_draw) ++bound.all_draws;
         else if (assembled.type == CommandType::kResolve) ++bound.resolves;
         else if (assembled.type == CommandType::kDepthSurfaceHandoff) ++bound.depth_handoffs;
-        for (const auto& texture : assembled.textures) {
-          if (texture && texture->packed_depth_source &&
-              std::find(bound.packed_alias_generations.begin(), bound.packed_alias_generations.end(),
-                        texture->generation) == bound.packed_alias_generations.end()) {
-            bound.packed_alias_generations.push_back(texture->generation);
-          }
+        // The same inputs RecordNativeFrame's frontbuffer-reader scan reads.
+        // Combine the alias census and read stamps in one traversal.
+        bound.read_epoch = assembly_protection_epoch_;
+        CollectAssemblyTextureReads(assembled, bound.packed_alias_generations, bound.read_epoch);
+        if (!bound.has_water && is_draw && assembled.pipeline_state &&
+            assembled.pipeline_state->pixel_shader_resource &&
+            assembled.pipeline_state->pixel_shader_resource->water_surface) {
+          bound.has_water = true;
         }
-        {
-          // The same inputs RecordNativeFrame's frontbuffer-reader scan reads.
-          const uint32_t read_epoch = assembly_protection_epoch_;
-          bound.read_epoch = read_epoch;
-          const auto mark_read = [read_epoch](const NativeTextureResource* resource) {
-            if (resource)
-              std::atomic_ref(resource->assembly_read_epoch).store(read_epoch, std::memory_order_relaxed);
-          };
-          for (const auto& texture : assembled.textures) {
-            if (!texture) continue;
-            mark_read(texture.get());
-            mark_read(texture->packed_depth_source.get());
-          }
-          mark_read(assembled.postfx_half_scene.get());
-          mark_read(assembled.depth_handoff_source.get());
-          if ((assembled.type == CommandType::kDrawPrimitive ||
-               assembled.type == CommandType::kDrawPrimitiveUp ||
-               assembled.type == CommandType::kDrawIndexedPrimitive) &&
-              assembled.pipeline_state && assembled.pipeline_state->pixel_shader_resource &&
-              assembled.pipeline_state->pixel_shader_resource->water_surface) {
-            bound.has_water = true;
-          }
-        }
-        if ((assembled.type == CommandType::kDrawPrimitive ||
-             assembled.type == CommandType::kDrawPrimitiveUp ||
-             assembled.type == CommandType::kDrawIndexedPrimitive) &&
+        if (is_draw &&
             assembled.shader_state && assembled.shader_state->vertex_constants &&
             assembled.shader_state->pixel_constants) {
           ++bound.draws;
