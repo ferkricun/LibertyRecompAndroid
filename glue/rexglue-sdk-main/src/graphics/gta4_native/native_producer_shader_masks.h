@@ -40,6 +40,20 @@ class NativeProducerShaderMasks {
     devices_.clear();
     metadata_.clear();
   }
+  // Cold diagnostic path: preserve the former direct map lookup semantics,
+  // including handle zero and metadata whose stage does not match the slot.
+  // Do not mutate the active-device or texture-mask memos.
+  struct Hashes { uint64_t vertex = 0, pixel = 0; };
+  Hashes DiagnosticHashes(uint32_t device) const {
+    const auto state = devices_.find(device);
+    if (state == devices_.end()) return {};
+    const auto hash = [&](uint32_t handle) {
+      const auto entry = metadata_.find(handle);
+      return entry == metadata_.end() ? uint64_t{} : entry->second.hash;
+    };
+    return {hash(state->second.vertex), hash(state->second.pixel)};
+  }
+
   bool Resolve(uint32_t device, Masks& out) {
     const State* state = device_state_;
     if (!state || device_ != device) {
