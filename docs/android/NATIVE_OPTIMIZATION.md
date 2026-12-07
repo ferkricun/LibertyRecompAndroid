@@ -3060,3 +3060,47 @@ compiler may already eliminate some redundant mode checks.
 ```sh
 python3 glue/rexglue-sdk-main/tests/regression/native_audio_filter2_transform_test.py
 ```
+
+
+## Separate the two common constant snapshot banks
+
+ConstantSnapshotPool previously used one mutex for all bank sizes and
+looked up a size-specific vector under that mutex on every checkout and
+return. Route the actual 4096-byte vertex and 3584-byte pixel banks to
+independent bounded LIFO pools, each with its own mutex and 8192 pointer
+slots. The original size-list path remains for other sizes. There is
+no change to payload copying, version identity, prefix handling, shared
+ownership, allocation of missing buffers, or the per-size retention
+limit. Final-owner destruction is still the only path returning an
+owned buffer. The new banks live for the process lifetime, like the
+version allocator; their pointer arrays reserve approximately 128 KiB
+combined on 64-bit hosts, without allocating the payloads in advance.
+Overflow deletion occurs outside the bank lock.
+
+The actual new bank header passed Clang and GCC -O3 -Wall -Wextra
+-Werror, and Clang ASan/UBSan with recovery disabled. Each test checked
+capacity/overflow, exact LIFO order, size routing, and 400,000 concurrent
+operations across four threads, tracking unique checkout ownership and
+verifying payload bytes before return. Seven alternating synthetic host
+trials, 250,000 checkout/return pairs per thread (ms, medians):
+
+| Workload | Clang previous/new | GCC previous/new |
+|---|---:|---:|
+| One thread alternating banks | 4.198 / 3.448 | 3.693 / 3.542 |
+| Two threads on separate banks | 21.989 / 13.229 | 21.836 / 13.771 |
+| Two threads alternating banks | 50.301 / 18.755 | 37.555 / 21.848 |
+
+These isolate pointer-pool operations and omit identical payload copies
+and shared_ptr control-block allocations. The benchmark constructs
+local pools and does not reproduce the production thread/retirement
+distribution. The production routing was source-reviewed, not compiled
+in the complete renderer. Full Android integration, gameplay and
+device performance remain pending. No claim of milliseconds saved per
+frame.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_constant_snapshot_banks_test.cpp \
+  -o /tmp/native-constant-banks && /tmp/native-constant-banks bench
+```
