@@ -87,4 +87,4 @@ static double bench(int mode,unsigned n,unsigned leaves){
     }
     return 1000.0*(clock()-start)/CLOCKS_PER_SEC;
 }
-int main(int argc,char **argv){(void)argv;if(argc==1){verify();return 0;}unsigned n[]={250,2576,2576,2576};unsigned leaves[]={200,320,650,1800};for(unsigned j=0;j<4;j++){printf("%u/%u:",n[j],leaves[j]);for(unsigned k=0;k<5;k++){double x,y;if(k%2){y=bench(1,n[j],leaves[j]);x=bench(0,n[j],leaves[j]);}else{x=bench(0,n[j],leaves[j]);y=bench(1,n[j],leaves[j]);}printf(" %.2f/%.2f",x,y);}puts("");}}
+int main(int argc,char **argv){(void)argv;if(argc==1){verify();return 0;}unsigned n[]={250,2576,2576,2576};unsigned leaves[]={200,320,650,1800};for(unsigned j=0;j<4;j++){printf("%u/%u:",n[j],leaves[j]);for(unsigned k=0;k<5;k++){double x,y;if(k%2){y=bench(1,n[j],leaves[j]);x=bench(0,n[j],leaves[j]);}else{x=bench(0,n[j],leaves[j]);y=bench(1,n[j],leaves[j]);}printf(" %.2f/%.2f",x,y);}puts("");}return 0;}

@@ -1688,3 +1688,43 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-reco
   glue/rexglue-sdk-main/tests/regression/native_vertex_mask_reuse_test.cpp \
   -o /tmp/vertex-mask-reuse-test && /tmp/vertex-mask-reuse-test
 ```
+
+
+## Pack direct LZX Huffman symbol and length entries
+
+After the bucketed builder, the inner symbol decoder still needs a dependent
+read from the code-length array for each symbol. For MAINTREE and LENGTH only,
+encode a direct leaf as its 12-bit symbol and a high nibble of code length + 1.
+These are 12-bit lookup tables; direct lengths 1..12 occupy high nibbles 2..13.
+All raw branch indices are below 8192 (the largest table has 9248 entries).
+Indirect subtrees, bit refill and bit removal semantics are unchanged. No
+extra table storage, allocation, or post-build conversion pass. The original
+unpacked bucketed builder is retained. Both reading sites and the builder
+switch together under LIBERTY_ANDROID_PACKED_LZX_HUFFMAN (default ON when the
+bucketed builder is enabled), with the same pinned upstream SHA-256 guards
+and unique reader anchors. PRETREE and ALIGNED stay upstream. Empty LENGTH
+is still rejected before a read by the original decoder.
+
+Host validation: 280 complete canonical trees, including 40 depth-16
+trees; 18,350,080 exhaustive 16-bit prefixes and 1,146,880 sequential
+symbol comparisons with equal symbol, bit buffer, remaining bit count
+and input cursor; 4000 malformed-length variants with equal builder
+return codes and expected packed table representation. Clang ASan/UBSan
+and GCC passed; the existing 42,000 unpacked table comparisons also
+passed with GCC. Tests use a reconstruction of the upstream MSB read
+macros with a synthetic in-memory 16-bit input stream, not the full
+decoder or real compressed assets.
+
+Clang -O3 host benchmark, 10 million symbols per run, median of five
+alternating runs (milliseconds, original reader / packed reader):
+250/250 active symbols 76.62/60.26; 2576/320 79.20/61.16;
+2576/650 77.64/60.66; 2576/1800 81.92/67.89.
+Approximately 17–23% less CPU time in these synthetic decode loops.
+No actual device FPS, full LZX decode time or whole-frame gain established.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/system \
+  glue/rexglue-sdk-main/tests/regression/lzx_huffman_packed_test.c \
+  -o /tmp/lzx-huffman-packed-test && /tmp/lzx-huffman-packed-test
+```

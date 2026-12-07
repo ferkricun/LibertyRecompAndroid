@@ -164,6 +164,7 @@ endif()
 # Chain after the optional match-copy source transformation.
 if(ANDROID)
     option(LIBERTY_ANDROID_FAST_LZX_HUFFMAN "Bucket LZX Huffman symbols by code length" ON)
+    option(LIBERTY_ANDROID_PACKED_LZX_HUFFMAN "Decode large LZX trees with packed symbol/length entries" ON)
     if(LIBERTY_ANDROID_FAST_LZX_HUFFMAN)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${MSPACK_DIR}/lzxd.c" "${MSPACK_DIR}/readhuff.h" "${MSPACK_DIR}/lzx.h")
@@ -189,6 +190,29 @@ static int rex_lzx_dispatch_decode_table(unsigned int nsyms, unsigned int nbits,
 }
 #define make_decode_table rex_lzx_dispatch_decode_table]=])
                 string(REPLACE "${_lzx_huff_anchor}" "${_lzx_huff_include}" _lzx_huff_source "${_lzx_huff_source}")
+                # Both builder and reader must agree on the table representation.
+                # The pinned sources above ensure exactly these two read sites.
+                if(LIBERTY_ANDROID_PACKED_LZX_HUFFMAN)
+                    set(_lzx_main_read "READ_HUFFSYM(MAINTREE, main_element);")
+                    set(_lzx_length_read "READ_HUFFSYM(LENGTH, length_footer);")
+                    string(FIND "${_lzx_huff_source}" "${_lzx_main_read}" _lzx_main_first)
+                    string(FIND "${_lzx_huff_source}" "${_lzx_main_read}" _lzx_main_last REVERSE)
+                    string(FIND "${_lzx_huff_source}" "${_lzx_length_read}" _lzx_length_first)
+                    string(FIND "${_lzx_huff_source}" "${_lzx_length_read}" _lzx_length_last REVERSE)
+                    if(NOT _lzx_main_first EQUAL -1 AND _lzx_main_first EQUAL _lzx_main_last
+                        AND NOT _lzx_length_first EQUAL -1 AND _lzx_length_first EQUAL _lzx_length_last)
+                        string(REPLACE "return rex_lzx_make_decode_table(nsyms, nbits, length, table);"
+                            "return rex_lzx_make_packed_decode_table(nsyms, nbits, length, table);"
+                            _lzx_huff_source "${_lzx_huff_source}")
+                        string(REPLACE "${_lzx_main_read}" "REX_LZX_READ_PACKED_HUFFSYM(MAINTREE, main_element);"
+                            _lzx_huff_source "${_lzx_huff_source}")
+                        string(REPLACE "${_lzx_length_read}" "REX_LZX_READ_PACKED_HUFFSYM(LENGTH, length_footer);"
+                            _lzx_huff_source "${_lzx_huff_source}")
+                        message(STATUS "Android LZX: packed Huffman symbol/length decoding enabled")
+                    else()
+                        message(WARNING "Android LZX: packed reader anchors changed; using unpacked tables")
+                    endif()
+                endif()
                 set(_mspack_lzx_source "${CMAKE_CURRENT_BINARY_DIR}/native_lzxd_huffman.c")
                 set(_lzx_huff_needs_write TRUE)
                 if(EXISTS "${_mspack_lzx_source}")

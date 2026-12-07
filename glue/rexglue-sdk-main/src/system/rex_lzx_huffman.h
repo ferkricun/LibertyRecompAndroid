@@ -9,8 +9,8 @@
  * make_decode_table; bucket symbols by length once instead of rescanning
  * the entire alphabet for each length. LZX's largest alphabet is 2576.
  * Caller must restrict to nbits == 12 and nsyms == 250 or 2576. */
-static inline int rex_lzx_make_decode_table(unsigned int nsyms, unsigned int nbits,
-                                            unsigned char *length, unsigned short *table) {
+static inline int rex_lzx_make_decode_table_impl(unsigned int nsyms, unsigned int nbits,
+                                            unsigned char *length, unsigned short *table, int packed) {
     uint16_t head[17], next[2576];
     unsigned int pos = 0, table_mask = 1u << nbits, bit_mask = table_mask >> 1;
     unsigned int leaf, fill, sym, bit_num, next_symbol;
@@ -27,7 +27,10 @@ static inline int rex_lzx_make_decode_table(unsigned int nsyms, unsigned int nbi
         for (sym = head[bit_num]; sym != UINT16_MAX; sym = next[sym]) {
             leaf = pos;
             if ((pos += bit_mask) > table_mask) return 1;
-            for (fill = bit_mask; fill-- > 0;) table[leaf++] = (unsigned short)sym;
+            /* Direct entries: high nibble 2..13 encodes length+1; raw
+             * branch indices fit below 8192 (maximum node index 4623). */
+            const unsigned short entry = (unsigned short)(sym | (packed ? ((bit_num + 1) << 12) : 0));
+            for (fill = bit_mask; fill-- > 0;) table[leaf++] = entry;
         }
         bit_mask >>= 1;
     }
@@ -57,3 +60,28 @@ static inline int rex_lzx_make_decode_table(unsigned int nsyms, unsigned int nbi
     }
     return pos == table_mask ? 0 : 1;
 }
+
+static inline int rex_lzx_make_decode_table(unsigned int nsyms, unsigned int nbits,
+                                            unsigned char *length, unsigned short *table) {
+    return rex_lzx_make_decode_table_impl(nsyms, nbits, length, table, 0);
+}
+static inline int rex_lzx_make_packed_decode_table(unsigned int nsyms, unsigned int nbits,
+                                                   unsigned char *length, unsigned short *table) {
+    return rex_lzx_make_decode_table_impl(nsyms, nbits, length, table, 1);
+}
+
+/* Used only for MAINTREE and LENGTH after successful construction. The
+ * indirect subtree retains the upstream representation and traversal. */
+#define REX_LZX_READ_PACKED_HUFFSYM(tbl, var) do { \
+    ENSURE_BITS(HUFF_MAXBITS); \
+    huff_sym = HUFF_TABLE(tbl, PEEK_BITS(TABLEBITS(tbl))); \
+    if (huff_sym >= 0x2000u) { \
+        huff_idx = (huff_sym >> 12) - 1; \
+        (var) = huff_sym & 0x0FFFu; \
+    } else { \
+        HUFF_TRAVERSE(tbl); \
+        (var) = huff_sym; \
+        huff_idx = HUFF_LEN(tbl, huff_sym); \
+    } \
+    REMOVE_BITS(huff_idx); \
+} while (0)
