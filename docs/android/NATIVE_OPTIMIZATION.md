@@ -761,3 +761,35 @@ bash os/android/scripts/cpu_frame.sh 15
 python3 -m unittest discover -s os/android/scripts -p test_cpu_frame.py
 ```
 No APK rebuild needed. Device verification and unit test execution pending.
+
+## Profile-driven VMX and queue protection changes
+
+Driving Simpleperf profile: 31,496 samples, including 13,100 libmain and
+8,863 native renderer samples. The leading libmain function was
+sub_829321A0 (764 samples); SIMD shuffle, load and multiply helpers had
+1,358 samples combined. The generated aligned VMX memory instructions use
+VectorMaskL via an aligned load; the previously mutable table forces a
+runtime load/mask sequence even for the fixed first row. All four immutable
+mask/shift tables now have explicit 16-byte alignment and constexpr storage.
+No byte values or guest memory access ordering changed. ARM64 vperm uses
+two-input NEON TBL with indices (control & 31) XOR 15. Bit 4 selects the
+second vector and the low nibble is reversed; upper bits do not matter.
+Preserve the portable SIMDe path on other architectures. A freestanding
+Clang 17 ARM64 assembly experiment confirmed that a constant reversal mask
+removes the runtime mask AND and that the direct permutation emits TBL with
+two table registers. This is not a full Android build or device benchmark.
+
+Queue texture protection previously counted each sampler occurrence even
+when the same texture generation was repeated within a command. Store unique
+nonzero generations, with a 64-bit fingerprint and exact equality check on
+collisions. When more than 16 unique generations appear, both Retain and
+Release still perform the original full traversal. Packed depth sources and
+implicit pass inputs remain protected; no shared ownership or GPU fence
+semantics change. The queue's reference count now represents one logical
+reference per command on the compact path. The standalone regression covers
+100,000 lists, duplicates, zero generations, hash collisions, capacity
+overflow, overlapping commands, and balanced protection. A local standalone
+test of the deduplication algorithm and all 256 VMX control bytes passed
+ASan/UBSan; the integrated regression source and full device build still
+require execution. The profile alone does not distinguish individual callers
+of shared_ptr release or every shuffle; no FPS gain is claimed.

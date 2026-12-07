@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -21,6 +22,28 @@ void VisitNativeCommandTextureGenerations(const Command& command, Visitor&& visi
   texture(command.present_source);
   texture(command.postfx_half_scene);
   for (const auto& resource : command.textures) texture(resource);
+}
+
+// The queue protects presence, not the number of sampler slots that use a
+// generation. Count one logical reference per command when the unique list
+// fits; the caller retains the old full walk if it overflows. A fingerprint
+// avoids linear lookup except on a possible duplicate; equality is exact.
+template <size_t Capacity>
+bool AppendUniqueTextureGeneration(std::array<uint64_t, Capacity>& generations,
+                                   uint8_t& count, uint64_t& seen_bits,
+                                   uint64_t generation) {
+  static_assert(Capacity <= UINT8_MAX);
+  if (!generation) return true;
+  const uint64_t bit = uint64_t{1} << (generation & 63);
+  if (seen_bits & bit) {
+    for (uint8_t i = 0; i < count; ++i) {
+      if (generations[i] == generation) return true;
+    }
+  }
+  if (count == Capacity) return false;
+  generations[count++] = generation;
+  seen_bits |= bit;
+  return true;
 }
 
 // Queue lock owns this index. Counts are logical references, not shared_ptrs or

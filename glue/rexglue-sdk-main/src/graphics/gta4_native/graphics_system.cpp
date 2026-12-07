@@ -20305,10 +20305,12 @@ void Gta4NativeGraphicsSystem::AddProtectedTextureGenerations(
 void Gta4NativeGraphicsSystem::CollectTextureProtection(const NativeCommand& command) {
   command.protected_generation_count = 0;
   command.protected_generations_overflow = false;
+  uint64_t seen_bits = 0;
   VisitProtectedTextureGenerations(command, [&](uint64_t generation) {
-    if (command.protected_generation_count < NativeCommand::kProtectedGenerationCapacity) {
-      command.protected_generations[command.protected_generation_count++] = generation;
-    } else {
+    if (command.protected_generations_overflow) return;
+    if (!AppendUniqueTextureGeneration(command.protected_generations,
+                                       command.protected_generation_count,
+                                       seen_bits, generation)) {
       command.protected_generations_overflow = true;
     }
   });
