@@ -2797,3 +2797,47 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
   glue/rexglue-sdk-main/tests/regression/native_retire_enqueue_test.cpp \
   -o /tmp/native-retire-enqueue && /tmp/native-retire-enqueue
 ```
+
+
+## Cache producer shader texture-mask resolution
+
+Every draw previously looked up the device's active shader state and both
+nonzero shader handles in unordered maps. Encapsulate the two maps in a
+capture-transaction-owned helper. Cache the active device's stable map
+node, selected by SetShader (or a cold resolve), and the last successful
+mask per shader stage. A draw on another device uses the original lookup
+path without displacing the active-device memo. Re-registering, invalid
+metadata, resource release, device destruction and full reset invalidate
+the affected memo entries. Both coalesced and non-coalesced shader-state
+commands use the same setter. A missing or wrong-stage nonzero shader
+still rejects the draw; zero handles and missing devices retain their
+original zero-mask behavior. No change to texture captures, vertex
+texture rechecks, resource ownership, draw order or title ABI.
+
+Actual helper regression: 6,000,000 differential resolutions in 2,000,000
+random mutations/queries, including missing/wrong-stage shaders, device
+zero, repeated resolves, registration replacement, release, clear and
+100,000 additional device insertions. GCC and Clang -O3 plus Clang
+ASan/UBSan passed. Two prior memo designs were rejected because of
+worst-case regressions. Host benchmark medians, seven alternating trials
+of 2,000,000 operations, equal checksums:
+
+| Workload | Clang previous/new (ms) | GCC previous/new (ms) |
+|---|---:|---:|
+| Repeated device and shaders | 10.197 / 4.659 | 20.783 / 8.458 |
+| Switch devices every 16 draws | 9.018 / 9.238 | 21.539 / 20.758 |
+| Switch devices every draw | 10.017 / 9.834 | 22.569 / 20.754 |
+| Change pixel shader each draw | 12.622 / 8.097 | 24.787 / 10.427 |
+
+The sixteen-draw device switch case was 2.4% slower in Clang. These are
+isolated synthetic map operations, not timings of the actual draw capture
+or FPS. All existing producer map mutation sites in graphics_system.cpp
+were source-audited and replaced with the helper; actual full renderer
+compilation, native ARM64 timing and device graphics regression pending.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_producer_shader_masks_test.cpp \
+  -o /tmp/native-producer-shader-masks && /tmp/native-producer-shader-masks bench
+```

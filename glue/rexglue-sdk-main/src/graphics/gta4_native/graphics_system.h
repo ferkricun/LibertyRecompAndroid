@@ -56,6 +56,7 @@
 #include <memory_resource>
 #include "stateful_constant_state.h"
 #include "native_last_device_map.h"
+#include "native_producer_shader_masks.h"
 #include "native_buffer_arena.h"
 #include "native_buffer_mismatch_quarantine.h"
 #include "native_bulb_appearance.h"
@@ -201,16 +202,8 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     VkShaderModule override_late_module = VK_NULL_HANDLE;
   };
 
-  struct ProducerShaderMetadata {
-    ShaderStage stage = ShaderStage::kPixel;
-    uint64_t hash = 0;
-    uint32_t used_texture_mask = 0;
-  };
-
-  struct ProducerDeviceShaderState {
-    uint32_t pixel_shader = 0;
-    uint32_t vertex_shader = 0;
-  };
+  using ProducerShaderMasks =
+      NativeProducerShaderMasks<ShaderStage, ShaderStage::kPixel, ShaderStage::kVertex>;
 
   struct NativeVertexDeclaration {
     uint32_t handle = 0;
@@ -2221,8 +2214,7 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   std::unordered_map<uint64_t, NativeShader*> pixel_shaders_by_hash_;
   std::unordered_map<uint64_t, NativeShader*> vertex_shaders_by_hash_;
   std::unordered_map<uint32_t, NativeShader*> shader_handles_;
-  std::unordered_map<uint32_t, ProducerShaderMetadata> producer_shader_metadata_;
-  std::unordered_map<uint32_t, ProducerDeviceShaderState> producer_device_shader_states_;
+  ProducerShaderMasks producer_shader_masks_;
   std::unordered_map<uint32_t, std::shared_ptr<NativeVertexDeclaration>> vertex_declarations_;
   std::mutex buffer_resource_mutex_;
   std::unordered_map<uint32_t, std::shared_ptr<const NativeBufferResource>> buffer_resources_;

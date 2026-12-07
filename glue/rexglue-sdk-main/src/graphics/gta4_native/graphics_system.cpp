@@ -4726,10 +4726,10 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
         cache_entry && StockShaderCacheEntryMatchesStage(*cache_entry, registration.stage) &&
         !(cache_entry->usedTextureMask & ~kSupportedShaderTextureMask);
     if (metadata_valid) {
-      producer_shader_metadata_[registration.shader] = {registration.stage, registration.hash,
-                                                        cache_entry->usedTextureMask};
+      producer_shader_masks_.Register(registration.shader, {registration.stage, registration.hash,
+                                                            cache_entry->usedTextureMask});
     } else {
-      producer_shader_metadata_.erase(registration.shader);
+      producer_shader_masks_.EraseShader(registration.shader);
       static std::atomic<uint64_t> missing_texture_metadata_count{0};
       const uint64_t count = NextNativeTraceDiagnosticCount(missing_texture_metadata_count);
       if (count <= 64 || !(count % 1024)) {
@@ -4745,22 +4745,19 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
   } else if (header.type == CommandType::kSetPixelShader ||
              header.type == CommandType::kSetVertexShader) {
     const auto& shader = *static_cast<const SetShaderCommand*>(command);
-    ProducerDeviceShaderState& state = producer_device_shader_states_[shader.device];
-    if (header.type == CommandType::kSetPixelShader) {
-      state.pixel_shader = shader.shader;
-    } else {
-      state.vertex_shader = shader.shader;
-    }
+    producer_shader_masks_.SetShader(shader.device,
+        header.type == CommandType::kSetPixelShader ? ShaderStage::kPixel : ShaderStage::kVertex,
+        shader.shader);
   } else if (header.type == CommandType::kReleaseResource) {
     const auto& release = *static_cast<const ReleaseResourceCommand*>(command);
-    producer_shader_metadata_.erase(release.resource);
+    producer_shader_masks_.EraseShader(release.resource);
   }
 
   if (header.type == CommandType::kDeviceCreated || header.type == CommandType::kDeviceDestroyed) {
     const uint32_t device = CommandDevice(header.type, command);
     const auto& device_command = *static_cast<const DeviceCommand*>(command);
     if (header.type == CommandType::kDeviceDestroyed || device_command.mode != 2) {
-      producer_device_shader_states_.erase(device);
+      producer_shader_masks_.EraseDevice(device);
     }
     std::lock_guard snapshot_lock(device_snapshot_mutex_);
     last_device_snapshots_.erase(device);
@@ -5060,30 +5057,12 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
   if (header.type == CommandType::kDrawPrimitive || header.type == CommandType::kDrawPrimitiveUp ||
       header.type == CommandType::kDrawIndexedPrimitive) {
     const uint32_t device = CommandDevice(header.type, command);
-    const auto producer_state = producer_device_shader_states_.find(device);
-    uint32_t vertex_texture_mask = 0;
-    if (producer_state != producer_device_shader_states_.end()) {
-      const auto append_shader_usage = [this, &native_command, &vertex_texture_mask](
-                                           uint32_t shader_handle, ShaderStage expected_stage) {
-        if (!shader_handle) {
-          return true;
-        }
-        const auto metadata = producer_shader_metadata_.find(shader_handle);
-        if (metadata == producer_shader_metadata_.end() ||
-            metadata->second.stage != expected_stage) {
-          return false;
-        }
-        native_command.used_texture_mask |= metadata->second.used_texture_mask;
-        if (expected_stage == ShaderStage::kVertex) {
-          vertex_texture_mask |= metadata->second.used_texture_mask;
-        }
-        return true;
-      };
-      if (!append_shader_usage(producer_state->second.pixel_shader, ShaderStage::kPixel) ||
-          !append_shader_usage(producer_state->second.vertex_shader, ShaderStage::kVertex)) {
-        return reject(header.type, "active-shader-texture-metadata");
-      }
+    ProducerShaderMasks::Masks shader_masks;
+    if (!producer_shader_masks_.Resolve(device, shader_masks)) {
+      return reject(header.type, "active-shader-texture-metadata");
     }
+    native_command.used_texture_mask |= shader_masks.used;
+    const uint32_t vertex_texture_mask = shader_masks.vertex;
 
     const uint8_t* device_memory = memory_->TranslateVirtual<const uint8_t*>(device);
     if (!device_memory) {
@@ -7768,9 +7747,9 @@ bool Gta4NativeGraphicsSystem::CoalesceStateCommand(const void* command, size_t 
     case CommandType::kSetPixelShader:
     case CommandType::kSetVertexShader: {
       const auto& shader = *static_cast<const SetShaderCommand*>(command);
-      ProducerDeviceShaderState& state = producer_device_shader_states_[shader.device];
-      if (header.type == CommandType::kSetPixelShader) state.pixel_shader = shader.shader;
-      else state.vertex_shader = shader.shader;
+      producer_shader_masks_.SetShader(shader.device,
+          header.type == CommandType::kSetPixelShader ? ShaderStage::kPixel : ShaderStage::kVertex,
+          shader.shader);
       break;
     }
     default:
@@ -9114,8 +9093,7 @@ void Gta4NativeGraphicsSystem::DestroyShaderResources() {
   shader_handles_.clear();
   {
     std::lock_guard capture_lock(command_capture_mutex_);
-    producer_shader_metadata_.clear();
-    producer_device_shader_states_.clear();
+    producer_shader_masks_.Clear();
   }
   pixel_shaders_by_hash_.clear();
   vertex_shaders_by_hash_.clear();
