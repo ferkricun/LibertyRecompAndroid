@@ -3,6 +3,7 @@
 #include "core/font_atlas.h"
 #include "native_profile_labels.h"
 #include "graphics_system.h"
+#include "native_draw_descriptor_inputs.h"
 #if defined(__ANDROID__)
 #include <android/log.h>
 #include <pthread.h>
@@ -19648,7 +19649,7 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
   std::vector<std::pair<NativeCommand*, NativeDrawDescriptorKey>> cached_draws;
   std::vector<NativeCommand*> indexed_draw_commands;
   if (native_descriptor_backend_ == NativeDescriptorBackend::kIndexed) {
-    indexed_draw_commands.reserve(draw_count);
+    if (!native_descriptor_paging_) indexed_draw_commands.reserve(draw_count);
   } else {
     cached_draws.reserve(draw_count);
   }
@@ -19720,12 +19721,9 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
       alpha_card_category = ClassifyAlphaCardDiagnosticShader(alpha_card_pixel_shader->filename);
     }
 
-    std::array<VkDescriptorImageInfo, kShaderTextureCount> images_2d{};
-    std::array<VkDescriptorImageInfo, kShaderTextureCount> images_2d_array{};
-    std::array<VkDescriptorImageInfo, kShaderTextureCount> images_3d{};
-    std::array<VkDescriptorImageInfo, kShaderTextureCount> images_cube{};
-    std::array<VkDescriptorImageInfo, kShaderTextureCount> samplers{};
-    std::array<uint64_t, kShaderTextureCount> image_lifetimes{};
+    // The eventual key only consumes image views, samplers and lifetimes.
+    // Vulkan image layouts are supplied later when descriptor writes are built.
+    NativeDrawDescriptorKey descriptor_key{};
     command.descriptor_page = UINT32_MAX;
     command.image_descriptor_epoch = 0;
     command.sampler_descriptor_epoch = 0;
@@ -19755,15 +19753,9 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
     command.failed_texture_mask = 0;
     command.bindings_prepared = false;
     for (uint32_t stage = 0; stage < kShaderTextureCount; ++stage) {
-      images_2d[stage] = {VK_NULL_HANDLE, null_texture_2d_.view,
-                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      images_2d_array[stage] = {VK_NULL_HANDLE, null_texture_2d_array_.view,
-                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      images_3d[stage] = {VK_NULL_HANDLE, null_texture_3d_.view,
-                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      images_cube[stage] = {VK_NULL_HANDLE, null_texture_cube_.view,
-                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      samplers[stage] = {null_sampler_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+      SetNativeNullDrawDescriptorStage(descriptor_key, stage, null_texture_2d_.view,
+          null_texture_2d_array_.view, null_texture_3d_.view, null_texture_cube_.view,
+          null_sampler_);
       if (native_descriptor_backend_ == NativeDescriptorBackend::kIndexed && native_descriptor_paging_) {
         command.texture_descriptor_indices[stage] = 0;
         command.sampler_descriptor_indices[stage] = 0;
@@ -19780,11 +19772,20 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
         command.sampler_descriptor_indices[stage] = stage;
       }
 
-      NativeSampler* sampler = nullptr;
       const uint32_t stage_bit = 1u << stage;
       const bool required = (command.used_texture_mask & stage_bit) != 0;
-      NativeTextureImage* image = required
-          ? prepared_image(command.textures[stage]) : nullptr;
+      if (!required) {
+        // The null handles and indices were initialized above, and the
+        // realization/masks were reset for all stages before this loop.
+        // The stable indexed path still requires both null slots on page 0.
+        if (native_descriptor_backend_ == NativeDescriptorBackend::kIndexed &&
+            !native_descriptor_paging_ &&
+            (native_null_image_descriptor_.page != 0 ||
+             native_null_sampler_descriptor_.page != 0)) return false;
+        continue;
+      }
+      NativeSampler* sampler = nullptr;
+      NativeTextureImage* image = prepared_image(command.textures[stage]);
       if (image && command.temporal_scene_binding && command.temporal_scene_stage == stage)
         image = command.temporal_scene_binding;
       if (image == command.temporal_scene_binding && image) {
@@ -19795,30 +19796,30 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
       }
       if (image) {
         VkImageView image_view = image->resource.view;
-        image_lifetimes[stage] = image->descriptor_lifetime;
+        descriptor_key.image_lifetimes[stage] = image->descriptor_lifetime;
         if (!prepared_texture_views_.empty()) {
           if (const auto swapped = prepared_texture_views_.find(image);
               swapped != prepared_texture_views_.end()) {
             image_view = swapped->second.view;
-            image_lifetimes[stage] = swapped->second.lifetime;
+            descriptor_key.image_lifetimes[stage] = swapped->second.lifetime;
           }
         }
         switch (image->source->info.dimension) {
           case xenos::DataDimension::k3D:
-            images_3d[stage].imageView = image_view;
+            descriptor_key.images_3d[stage] = image_view;
             break;
           case xenos::DataDimension::kCube:
-            images_cube[stage].imageView = image_view;
+            descriptor_key.images_cube[stage] = image_view;
             break;
           case xenos::DataDimension::k2DOrStacked:
             if (image->source->info.is_stacked) {
-              images_2d_array[stage].imageView = image_view;
+              descriptor_key.images_2d_array[stage] = image_view;
             } else {
-              images_2d[stage].imageView = image_view;
+              descriptor_key.images_2d[stage] = image_view;
             }
             break;
           default:
-            images_2d[stage].imageView = image_view;
+            descriptor_key.images_2d[stage] = image_view;
             break;
         }
         NativeSamplerKey effective_sampler_key{};
@@ -19835,7 +19836,7 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
           }
         }
         if (sampler) {
-          samplers[stage].sampler = sampler->sampler;
+          descriptor_key.samplers[stage] = sampler->sampler;
         }
         if (IsHoveGantryGeometryCandidate(command)) {
           static std::atomic<uint64_t> hove_sample_bind_count{0};
@@ -20047,7 +20048,7 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
                 "texture-index={} sampler-index={}",
                 trace, stage, image->source->vector_font_id, image->source->handle,
                 image->source->generation, uint32_t(image->source->info.dimension),
-                fmt::ptr(image->resource.view), fmt::ptr(samplers[stage].sampler), !sampler,
+                fmt::ptr(image->resource.view), fmt::ptr(descriptor_key.samplers[stage]), !sampler,
                 command.texture_descriptor_indices[stage],
                 command.sampler_descriptor_indices[stage]);
           }
@@ -20097,7 +20098,7 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
         binding.texture_stage = stage;
         binding.image = image ? image->resource.image : VK_NULL_HANDLE;
         binding.view = image ? image->resource.view : null_texture_2d_.view;
-        binding.sampler = samplers[stage].sampler;
+        binding.sampler = descriptor_key.samplers[stage];
         binding.image_lifetime = image ? image->descriptor_lifetime : 0;
         if (sampler) binding.sampler_info = sampler->creation_info;
       }
@@ -20113,16 +20114,7 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
       continue;
     }
 
-    NativeDrawDescriptorKey descriptor_key{};
     descriptor_key.layout_epoch = next_cached_descriptor_epoch_;
-    descriptor_key.image_lifetimes = image_lifetimes;
-    for (uint32_t stage = 0; stage < kShaderTextureCount; ++stage) {
-      descriptor_key.images_2d[stage] = images_2d[stage].imageView;
-      descriptor_key.images_2d_array[stage] = images_2d_array[stage].imageView;
-      descriptor_key.images_3d[stage] = images_3d[stage].imageView;
-      descriptor_key.images_cube[stage] = images_cube[stage].imageView;
-      descriptor_key.samplers[stage] = samplers[stage].sampler;
-    }
     if (native_descriptor_backend_ == NativeDescriptorBackend::kIndexed && native_descriptor_paging_) {
       if (!AssignIndexedWorkingSet(command, descriptor_key)) return false;
       previous_prepared_draw = &command;

@@ -1345,3 +1345,37 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_dirty_bit_runs_test.cpp \
   -o /tmp/dirty-runs-test && /tmp/dirty-runs-test
 ```
+
+
+## Build texture descriptor keys directly
+
+PrepareFrameTextures was the leading recorder self symbol (2,218 samples).
+For a cache miss the former draw path constructed five arrays of
+VkDescriptorImageInfo (26 stages each), populated the view and sampler
+fields, then copied them into the final NativeDrawDescriptorKey. The Vulkan
+descriptor writes later reconstruct their own layouts. Build the final
+key at the original stage initialization and update points instead. Keep
+null handles, lifetimes (including resolve swaps), per-dimension views,
+sampler selection, layout epoch, paging, stable descriptor validation and
+cached-backend fallback. A stage not required by the shader has already
+received null descriptors and kUnused realization, so skip its redundant
+binding decision, mask checks and sampler path; still validate live null
+slots and page zero for the nonpaged stable indexed path. Do not allocate
+the unused indexed-draw vector capacity on the paged path. This does not
+change descriptor writes, shader code, draw order, texture quality or
+resource lifetimes. No FPS improvement has been measured.
+
+The new helper and a model of the old and new key assembly passed
+100,000 randomized 26-stage comparisons with strict ASan/UBSan on host,
+including empty/full/sparse stage masks, all four image dimensions,
+missing images/samplers, and arbitrary null handles and lifetimes.
+This is not an integrated Vulkan execution test. Full Android
+compilation, both descriptor backends and scene/device acceptance
+remain necessary.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_draw_descriptor_inputs_test.cpp \
+  -o /tmp/draw-descriptor-input-test && /tmp/draw-descriptor-input-test
+```
