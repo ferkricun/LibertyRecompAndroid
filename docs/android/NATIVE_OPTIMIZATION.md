@@ -959,3 +959,45 @@ benchmarks have not been executed. Re-run both regressions against the
 repository headers. The previous profile identity is tied to the previous
 commit; do not bypass the PGO identity check. Use an ordinary build for the
 next development iteration or record a new matching profile.
+
+## Remove development diagnostics from the normal Android hot path
+
+In the supplied PGO runtime log, from 23:28:02 onwards there were 661
+disabled shadow-trace heartbeats, 64 draw-census reports, 436 virtual
+resource reports and 36 pipeline telemetry windows. The shadow heartbeat
+was incremented on every shadow-trace check even when the trace CVar was
+zero (one log per 16,384 checks, implying roughly 10.8 million checks
+during this excerpt). Skip the heartbeat RMW and formatting when the
+trace is disabled; still reset the trace state on disable and preserve
+explicit trace sessions. No shadow rendering changes.
+
+The Android draw census was walking every pending draw and constructing
+a formatted string/map key every three seconds, including ordinary play.
+Make that expensive diagnostic opt-in via --gta4_native_draw_census=true,
+or enable native trace. The frequent virtual resource unlock message is
+also gated by native trace on Android; dirty-resource bookkeeping is
+unchanged and desktop logging is unchanged.
+
+The pipeline reports exchanged all 149,632 entries across the source-line
+and split-reason counters every 120 frames (40,000 + 40,000 + 65,536 +
+4,096). Most are zero. Read each slot first, exchange only a nonzero
+counter, and use relaxed atomic increments and exchanges because the
+counters do not synchronize GPU resources. An increment racing a read of
+zero is retained for the next report. The report is still an approximate
+concurrent window, not a synchronized snapshot. Preserve all driver
+calls and the remaining pipeline, audio, thermal and frame telemetry.
+
+The existing native sub_82199BC8 ramped-mix hook was inspected: the
+supplied profile has nonzero counters for sub_82199BC8 and zero counters
+for __imp__sub_82199BC8. Do not add a duplicate substitution. Native audio
+quality and mixer math are unchanged in this iteration.
+
+Host regression: the standalone helper preserved all 400,000 concurrent
+increments and passed strict ASan/UBSan.
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_diagnostic_counters_test.cpp -o /tmp/diag-test
+/tmp/diag-test
+```
+Android runtime build and on-device performance remain unverified.
