@@ -2901,3 +2901,65 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_fixed_hash_block_test.cpp \
   -lxxhash -o /tmp/native-fixed-hash-block && /tmp/native-fixed-hash-block bench
 ```
+
+
+## Specialize single-run compact constant captures
+
+After the original mask and bounds validation, detect a single maximal
+dirty run from its start mask. Emit the sole range and assign its bytes
+directly; multi-run captures retain the previous reserve and enumeration
+path. Zero masks and invalid source/group combinations retain their
+original behavior. The actual production delta uses std::vector for
+both ranges and bytes. No snapshot completeness or dirty semantics change.
+
+Host regression: 705,600 comparisons against the preceding algorithm,
+covering every contiguous mask at group widths 1, 7 and 64, bank sizes
+0..64 groups, and 300,000 randomized masks, widths and bank sizes.
+Exact acceptance, range order, offsets, bytes and completeness checked.
+GCC and Clang -O3 -Wall -Wextra -Werror -march=native and Clang
+ASan/UBSan passed. The locally tested header fingerprint matches the
+published source. The checked-in test embeds the previous helper.
+
+Host synthetic timings (ms), 1,048,576 captures per trial, median of
+seven alternating trials, matching checksums:
+
+| Mask distribution | Allocation | Clang before/after | GCC before/after |
+|---|---|---:|---:|
+| Single run | reused | 23.987 / 21.062 | 20.585 / 20.686 |
+| Single run | fresh | 49.954 / 50.659 | 48.761 / 49.139 |
+| Random | reused | 187.114 / 185.564 | 95.905 / 93.511 |
+| Random | fresh | 206.982 / 207.675 | 138.148 / 137.952 |
+| 75% single run | reused | 64.569 / 56.567 | 36.294 / 35.651 |
+| 75% single run | fresh | 105.494 / 98.404 | 75.202 / 77.642 |
+| Sparse random | reused | 58.934 / 56.352 | 29.138 / 29.773 |
+| Sparse random | fresh | 75.710 / 72.956 | 51.433 / 48.590 |
+
+Results are mixed, particularly for GCC and fresh allocations. Do not
+infer a frame-time gain or assume the mask distribution in production.
+Full renderer compilation and actual ARM64 timings remain pending.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -march=native \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/compact_constant_single_run_test.cpp \
+  -o /tmp/compact-single-run && /tmp/compact-single-run bench
+```
+
+## Reuse device translation inside a synchronous command capture
+
+ValidateAndCopyCommand resolved the same guest device up to four times
+and translated its guest address up to three times for an indexed or
+ordinary draw. Resolve and translate once for draw/clear, retaining a
+local span of the same device memory. The inspected Memory::LookupHeap
+implementation selects a fixed heap by the guest address; TranslateVirtual
+adds the heap's host-address offset. The span is not a byte snapshot and
+is never retained across commands. Constant, surface, stream, index,
+bulb and texture reads retain their original positions and sequence.
+Non-draw/clear commands do not translate a device. The initial null
+translation check remains; the later identical checks are removed.
+
+Source audit and remote diff verification only. Normal renderer lifetime
+must keep the guest mapping stable during synchronous capture, as it
+already must during reads from the original local spans. Full compilation,
+device regression and performance measurement remain pending. No measured
+frame-time improvement is claimed.
