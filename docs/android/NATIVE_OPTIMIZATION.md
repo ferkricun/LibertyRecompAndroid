@@ -2622,3 +2622,53 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_audio_gather_run_test.cpp \
   -o /tmp/audio-gather-run && /tmp/audio-gather-run
 ```
+
+
+## Specialize long LZX matches with a two-byte period
+
+The guarded Android LZX match-copy helper previously seeded and
+repeatedly doubled the decoded prefix for distance-two matches. For
+count >= 24 and distance == 2, read the two initialized bytes once,
+replicate the native-endian 16-bit value across a uint64_t, and write
+bounded eight-byte chunks followed by the exact remaining tail.
+Repeated words preserve the byte pattern on either endian order.
+No unaligned typed load/store, overread or overrun is introduced.
+Short matches, nonoverlapping matches, other periods and the existing
+fallback retain their original algorithms. This is lossless and does
+not change streaming data or texture quality.
+
+The broad short-match prototypes were rejected: they improved some
+synthetic distributions but regressed others substantially. A
+two/four-byte-period prototype also regressed some mixed cases on
+Clang; retain only the two-byte specialization.
+
+Actual helper differential regression: 504,112 whole-buffer
+comparisons against a byte-by-byte forward reference, including
+all lengths 0..256 for distance two at 16 alignments, random
+distances, overlap, zero distance/count, and untouched sentinels.
+Clang -O3, GCC -O3 and Clang ASan/UBSan passed. Host x86-64
+microbenchmark, 1,048,576 matches per trial, median of seven alternating
+trials, matching checksums:
+
+| Synthetic distribution | Clang previous/new (ms) | GCC previous/new (ms) |
+|---|---:|---:|
+| Long, distance two | 44.918 / 25.299 | 46.005 / 27.953 |
+| Long, distance four | 33.204 / 33.151 | 35.317 / 36.366 |
+| Short, mixed distances | 19.246 / 19.670 | 16.552 / 16.595 |
+| Long, mixed distances | 23.717 / 23.577 | 24.262 / 26.457 |
+| Mixed lengths/distances | 24.298 / 23.768 | 25.504 / 24.786 |
+
+Clang shows a 43.7% reduction for the targeted operation and a 2.2%
+reduction in the mixed benchmark; the short case was 2.2% slower.
+GCC long mixed was 9.0% slower. These isolated timings are not a
+whole-decoder benchmark or device measurements. Actual LZX match
+distribution, ARM64 compilation and performance, integration build
+and in-game streaming validation remain pending. The existing
+fast-match build switch remains the fallback.
+
+```sh
+cc -std=c11 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/system \
+  glue/rexglue-sdk-main/tests/regression/lzx_match_period2_test.c \
+  -o /tmp/lzx-period2 && /tmp/lzx-period2 bench
+```

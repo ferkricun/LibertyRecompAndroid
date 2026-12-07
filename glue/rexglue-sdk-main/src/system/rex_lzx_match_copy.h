@@ -1,11 +1,11 @@
 #pragma once
 #include <stddef.h>
 #include <string.h>
+#include <stdint.h>
 
 /* LZ matches may read bytes just produced by the same match. A single
  * memmove is NOT equivalent when source precedes destination and overlaps.
- * Keep the short/common path simple; use bounded nonoverlapping copies for
- * long matches. Caller has already validated the dictionary bounds. */
+ * Caller has already validated the dictionary bounds. */
 static inline void rex_lzx_copy_match(unsigned char *dest, size_t distance,
                                       size_t count) {
     const unsigned char *src = dest - distance;
@@ -15,9 +15,13 @@ static inline void rex_lzx_copy_match(unsigned char *dest, size_t distance,
         memcpy(dest, src, count);
     } else if (distance == 1) {
         memset(dest, *src, count);
+    } else if (distance == 2) {
+        uint16_t word;
+        memcpy(&word, src, sizeof word);
+        const uint64_t pattern = (uint64_t)word * UINT64_C(0x0001000100010001);
+        while (count >= 8) { memcpy(dest, &pattern, 8); dest += 8; count -= 8; }
+        if (count) memcpy(dest, &pattern, count);
     } else {
-        /* Seed one period, then double the initialized prefix. Every copy
-         * is disjoint, including the final partial period. */
         size_t done = distance;
         memcpy(dest, src, distance);
         while (done < count) {
