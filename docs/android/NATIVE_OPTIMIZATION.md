@@ -1495,3 +1495,52 @@ c++ -std=c++20 -O2 -ffp-contract=off -pthread -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_vertex_cache_exact_order_test.cpp \
   -o /tmp/vertex-order-test && /tmp/vertex-order-test
 ```
+
+
+## Deduplicate lazy-resolve input history writes
+
+RecordNativeFrame was 5.66% of the last recorder-filtered sample,
+with hash-table operations appearing repeatedly. The lazy-resolve
+input scan previously wrote the same frame number to texture_input_frames_
+for every use of a texture or packed depth source. The recorder now
+uses a separate, monotonically advancing scan epoch and an eight-byte
+recorder-only stamp per NativeTextureResource. Fresh resources start
+at zero (all four production construction sites use default construction).
+Each object writes its generation's history at most once per scan.
+Packed sources are marked independently; this matters if an object
+first appears as an alias source and later as a direct texture.
+The long-lived generation-to-last-use map, pruning policy, fallback
+frontbuffer-reader scan and resolve decisions remain unchanged.
+No reset or reuse of epochs; exhaustion disables deduplication.
+There are no new shared owners or atomic operations. Resource lifetime
+is still held by the original commands; no raw pointer is retained.
+The new stamp is only touched by the same serialized recorder path
+that owns the history map.
+
+Host Clang ASan/UBSan and GCC tests compare the original and revised
+maps after 1,000 scans of 4,000 inputs each, including repeated frame
+numbers, aliases, null inputs, repeated generations, fresh objects
+at reused addresses, history resets and the epoch-zero fallback.
+Synthetic host benchmark, 20 million input visits, median of three
+runs (milliseconds):
+
+| Distinct resources | Original | Stamped |
+| --- | ---: | ---: |
+| 64 | 146.85 | 9.53 |
+| 256 | 70.35 | 9.42 |
+| 1024 | 61.98 | 10.49 |
+| 4096 | 76.22 | 19.46 |
+| 50000 (no repeated inputs per scan) | 111.53 | 122.60 |
+
+These are isolated map-update benchmarks, not game timings.
+The no-reuse case regresses about 10%; the tradeoff favors scenes that
+reuse material textures across draws. A separate fixed-size hash
+memo was discarded because collisions caused larger regressions.
+Android integration, ARM64 timings and graphics validation pending.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_texture_input_scan_test.cpp \
+  -o /tmp/texture-input-test && /tmp/texture-input-test
+```

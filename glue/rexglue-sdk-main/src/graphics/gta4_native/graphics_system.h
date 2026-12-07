@@ -72,6 +72,7 @@
 #include "native_lighting_lineage.h"
 #include "native_memory_samples.h"
 #include "native_owner_retirement.h"
+#include "native_texture_input_scan.h"
 #include "native_performance_samples.h"
 #include "native_profile_detail.h"
 #include "native_pipeline_lookup_memo.h"
@@ -421,6 +422,8 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     // The latest assembly epoch whose commands read this resource, written by
     // the render worker (atomic_ref) and read by the recorder; never decreases.
     mutable uint32_t assembly_read_epoch = 0;
+    // Recorder only, like texture_input_frames_; independent of worker epochs.
+    mutable uint64_t recorder_input_scan_epoch = 0;
   };
 
   struct SynchronousCommand {
@@ -2263,6 +2266,7 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   // Last frame each texture generation was an input (A3 lazy resolves), and the
   // guest textures the title ever read back on the CPU (never skipped).
   std::unordered_map<uint64_t, uint32_t> texture_input_frames_;
+  NativeTextureInputScanEpoch texture_input_scan_epoch_;
   std::mutex cpu_read_textures_mutex_;
   std::unordered_set<uint32_t> cpu_read_textures_;
   NativeFrameContextRing frame_context_ring_;

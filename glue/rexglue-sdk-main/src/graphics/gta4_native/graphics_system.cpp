@@ -31276,15 +31276,20 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
   const bool lazy_resolves = REXCVAR_GET(gta4_native_lazy_resolves) && !diagnostic_frame &&
                              !fire_frame_ && !force_content_probe;
   {
-    const auto mark_input = [&](const std::shared_ptr<const NativeTextureResource>& texture) {
-      if (!texture) return;
-      texture_input_frames_[texture->generation] = submitted_frame;
-      if (texture->packed_depth_source)
-        texture_input_frames_[texture->packed_depth_source->generation] = submitted_frame;
-    };
     // Presentation is not recorded here: A11 needs the frontbuffer's other
     // readers, and A3 checks the present source separately.
     if (lazy_resolves) {
+      // Resource generations are immutable. The recorder owns both the map
+      // and these scan stamps, including when recording runs on the idle worker.
+      const uint64_t scan_epoch = texture_input_scan_epoch_.Begin();
+      const auto write = [&](uint64_t generation) {
+        texture_input_frames_[generation] = submitted_frame;
+      };
+      const auto mark_input = [&](const std::shared_ptr<const NativeTextureResource>& texture) {
+        if (!texture) return;
+        MarkNativeTextureInput(texture.get(), scan_epoch, write);
+        MarkNativeTextureInput(texture->packed_depth_source.get(), scan_epoch, write);
+      };
       for (const NativeCommand& scan : current_frame_) {
         for (const auto& texture : scan.textures) mark_input(texture);
         mark_input(scan.postfx_half_scene);
