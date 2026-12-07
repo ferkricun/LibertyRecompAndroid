@@ -12,6 +12,7 @@
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
+#include "native_constant_compare_neon.h"
 #endif
 
 namespace rex::graphics::gta4_native {
@@ -73,6 +74,16 @@ class NativeConstantUploadTracker {
       }
     };
     size_t relative = 0;
+#if defined(__aarch64__)
+    for (; existing - relative >= 64; relative += 64) {
+      written += CompareStoreConstantGroup(storage.data() + offset + relative,
+                                           source.data() + relative, guest_word_order);
+    }
+    for (; relative < existing; relative += kRegisterBytes) {
+      written += CompareStoreConstantRegister(storage.data() + offset + relative,
+                                              source.data() + relative, guest_word_order);
+    }
+#else
     // Reject equal cache-line-sized groups in one comparison. Changed groups
     // still store/count only different registers, preserving exact bit patterns.
     for (; existing - relative >= 64; relative += 64) {
@@ -96,6 +107,7 @@ class NativeConstantUploadTracker {
         written += kRegisterBytes;
       }
     }
+#endif
     if (relative < source.size()) {
       convert(storage.data() + offset + relative, source.data() + relative, source.size() - relative);
       written += source.size() - relative;

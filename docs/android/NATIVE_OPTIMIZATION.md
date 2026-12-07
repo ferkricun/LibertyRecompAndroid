@@ -1243,3 +1243,44 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   -o /tmp/native-hot-math-test && /tmp/native-hot-math-test
 ```
 On an ARM64 host the same test also executes the NEON comparisons.
+
+
+## ARM64 constant upload comparison in registers
+
+User reports the previous NEON audio/plane changes made the game much smoother.
+No fresh timed profile exists for the new build. The previous recorder profile
+and existing constant upload comments identify substantial constant handling
+work. Keep the upload allocation, cached-prefix admission, exact register
+comparison, bytes-written accounting and uncached tail unchanged. On ARM64
+load four source and destination registers, reverse bytes within guest words
+when required, compare by XOR and a group reduction, and write only changed
+16-byte registers. The single-register remainder uses the same bitwise policy.
+No stack conversion buffer or repeated destination read within a group.
+Other architectures retain their original path. No shader ABI, quality,
+synchronization or guest simulation change.
+
+The standalone new NEON helper cross-compiled for aarch64-linux-android29
+with Clang 17 -O3: no calls or stack spills in the group/register wrappers.
+A standalone reconstruction of the former group path with compiler builtins
+emitted a stack frame and memcmp calls. This is assembly evidence, not an
+Android runtime benchmark. The 100,000-operation tracker differential test
+passed on x86-64 against a locally reconstructed tracker with the identical
+portable logic, strict ASan/UBSan. The checked-in test also exercises NEON
+when compiled and executed on ARM64; that execution and full Android build
+are pending. Actual speedup depends on the memory type and match frequency.
+
+```sh
+c++ -std=c++23 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_constant_upload_neon_test.cpp \
+  -o /tmp/constant-upload-test && /tmp/constant-upload-test
+```
+
+Two snapshot allocator alternatives (intrusive atomic return stack and
+per-size-class mutexes) passed local concurrency tests but did not consistently
+improve a synthetic batched producer/retirer benchmark. A fused lazy arena
+lookup also passed 1.5M differential operations but was slower in all three
+tested host workloads. None of those alternatives is enabled or committed.
+Do not replace the existing ownership/arena policies on this evidence.
+Collect a new ordinary-build Simpleperf CPU sample and CPU frame capture
+during fast driving before choosing the next major guest function or lock.
