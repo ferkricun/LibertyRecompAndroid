@@ -2483,3 +2483,45 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   -o /tmp/peak-fixed-scan && /tmp/peak-fixed-scan
 /tmp/peak-fixed-scan bench
 ```
+
+ 
+## Word-at-a-time LZX Intel E8 postprocessing scan
+
+The optional Intel E8 translation pass previously examined every byte of
+eligible decoded frames. Search eight bytes at a time with a bounded
+unaligned memcpy and a zero-byte mask after XOR with E8; the first set
+lane identifies the first marker even if a borrow flags later lanes.
+Check the first byte directly for dense markers. Keep the original
+operand conversion, four-byte operand skip, curpos updates, final ten
+bytes exclusion, enable conditions and frame copy intact. Other byte
+orders use scalar scanning. The Android CMake transform chains after
+the match and Huffman transforms, checks the existing pinned decoder
+SHA256 and unique loop anchor, and falls back to the previous decoder
+on mismatch. LIBERTY_ANDROID_FAST_LZX_E8=OFF disables it.
+
+Actual helper differential test: 50,000 synthetic postprocessing frames
+per run against the byte scan, comparing complete buffers including
+unaligned regions, tails and dense markers. GCC -O3, Clang -O3 and
+Clang ASan/UBSan passed. Seven alternating host trials, 64 MiB processed
+per trial; matching checksums. Median times (milliseconds):
+
+| Pattern | GCC old/new | Clang old/new |
+|---|---:|---:|
+| Random bytes | 22.814 / 8.177 | 41.377 / 7.632 |
+| All zero | 20.391 / 5.337 | 40.542 / 4.926 |
+| E8 every 16 bytes | 21.609 / 20.782 | 31.957 / 21.829 |
+| All E8 | 15.028 / 15.123 | 16.934 / 13.119 |
+
+A plain memchr prototype was rejected due to severe dense-marker
+regression. The published helper/test match the tested local blob
+hashes. These timings only cover the E8 postprocessing pass, not full
+LZX decoding. Its frequency in GTA IV streaming, actual Android
+integration and ARM64 performance remain unmeasured.
+
+```sh
+cc -std=c11 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/system \
+  glue/rexglue-sdk-main/tests/regression/lzx_e8_scan_test.c \
+  -o /tmp/lzx-e8-test && /tmp/lzx-e8-test
+/tmp/lzx-e8-test bench
+```

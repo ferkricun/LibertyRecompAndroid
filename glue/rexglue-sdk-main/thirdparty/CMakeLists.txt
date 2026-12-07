@@ -233,6 +233,48 @@ static int rex_lzx_dispatch_decode_table(unsigned int nsyms, unsigned int nbits,
         endif()
     endif()
 endif()
+# Chain after both existing optional Android decoder transformations.
+if(ANDROID)
+    option(LIBERTY_ANDROID_FAST_LZX_E8 "Scan LZX E8 postprocessing markers in words" ON)
+    if(LIBERTY_ANDROID_FAST_LZX_E8)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${MSPACK_DIR}/lzxd.c")
+        file(SHA256 "${MSPACK_DIR}/lzxd.c" _lzx_e8_sha)
+        if(_lzx_e8_sha STREQUAL "622183f03bac71a12327bc9f036395dcb5c3b7c6cc7d766785de24ac1354256a")
+            file(READ "${_mspack_lzx_source}" _lzx_e8_source)
+            set(_lzx_e8_old [=[        if (*data++ != 0xE8) { curpos++; continue; }]=])
+            string(FIND "${_lzx_e8_source}" "${_lzx_e8_old}" _lzx_e8_first)
+            string(FIND "${_lzx_e8_source}" "${_lzx_e8_old}" _lzx_e8_last REVERSE)
+            if(NOT _lzx_e8_first EQUAL -1 AND _lzx_e8_first EQUAL _lzx_e8_last
+                AND _lzx_e8_source MATCHES "#include <lzx.h>")
+                set(_lzx_e8_new [=[        unsigned char *found = rex_lzx_find_e8(data, dataend);
+        curpos += (int)(found - data);
+        if (found == dataend) break;
+        data = found + 1;]=])
+                string(REPLACE "${_lzx_e8_old}" "${_lzx_e8_new}"
+                    _lzx_e8_source "${_lzx_e8_source}")
+                string(REPLACE "#include <lzx.h>" "#include <lzx.h>\n#include \"rex_lzx_e8_scan.h\""
+                    _lzx_e8_source "${_lzx_e8_source}")
+                set(_mspack_lzx_source "${CMAKE_CURRENT_BINARY_DIR}/native_lzxd_e8.c")
+                set(_lzx_e8_needs_write TRUE)
+                if(EXISTS "${_mspack_lzx_source}")
+                    file(READ "${_mspack_lzx_source}" _lzx_e8_previous)
+                    if(_lzx_e8_previous STREQUAL _lzx_e8_source)
+                        set(_lzx_e8_needs_write FALSE)
+                    endif()
+                endif()
+                if(_lzx_e8_needs_write)
+                    file(WRITE "${_mspack_lzx_source}" "${_lzx_e8_source}")
+                endif()
+                message(STATUS "Android LZX: word-at-a-time E8 scanning enabled")
+            else()
+                message(WARNING "Android LZX: E8 scan anchor changed; retaining previous decoder")
+            endif()
+        else()
+            message(WARNING "Android LZX: E8 source fingerprint changed; retaining previous decoder")
+        endif()
+    endif()
+endif()
 add_library(mspack STATIC
     ${_mspack_lzx_source}
 )
