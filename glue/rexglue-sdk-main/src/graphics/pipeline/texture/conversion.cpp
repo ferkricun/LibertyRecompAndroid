@@ -14,6 +14,8 @@
 #include <cstring>
 #include <functional>
 
+#include "bc_direct_decode.h"
+
 #include <rex/dbg.h>
 #include <rex/graphics/pipeline/texture/conversion.h>
 #include <rex/hash.h>
@@ -180,15 +182,7 @@ void ConvertTexelDXT1ToA1R5G5B5(xenos::Endian endian, void* output, const void* 
   // almost all of it (green loses its lowest bit) at half the RGBA8 size.
   uint8_t block[8];
   CopySwapBlock(endian, block, input, sizeof(block));
-  uint8_t rgba[4 * 16];
-  DecodeBC1Colors(block, true, rgba, 4 * 4);
-  auto* output_bytes = static_cast<uint8_t*>(output);
-  for (uint32_t pixel = 0; pixel < 16; ++pixel) {
-    const uint8_t* texel = rgba + pixel * 4;
-    const uint16_t packed = uint16_t((texel[3] ? 0x8000u : 0u) | (uint32_t(texel[0] >> 3) << 10) |
-                                     (uint32_t(texel[1] >> 3) << 5) | uint32_t(texel[2] >> 3));
-    std::memcpy(output_bytes + (pixel >> 2) * length + (pixel & 3) * 2, &packed, 2);
-  }
+  detail::DecodeBC1Packed16(block, static_cast<uint8_t*>(output), length);
 }
 
 void ConvertTexelDXT2_3ToR8G8B8A8(xenos::Endian endian, void* output, const void* input,

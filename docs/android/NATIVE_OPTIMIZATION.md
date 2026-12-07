@@ -2297,3 +2297,32 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   -o /tmp/native-tiled-row-test && /tmp/native-tiled-row-test
 /tmp/native-tiled-row-test bench
 ```
+
+
+## Direct packed 16-bit BC1 decode
+
+For the already-selected DXT1-to-A1R5G5B5 fallback, pack the four
+decoded palette entries once instead of creating a 64-byte RGBA
+intermediate and packing all 16 pixels separately. Write four final
+8-byte rows. Existing endian conversion, endpoint expansion,
+interpolation rounding, transparency, native 16-bit byte order and
+row pitch are unchanged. No change to which GPU selects the fallback,
+format quality or the other BC decoders.
+
+Actual helper host regression, GCC UBSan and Clang ASan/UBSan:
+1,000,000 randomized blocks per build with equal endpoints, uniform
+selectors, arbitrary output alignment and padded pitches, exact
+whole-buffer equality against the original two-pass algorithm.
+GCC -O3 host benchmark, 2,097,152 blocks per trial, seven alternating
+trials: median 96.762 ms original vs 49.732 ms direct (48.6% less
+time); identical checksums. These timings exclude guest endian
+conversion, tiling, GPU upload and renderer integration. No Android
+frame-time claim. Full build and ARM64 measurements pending.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/pipeline/texture \
+  glue/rexglue-sdk-main/tests/regression/bc_direct_decode_test.cpp \
+  -o /tmp/bc-direct-decode-test && /tmp/bc-direct-decode-test
+/tmp/bc-direct-decode-test bench
+```
