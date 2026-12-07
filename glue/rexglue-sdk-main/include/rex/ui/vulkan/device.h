@@ -16,6 +16,9 @@
 #include <vector>
 
 #include <rex/ui/vulkan/instance.h>
+#if defined(__ANDROID__)
+#include <rex/ui/vulkan/image_format_properties_cache.h>
+#endif
 
 namespace rex {
 namespace ui {
@@ -47,6 +50,20 @@ class VulkanDevice {
   bool pipeline_statistics_enabled() const { return pipeline_statistics_enabled_; }
 
   VkPhysicalDevice physical_device() const { return physical_device_; }
+
+#if defined(__ANDROID__)
+  // Legacy physical-device image format limits are immutable for this
+  // device. Extended pNext image tuples are never passed to this cache.
+  bool GetOrdinaryImageFormatProperties(const ImageFormatQueryKey& key,
+                                        VkImageFormatProperties& out) const {
+    return image_format_properties_cache_.Get(key, out, [&](VkImageFormatProperties& properties) {
+      return vulkan_instance_->functions().vkGetPhysicalDeviceImageFormatProperties(
+                 physical_device_, VkFormat(key[0]), VkImageType(key[1]),
+                 VkImageTiling(key[2]), VkImageUsageFlags(key[3]),
+                 VkImageCreateFlags(key[4]), &properties) == VK_SUCCESS;
+    });
+  }
+#endif
 
   bool dlss_extensions_enabled() const { return dlss_extensions_enabled_; }
   const std::string& dlss_unavailable_reason() const { return dlss_unavailable_reason_; }
@@ -391,6 +408,9 @@ class VulkanDevice {
   uint32_t queue_family_sparse_binding_ = UINT32_MAX;
 
   MemoryTypes memory_types_;
+#if defined(__ANDROID__)
+  mutable ImageFormatPropertiesCache<VkImageFormatProperties> image_format_properties_cache_;
+#endif
 };
 
 }  // namespace vulkan

@@ -207,11 +207,18 @@ bool IsImageCreateInfoSupported(const VulkanDevice* vulkan_device,
     return false;
   }
   VkImageFormatProperties properties{};
+#if defined(__ANDROID__)
+  const ImageFormatQueryKey key{uint32_t(create_info.format), uint32_t(create_info.imageType),
+                                uint32_t(create_info.tiling), uint32_t(create_info.usage),
+                                uint32_t(create_info.flags)};
+  if (!vulkan_device->GetOrdinaryImageFormatProperties(key, properties)) return false;
+#else
   if (vulkan_device->vulkan_instance()->functions().vkGetPhysicalDeviceImageFormatProperties(
           vulkan_device->physical_device(), create_info.format, create_info.imageType,
           create_info.tiling, create_info.usage, create_info.flags, &properties) != VK_SUCCESS) {
     return false;
   }
+#endif
   return create_info.extent.width && create_info.extent.height && create_info.extent.depth &&
          create_info.extent.width <= properties.maxExtent.width &&
          create_info.extent.height <= properties.maxExtent.height &&

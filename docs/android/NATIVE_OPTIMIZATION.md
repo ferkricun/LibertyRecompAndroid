@@ -1954,3 +1954,41 @@ remain pending.
 python3 glue/rexglue-sdk-main/tests/regression/xma_mdct_init_test.py
 CC=clang python3 glue/rexglue-sdk-main/tests/regression/xma_mdct_init_test.py
 ```
+
+
+## Cache ordinary Vulkan image format properties per Android device
+
+The pursuit callgraph included AllocateNativeTextureImage and
+IsImageCreateInfoSupported. The allocation path preflights image
+capability before memory-pressure recovery; CreateDedicatedAllocationImage
+then repeats the same capability query. Repeated streaming textures
+also share format tuples across different extents and mip counts.
+
+A bounded, allocation-free 128-entry direct-mapped cache owned by each
+VulkanDevice stores only successful legacy image-format properties.
+The exact five query arguments (format, type, tiling, usage, flags)
+are compared on every hit. Existing extent, mip, layer, sample and
+nonzero checks remain unchanged and still run on each call. Extended
+pNext tuples retain their existing behavior. No negative caching, so
+a failed driver query never poisons a later retry. The lock is held
+only while accessing cache storage, not across the driver call.
+Concurrent misses may duplicate a query safely. New device objects
+start empty; no static handle or pointer identity reuse. All real
+image creation, memory allocation and failure recovery remain
+unchanged. Android only.
+
+Standalone actual-header regression: GCC UBSan and Clang ASan/UBSan
+passed. 100,000 identical queries reduced to one synthetic callback;
+10,000 forced collision cases with retry after failure and separate
+device caches; 1,000,000 concurrent randomized lookups with exact
+properties checked. This establishes query elimination and cache
+correctness in a model, not actual driver latency or frame time.
+Android build, Vulkan driver validation and measured hit rate remain
+pending. Lock and hash overhead must also be evaluated on device.
+
+```sh
+c++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/include/rex/ui/vulkan \
+  glue/rexglue-sdk-main/tests/regression/image_format_properties_cache_test.cpp \
+  -o /tmp/image-format-properties-cache-test && /tmp/image-format-properties-cache-test
+```
