@@ -53,6 +53,7 @@
 #include "gta4_help_trace.h"
 #include "gta4_font_selection_trace.h"
 #include "gta4_draw_distance_policy.h"
+#include "gta4_replay_storage.h"
 
 REXCVAR_DECLARE(uint32_t, gta4_shadow_map_base_size);
 REXCVAR_DEFINE_UINT32(gta4_shadow_cascade_count, 0, "GTA IV/Graphics/Shadows",
@@ -544,30 +545,16 @@ class ScopedReplayDrawState {
       return;
     }
 
-    std::memcpy(backup_.fetch_state.data(), GuestPointer(base_, device_ + kReplayFetchStateOffset),
-                backup_.fetch_state.size());
-    std::memcpy(backup_.shader_constants.data(),
-                GuestPointer(base_, device_ + kReplayShaderConstantsOffset),
-                backup_.shader_constants.size());
-    std::memcpy(backup_.vertex_booleans.data(),
-                GuestPointer(base_, device_ + kReplayVertexBooleansOffset),
-                backup_.vertex_booleans.size());
-    std::memcpy(backup_.pixel_booleans.data(),
-                GuestPointer(base_, device_ + kReplayPixelBooleansOffset),
-                backup_.pixel_booleans.size());
-    std::memcpy(backup_.fixed_state.data(), GuestPointer(base_, device_ + kReplayFixedStateOffset),
-                backup_.fixed_state.size());
-
-    std::memcpy(GuestPointer(base_, device_ + kReplayFetchStateOffset), snapshot.fetch_state.data(),
-                snapshot.fetch_state.size());
-    std::memcpy(GuestPointer(base_, device_ + kReplayShaderConstantsOffset),
-                snapshot.shader_constants.data(), snapshot.shader_constants.size());
-    std::memcpy(GuestPointer(base_, device_ + kReplayVertexBooleansOffset),
-                snapshot.vertex_booleans.data(), snapshot.vertex_booleans.size());
-    std::memcpy(GuestPointer(base_, device_ + kReplayPixelBooleansOffset),
-                snapshot.pixel_booleans.data(), snapshot.pixel_booleans.size());
-    std::memcpy(GuestPointer(base_, device_ + kReplayFixedStateOffset), snapshot.fixed_state.data(),
-                snapshot.fixed_state.size());
+    fetch_state_.Apply(GuestPointer(base_, device_ + kReplayFetchStateOffset),
+                       snapshot.fetch_state);
+    shader_constants_.Apply(GuestPointer(base_, device_ + kReplayShaderConstantsOffset),
+                            snapshot.shader_constants);
+    vertex_booleans_.Apply(GuestPointer(base_, device_ + kReplayVertexBooleansOffset),
+                           snapshot.vertex_booleans);
+    pixel_booleans_.Apply(GuestPointer(base_, device_ + kReplayPixelBooleansOffset),
+                          snapshot.pixel_booleans);
+    fixed_state_.Apply(GuestPointer(base_, device_ + kReplayFixedStateOffset),
+                       snapshot.fixed_state);
   }
 
   ~ScopedReplayDrawState() {
@@ -587,7 +574,7 @@ class ScopedReplayDrawState {
     const uint8_t* applied = GuestPointer(base_, device_ + kReplayShaderConstantsOffset);
     const auto changed_groups = [&](size_t start, size_t size) {
       const uint8_t* before = applied + start;
-      const uint8_t* after = backup_.shader_constants.data() + start;
+      const uint8_t* after = shader_constants_.original() + start;
       uint64_t mask = 0;
       if (std::memcmp(before, after, size) != 0) {
         for (size_t offset = 0; offset < size; offset += kGroupBytes) {
@@ -600,23 +587,17 @@ class ScopedReplayDrawState {
     };
     restored_dirty[0] = changed_groups(0, kVertexBytes);
     restored_dirty[1] = changed_groups(kVertexBytes, kPixelBytes);
-    if (std::memcmp(GuestPointer(base_, device_ + kReplayVertexBooleansOffset),
-                    backup_.vertex_booleans.data(), backup_.vertex_booleans.size()) != 0 ||
-        std::memcmp(GuestPointer(base_, device_ + kReplayPixelBooleansOffset),
-                    backup_.pixel_booleans.data(), backup_.pixel_booleans.size()) != 0) {
+    const bool vertex_changed = vertex_booleans_.Changed();
+    const bool pixel_changed = pixel_booleans_.Changed();
+    if (vertex_changed || pixel_changed) {
       restored_dirty[4] = uint64_t{1} << 56;
     }
 
-    std::memcpy(GuestPointer(base_, device_ + kReplayFetchStateOffset), backup_.fetch_state.data(),
-                backup_.fetch_state.size());
-    std::memcpy(GuestPointer(base_, device_ + kReplayShaderConstantsOffset),
-                backup_.shader_constants.data(), backup_.shader_constants.size());
-    std::memcpy(GuestPointer(base_, device_ + kReplayVertexBooleansOffset),
-                backup_.vertex_booleans.data(), backup_.vertex_booleans.size());
-    std::memcpy(GuestPointer(base_, device_ + kReplayPixelBooleansOffset),
-                backup_.pixel_booleans.data(), backup_.pixel_booleans.size());
-    std::memcpy(GuestPointer(base_, device_ + kReplayFixedStateOffset), backup_.fixed_state.data(),
-                backup_.fixed_state.size());
+    fetch_state_.Restore();
+    shader_constants_.Restore(restored_dirty[0] || restored_dirty[1]);
+    vertex_booleans_.Restore(vertex_changed);
+    pixel_booleans_.Restore(pixel_changed);
+    fixed_state_.Restore();
 
     // Keep pre-existing dirty work. The packed guest words are big-endian;
     // memcpy avoids adding alignment assumptions to the restoration scope.
@@ -637,7 +618,10 @@ class ScopedReplayDrawState {
   uint8_t* base_ = nullptr;
   uint32_t device_ = 0;
   bool active_ = false;
-  CapturedDrawSnapshot backup_;
+  ::gta4::replay::StateRegion<kReplayFetchStateSize> fetch_state_;
+  ::gta4::replay::StateRegion<kReplayShaderConstantsSize> shader_constants_;
+  ::gta4::replay::StateRegion<sizeof(uint32_t)> vertex_booleans_, pixel_booleans_;
+  ::gta4::replay::StateRegion<kReplayFixedStateSize> fixed_state_;
 };
 
 uint8_t LoadU8(uint8_t* base, uint32_t address) {
@@ -3907,14 +3891,14 @@ bool IsDrawCommandType(CommandType type) {
          type == CommandType::kDrawIndexedPrimitive;
 }
 
-void PatchCommandDevice(std::vector<uint8_t>& bytes, uint32_t device) {
+void PatchCommandDevice(std::span<uint8_t> bytes, uint32_t device) {
   if (bytes.size() < sizeof(CommandHeader) + sizeof(device)) {
     return;
   }
   std::memcpy(bytes.data() + sizeof(CommandHeader), &device, sizeof(device));
 }
 
-void PatchCachedDrawExecutionState(std::vector<uint8_t>& bytes, CommandType type,
+void PatchCachedDrawExecutionState(std::span<uint8_t> bytes, CommandType type,
                                    const LightingContext& lighting) {
   const auto patch = [&bytes, &lighting]<typename DrawCommand>() {
     if (bytes.size() != sizeof(DrawCommand)) {
@@ -3950,7 +3934,8 @@ bool SubmitCapturedNativeCommand(PPCContext& ctx, uint8_t* base, uint32_t device
     return false;
   }
 
-  std::vector<uint8_t> bytes = captured.bytes;
+  ::gta4::replay::CommandCopy command_copy(captured.bytes);
+  auto bytes = command_copy.bytes();
   PatchCommandDevice(bytes, device);
   // Selector-filtered cached lists do not preserve a trustworthy predecessor
   // dirty-mask chain. The scoped replay snapshot is authoritative, so force a
@@ -4333,7 +4318,7 @@ void ApplyNativeShaderState(PPCContext& ctx, uint8_t* base, GuestFunction implem
 }
 
 extern "C" void sub_82A42168(PPCContext& ctx, uint8_t* base) {
-  if (!IsNativeMode() || !rex::diagnostics::IsEnabled(rex::diagnostics::Category::kNativeTrace)) {
+  if (!rex::diagnostics::IsEnabled(rex::diagnostics::Category::kNativeTrace) || !IsNativeMode()) {
     __imp__sub_82A42168(ctx, base);
     return;
   }
@@ -4405,7 +4390,7 @@ extern "C" void sub_82A42168(PPCContext& ctx, uint8_t* base) {
 void LogKnownOffscreenTransformBoundary(std::string_view point, const PPCContext& ctx,
                                         uint8_t* base, uint32_t object,
                                         uint32_t explicit_device = 0) {
-  if (!IsNativeMode() || !rex::diagnostics::IsEnabled(rex::diagnostics::Category::kNativeTrace)) {
+  if (!rex::diagnostics::IsEnabled(rex::diagnostics::Category::kNativeTrace) || !IsNativeMode()) {
     return;
   }
   const uint32_t device = explicit_device ? explicit_device : LoadU32(base, kDeferredDeviceGlobal);
@@ -4445,7 +4430,7 @@ void LogKnownOffscreenTransformTransition(std::string_view point, uint8_t* base,
                                           const std::array<uint32_t, 5>& args,
                                           const std::array<uint32_t, 16>& before,
                                           const std::array<uint32_t, 16>& after) {
-  if (!IsNativeMode() || !rex::diagnostics::IsEnabled(rex::diagnostics::Category::kNativeTrace) ||
+  if (!rex::diagnostics::IsEnabled(rex::diagnostics::Category::kNativeTrace) || !IsNativeMode() ||
       !device) {
     return;
   }
@@ -4480,7 +4465,7 @@ void LogKnownOffscreenTransformTransition(std::string_view point, uint8_t* base,
 template <typename Function>
 void TraceKnownOffscreenTransformTransition(std::string_view point, PPCContext& ctx, uint8_t* base,
                                             Function function) {
-  if (!IsNativeMode() || !rex::diagnostics::IsEnabled(rex::diagnostics::Category::kNativeTrace)) {
+  if (!rex::diagnostics::IsEnabled(rex::diagnostics::Category::kNativeTrace) || !IsNativeMode()) {
     function(ctx, base);
     return;
   }
@@ -4587,7 +4572,7 @@ extern "C" void sub_828D4268(PPCContext& ctx, uint8_t* base) {
 }
 
 extern "C" void sub_828BD250(PPCContext& ctx, uint8_t* base) {
-  if (!IsNativeMode() || !rex::diagnostics::IsEnabled(rex::diagnostics::Category::kNativeTrace)) {
+  if (!rex::diagnostics::IsEnabled(rex::diagnostics::Category::kNativeTrace) || !IsNativeMode()) {
     __imp__sub_828BD250(ctx, base);
     return;
   }

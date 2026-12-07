@@ -1053,3 +1053,59 @@ Existing command batching and adaptive population/streaming policies are
 left intact. Do not change ADPF targets or thermal quality settings before
 a comparable device run; the earlier reported thermal limits do not isolate
 the benefit of any new power policy.
+
+## Hot resampler gather and cached draw replay
+
+User reports the preceding three commits work and are considerably smoother,
+but fast pursuits still drop frames and stall audio. No new timed profile
+exists for those commits. The earlier driving PGO includes very high activity
+in the generated sub_821B0310, whose inner loop gathers eight pairs of PCM16
+samples from a fixed-point phase accumulator via LVLX + VSLDOI. Replace just
+this gather in an Android build copy. Validate the complete reviewed guest
+function by length and fingerprint before transformation; retain the original
+loop for every unsupported address group. On normal aligned RAM, compute
+the same eight addresses and directly load the two big-endian halfwords per
+iteration into their final reversed lanes. Preserve the 64-bit phase and
+last address, r10 and local CR6 result, and the original next/current read
+order. v9 is overwritten immediately by the original unpack; old v10/v12
+are completely shifted out after eight iterations. Do not change the
+floating-point interpolation, gain, rate, sample count, phase-update order,
+or subsequent guest code. The change is default-on on Android; disable via
+LIBERTY_ANDROID_NATIVE_SAMPLE_GATHER=OFF in CMake. Odd pointers, window
+crossings, MMIO and non-RAM domains use the exact original generated path.
+
+Cached native commands formerly heap-allocated a mutable command copy every
+replay. Use 512 bytes of local inline storage with an exact heap fallback.
+Each replay still owns its independent copy (including nested replays);
+the immutable cached source is unchanged. The existing replay scope already
+temporarily substitutes disjoint device-state regions. Avoid backing up and
+rewriting a region that is byte-identical to the immutable snapshot, and
+avoid restoring a region whose bytes have not changed. Preserve the original
+dirty-group calculations against the true pre-replay bytes, including
+mutations during replay, and keep the full dirty mask at command submission.
+The snapshot is held by the enclosing cached command for the entire scope;
+the same device-state ownership assumption as the original temporary
+overwrite applies. For shader constants use the existing changed-group
+comparison to avoid a second full scan. Do not alter GPU synchronization,
+command order or graphics quality. Disabled native trace guards now short
+circuit before the graphics ABI lookup.
+
+Standalone host tests (C++20, strict ASan/UBSan): 100,000 sample gather
+cases against a byte-level model of LVLX/VSLDOI, including address fallbacks,
+phase wrapping, exact output lanes and read order; 8,000 replay-state
+cases including mutations within the scope and inline/heap/nested command
+copies. The actual generated function fingerprint was checked against the
+remote source. Neither an integrated Android build nor an ARM64 performance
+benchmark has been run. The tests establish equivalence of the helper
+operations, not whole-game equivalence or a measured FPS gain.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_audio_sample_gather_test.cpp \
+  -o /tmp/audio-gather-test && /tmp/audio-gather-test
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_replay_storage_test.cpp \
+  -o /tmp/replay-storage-test && /tmp/replay-storage-test
+```

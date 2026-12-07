@@ -346,6 +346,30 @@ elseif(ANDROID)
         endif()
     endif()
 
+    # Specialize only the sample gather in the hot resampler. The build-time
+    # fingerprint preserves the untouched guest source when codegen drifts.
+    option(LIBERTY_ANDROID_NATIVE_SAMPLE_GATHER "Native sub_821B0310 sample gather" ON)
+    if(LIBERTY_ANDROID_NATIVE_SAMPLE_GATHER)
+        find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+        set(_gather_source "${CMAKE_CURRENT_SOURCE_DIR}/generated/gta4_recomp.4.cpp")
+        list(FIND GENERATED_SOURCES "${_gather_source}" _gather_index)
+        if(_gather_index GREATER_EQUAL 0)
+            set(_gather_optimized "${CMAKE_CURRENT_BINARY_DIR}/native_audio_gather/gta4_recomp.4.cpp")
+            set(_gather_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/prepare_native_audio_gather.py")
+            add_custom_command(OUTPUT "${_gather_optimized}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/native_audio_gather"
+                COMMAND "${Python3_EXECUTABLE}" "${_gather_tool}" "${_gather_source}"
+                        --output "${_gather_optimized}"
+                DEPENDS "${_gather_source}" "${_gather_tool}"
+                COMMENT "Preparing guarded native GTA IV audio sample gather"
+                VERBATIM)
+            list(REMOVE_ITEM GENERATED_SOURCES "${_gather_source}")
+            list(APPEND GENERATED_SOURCES "${_gather_optimized}")
+        else()
+            message(WARNING "Native audio gather unavailable: generated translation unit moved")
+        endif()
+    endif()
+
     add_library(LibertyRecomp SHARED
         ${GTA4_ANDROID_SOURCES}
         src/android/android_platform_stubs.cpp
