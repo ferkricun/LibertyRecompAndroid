@@ -1885,8 +1885,8 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
                                      uint32_t user_pointer_stride = 0,
                                      bool primitive_restart_enable = false, bool prewarm = false);
   void TryPrewarmDrawPipeline(const NativeCommand& command);
-  bool GetRequiredVertexStreams(const NativePipelineState& state,
-                                std::array<bool, kVertexStreamCount>& required_streams) const;
+  bool GetRequiredVertexStreamMask(const NativePipelineState& state,
+                                   uint32_t& required_streams) const;
   bool UploadBufferResource(const std::shared_ptr<const NativeBufferResource>& resource,
                             VkCommandBuffer command_buffer, bool index_buffer, bool index32,
                             const NativePipelineState* vertex_state, uint32_t vertex_stream,

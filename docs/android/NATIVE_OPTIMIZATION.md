@@ -1544,3 +1544,42 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_texture_input_scan_test.cpp \
   -o /tmp/texture-input-test && /tmp/texture-input-test
 ```
+
+
+## Consume required vertex-stream masks directly
+
+The Vulkan renderer already memoizes the immutable stream requirements in
+a uint32_t mask. Previously five consumers converted that mask into an
+array of bool and then scanned all stream slots. Return the same mask
+directly and enumerate set bits in increasing order in both capacity
+planning paths, pipeline-key construction, primitive and indexed draw
+binding. Invalid stream requirements are still rejected, empty masks
+remain empty, and direct persistent uploads still bypass staging-arena
+vertex planning without bypassing index planning. Keep the original
+atomic memo, first-match declaration semantics and invalid sentinel.
+Also reuse the result of FindRegisteredShader when a shader assignment
+changes: the worker already looked up that exact handle/stage to check
+whether the assignment was a no-op.
+
+Host standalone model of the old and new traversal: all 65,536 masks
+of 16 streams with both direct-upload modes plus invalid sentinel
+(131,074 comparisons) passed Clang ASan/UBSan. Synthetic benchmark,
+3 million planning traversals per scenario, seven alternating repetitions,
+median milliseconds, Clang -O3 on x86-64:
+
+| Active streams | Original | Bit mask |
+| --- | ---: | ---: |
+| 1 | 44.093 | 10.578 |
+| 3 | 45.857 | 11.301 |
+| 8 | 55.756 | 19.392 |
+| 16 | 57.081 | 41.078 |
+| Direct upload bypass | 6.721 | 6.743 |
+
+The benchmark uses synthetic stride reads, not the full Vulkan functions.
+These numbers do not establish a device FPS improvement. All five call
+sites and the declaration were checked by exact source anchors; full
+Android compilation and runtime validation are pending.
+Two alternate queue protection hash-table layouts were also evaluated:
+a combined key/count entry layout and a simpler folded hash. Neither
+showed a consistent gain across eight synthetic retain/release workloads;
+the existing protection index is unchanged.

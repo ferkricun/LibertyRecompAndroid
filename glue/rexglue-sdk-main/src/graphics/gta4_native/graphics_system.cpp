@@ -7716,12 +7716,10 @@ void Gta4NativeGraphicsSystem::ApplyStateCommandBytes(CommandType type, const ui
            pipeline_state_.vertex_shader_resource==resolved)) return;
       if (type == CommandType::kSetPixelShader) {
         pipeline_state_.pixel_shader = shader.shader;
-        pipeline_state_.pixel_shader_resource =
-            FindRegisteredShader(shader.shader, ShaderStage::kPixel);
+        pipeline_state_.pixel_shader_resource = resolved;
       } else {
         pipeline_state_.vertex_shader = shader.shader;
-        pipeline_state_.vertex_shader_resource =
-            FindRegisteredShader(shader.shader, ShaderStage::kVertex);
+        pipeline_state_.vertex_shader_resource = resolved;
       }
       break;
     }
@@ -17772,16 +17770,14 @@ bool Gta4NativeGraphicsSystem::EnsureFrameUploadCapacity(
     const auto& state = *command.pipeline_state;
     const uint64_t declaration_hash = state.vertex_declaration_resource->content_hash;
     const uint64_t shader_hash = state.vertex_shader_resource->input_signature_hash;
-    std::array<bool, kVertexStreamCount> required_streams{};
-    if (!persistent_direct_upload && !GetRequiredVertexStreams(state, required_streams)) {
+    // Direct persistent uploads need no staging-arena vertex allocations.
+    // Otherwise visit only the required streams, in ascending order.
+    uint32_t required_streams = 0;
+    if (!persistent_direct_upload && !GetRequiredVertexStreamMask(state, required_streams)) {
       continue;
     }
-    for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
-      // Direct persistent uploads never consume the frame staging arena. Avoid
-      // constructing and inserting planning keys whose sizes would be ignored.
-      if (persistent_direct_upload || !required_streams[stream]) {
-        continue;
-      }
+    for (; required_streams; required_streams &= required_streams - 1) {
+      const uint32_t stream = std::countr_zero(required_streams);
       const auto& resource = command.vertex_buffers[stream];
       const auto& stream_state = state.vertex_streams[stream];
       if (!resource || resource->payload.empty() || !stream_state.stride) {
@@ -18019,16 +18015,14 @@ bool Gta4NativeGraphicsSystem::EnsureFrameUploadCapacityFast(
     const auto& state = *command.pipeline_state;
     const uint64_t declaration_hash = state.vertex_declaration_resource->content_hash;
     const uint64_t shader_hash = state.vertex_shader_resource->input_signature_hash;
-    std::array<bool, kVertexStreamCount> required_streams{};
-    if (!persistent_direct_upload && !GetRequiredVertexStreams(state, required_streams)) {
+    // Direct persistent uploads need no staging-arena vertex allocations.
+    // Otherwise visit only the required streams, in ascending order.
+    uint32_t required_streams = 0;
+    if (!persistent_direct_upload && !GetRequiredVertexStreamMask(state, required_streams)) {
       continue;
     }
-    for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
-      // Direct persistent uploads never consume the frame staging arena. Avoid
-      // constructing and inserting planning keys whose sizes would be ignored.
-      if (persistent_direct_upload || !required_streams[stream]) {
-        continue;
-      }
+    for (; required_streams; required_streams &= required_streams - 1) {
+      const uint32_t stream = std::countr_zero(required_streams);
       const auto& resource = command.vertex_buffers[stream];
       const auto& stream_state = state.vertex_streams[stream];
       if (!resource || resource->payload.empty() || !stream_state.stride) {
@@ -22074,14 +22068,13 @@ VkPipeline Gta4NativeGraphicsSystem::GetOrCreatePipeline(
   if (user_pointer) {
     key.vertex_strides[0] = user_pointer_stride;
   } else {
-    std::array<bool, kVertexStreamCount> required_streams{};
-    if (!GetRequiredVertexStreams(state, required_streams)) {
+    uint32_t required_streams = 0;
+    if (!GetRequiredVertexStreamMask(state, required_streams)) {
       return reject("vertex-stream-requirements");
     }
-    for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
-      if (required_streams[stream]) {
-        key.vertex_strides[stream] = state.vertex_streams[stream].stride;
-      }
+    for (; required_streams; required_streams &= required_streams - 1) {
+      const uint32_t stream = std::countr_zero(required_streams);
+      key.vertex_strides[stream] = state.vertex_streams[stream].stride;
     }
   }
   // These masks are set dynamically before every draw and must not multiply
@@ -24156,13 +24149,11 @@ bool Gta4NativeGraphicsSystem::RecordPrimitiveUp(VkCommandBuffer command_buffer,
   return true;
 }
 
-bool Gta4NativeGraphicsSystem::GetRequiredVertexStreams(
-    const NativePipelineState& state,
-    std::array<bool, kVertexStreamCount>& required_streams) const {
+bool Gta4NativeGraphicsSystem::GetRequiredVertexStreamMask(
+    const NativePipelineState& state, uint32_t& required_streams) const {
   static_assert(kVertexStreamCount <= 30);
   constexpr uint32_t kUnknown = UINT32_MAX;
   constexpr uint32_t kInvalid = UINT32_MAX - 1;
-  required_streams.fill(false);
   auto memo = std::atomic_ref(state.required_vertex_stream_mask);
   uint32_t mask = memo.load(std::memory_order_relaxed);
   if (mask == kUnknown) {
@@ -24189,11 +24180,7 @@ bool Gta4NativeGraphicsSystem::GetRequiredVertexStreams(
     memo.store(mask, std::memory_order_relaxed);
   }
   if (mask == kInvalid) return false;
-  while (mask) {
-    const auto stream = std::countr_zero(mask);
-    required_streams[stream] = true;
-    mask &= mask - 1;
-  }
+  required_streams = mask;
   return true;
 }
 
@@ -24239,14 +24226,12 @@ bool Gta4NativeGraphicsSystem::RecordPrimitive(VkCommandBuffer command_buffer,
   const VkBuffer upload_buffer = upload_buffer_.buffer;
   const VkDeviceSize default_vertex_offset = 0;
   profile::CpuCall(profile::CpuOp::kDriverBind, [&] { return BindNativeVertexBuffer(command_buffer, kDefaultVertexBinding, upload_buffer, default_vertex_offset); });
-  std::array<bool, kVertexStreamCount> required_streams{};
-  if (!GetRequiredVertexStreams(*command.pipeline_state, required_streams)) {
+  uint32_t required_streams = 0;
+  if (!GetRequiredVertexStreamMask(*command.pipeline_state, required_streams)) {
     return fail("vertex-input-layout");
   }
-  for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
-    if (!required_streams[stream]) {
-      continue;
-    }
+  for (; required_streams; required_streams &= required_streams - 1) {
+    const uint32_t stream = std::countr_zero(required_streams);
     const auto& stream_state = command.pipeline_state->vertex_streams[stream];
     const auto& resource = command.vertex_buffers[stream];
     if (!stream_state.stride || !resource || stream_state.offset >= resource->payload.size()) {
@@ -24391,14 +24376,12 @@ bool Gta4NativeGraphicsSystem::RecordIndexedPrimitive(VkCommandBuffer command_bu
   const VkBuffer upload_buffer = upload_buffer_.buffer;
   const VkDeviceSize default_vertex_offset = 0;
   profile::CpuCall(profile::CpuOp::kDriverBind, [&] { return BindNativeVertexBuffer(command_buffer, kDefaultVertexBinding, upload_buffer, default_vertex_offset); });
-  std::array<bool, kVertexStreamCount> required_streams{};
-  if (!GetRequiredVertexStreams(*command.pipeline_state, required_streams)) {
+  uint32_t required_streams = 0;
+  if (!GetRequiredVertexStreamMask(*command.pipeline_state, required_streams)) {
     return fail("vertex-input-layout");
   }
-  for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
-    if (!required_streams[stream]) {
-      continue;
-    }
+  for (; required_streams; required_streams &= required_streams - 1) {
+    const uint32_t stream = std::countr_zero(required_streams);
     const auto& stream_state = command.pipeline_state->vertex_streams[stream];
     const auto& resource = command.vertex_buffers[stream];
     if (!stream_state.stride || !resource || stream_state.offset >= resource->payload.size()) {
