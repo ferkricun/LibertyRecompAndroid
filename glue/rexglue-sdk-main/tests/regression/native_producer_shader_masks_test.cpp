@@ -34,6 +34,14 @@ static void compare(Cache& c, Reference& r, uint32_t d) {
   Cache::Masks a{123,456}, b{123,456};
   assert(c.Resolve(d,a)==r.Resolve(d,b));
   assert(a.used==b.used && a.vertex==b.vertex);
+  const auto hashes = c.DiagnosticHashes(d);
+  const auto state = r.devices.find(d);
+  const auto hash = [&](unsigned slot) -> uint64_t {
+    if (state == r.devices.end()) return 0;
+    const auto entry = r.metadata.find(state->second[slot]);
+    return entry == r.metadata.end() ? uint64_t{} : entry->second.hash;
+  };
+  assert(hashes.vertex == hash(1) && hashes.pixel == hash(0));
 }
 template<class T> static void setup(T& t) {
   for(unsigned i=1;i<=256;++i) t.Register(i,{i&1?Stage::Pixel:Stage::Vertex,i,i*123u});
@@ -80,7 +88,7 @@ int main(int argc,char**) {
   c.Register(1,{Stage::Pixel,43,101});r.Register(1,{Stage::Pixel,43,101});compare(c,r,0);
   c.EraseShader(2);r.EraseShader(2);compare(c,r,0);
   c.Clear();r.Clear();compare(c,r,0);
-  puts("6000000 differential resolutions plus map growth and invalidation cases passed");
+  puts("6000000 differential mask and diagnostic hash resolutions plus map growth and invalidation cases passed");
   if(argc<2) return 0;
   for(unsigned mode=0;mode<4;++mode) {
     std::array<double,7> a{},b{};
