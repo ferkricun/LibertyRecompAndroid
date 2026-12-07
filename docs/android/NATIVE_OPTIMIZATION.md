@@ -1617,3 +1617,50 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_shared_allocation_memo_test.cpp \
   -o /tmp/shared-allocation-memo-test && /tmp/shared-allocation-memo-test
 ```
+
+
+## Bucket large LZX Huffman tables by code length
+
+The pinned libmspack decoder (305907723a4e7ab2018e58040059ffb5e77db837)
+builds its canonical MSB Huffman tables by scanning the entire symbol alphabet
+for each code length. Group symbols once into length-specific linked lists
+of indices (fixed stack storage, no heap allocation), preserving ascending
+symbol order within each length. Retain the same table fills, tree-node
+allocation order, return codes and malformed-length handling. No change to
+the compressed bitstream, decoded bytes, match-copy path or LZX state.
+
+Android only. SHA-256 guards the original lzxd.c, readhuff.h and lzx.h;
+the generated source is chained after the independently selectable
+match-copy transformation. Only the 250- and 2576-symbol 12-bit lookup
+tables use the new builder; small tables and changed source fingerprints
+retain upstream behavior. Disable with LIBERTY_ANDROID_FAST_LZX_HUFFMAN=OFF.
+The stack scratch is approximately 5.2 KiB per construction.
+
+Host differential test: 42,000 comparisons, 26,968 successful trees and
+15,032 rejected trees, including 2,000 deep canonical trees with 16-bit
+codes. Equal return codes and full table bytes (including untouched entries)
+against a local reconstruction of the pinned MSB builder. GCC and Clang
+ASan/UBSan with no sanitizer recovery passed. The actual helper and
+reference fixture were tested; the full libmspack decoder and Android
+integration have not been compiled or executed here.
+
+Synthetic host benchmark, Clang -O3, 16,000 table builds per measurement,
+five alternating runs, approximate medians in milliseconds:
+
+| Alphabet | Active symbols | Original | Bucketed |
+|---:|---:|---:|---:|
+| 250 | 200 | 107.60 | 15.47 |
+| 2576 | 320 | 522.49 | 96.63 |
+| 2576 | 650 | 633.74 | 167.40 |
+| 2576 | 1800 | 960.70 | 227.68 |
+
+This is table-construction CPU time only, not complete LZX decode time
+or milliseconds per displayed frame. Actual streaming block frequency,
+ARM64 timing and sustained in-game gains still require device measurement.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/system \
+  glue/rexglue-sdk-main/tests/regression/lzx_huffman_table_test.c \
+  -o /tmp/lzx-huffman-test && /tmp/lzx-huffman-test
+```

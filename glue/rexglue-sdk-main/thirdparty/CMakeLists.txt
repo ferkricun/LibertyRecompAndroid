@@ -160,6 +160,55 @@ if(ANDROID)
         endif()
     endif()
 endif()
+# Android LZX table construction: replace only the two large MSB trees.
+# Chain after the optional match-copy source transformation.
+if(ANDROID)
+    option(LIBERTY_ANDROID_FAST_LZX_HUFFMAN "Bucket LZX Huffman symbols by code length" ON)
+    if(LIBERTY_ANDROID_FAST_LZX_HUFFMAN)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${MSPACK_DIR}/lzxd.c" "${MSPACK_DIR}/readhuff.h" "${MSPACK_DIR}/lzx.h")
+        file(SHA256 "${MSPACK_DIR}/lzxd.c" _lzx_decoder_sha)
+        file(SHA256 "${MSPACK_DIR}/readhuff.h" _lzx_huff_sha)
+        file(SHA256 "${MSPACK_DIR}/lzx.h" _lzx_layout_sha)
+        # Pinned libmspack 305907723a4e7ab2018e58040059ffb5e77db837.
+        if(_lzx_decoder_sha STREQUAL "622183f03bac71a12327bc9f036395dcb5c3b7c6cc7d766785de24ac1354256a"
+            AND _lzx_huff_sha STREQUAL "446c7ca1cfb11a80cd1b4e86006abea3f6052059636361ddb1e227f29ccee560"
+            AND _lzx_layout_sha STREQUAL "22b1ffa9ddc15aa5fac95d4f4f0c60486f590e55636a17ab94f3ad1b770f907f")
+            file(READ "${_mspack_lzx_source}" _lzx_huff_source)
+            set(_lzx_huff_anchor "#include <readhuff.h>")
+            string(FIND "${_lzx_huff_source}" "${_lzx_huff_anchor}" _lzx_huff_first)
+            string(FIND "${_lzx_huff_source}" "${_lzx_huff_anchor}" _lzx_huff_last REVERSE)
+            if(NOT _lzx_huff_first EQUAL -1 AND _lzx_huff_first EQUAL _lzx_huff_last)
+                set(_lzx_huff_include [=[#include <readhuff.h>
+#include "rex_lzx_huffman.h"
+static int rex_lzx_dispatch_decode_table(unsigned int nsyms, unsigned int nbits,
+                                        unsigned char *length, unsigned short *table) {
+    if (nbits == 12 && (nsyms == 250 || nsyms == 2576))
+        return rex_lzx_make_decode_table(nsyms, nbits, length, table);
+    return make_decode_table(nsyms, nbits, length, table);
+}
+#define make_decode_table rex_lzx_dispatch_decode_table]=])
+                string(REPLACE "${_lzx_huff_anchor}" "${_lzx_huff_include}" _lzx_huff_source "${_lzx_huff_source}")
+                set(_mspack_lzx_source "${CMAKE_CURRENT_BINARY_DIR}/native_lzxd_huffman.c")
+                set(_lzx_huff_needs_write TRUE)
+                if(EXISTS "${_mspack_lzx_source}")
+                    file(READ "${_mspack_lzx_source}" _lzx_huff_previous)
+                    if(_lzx_huff_previous STREQUAL _lzx_huff_source)
+                        set(_lzx_huff_needs_write FALSE)
+                    endif()
+                endif()
+                if(_lzx_huff_needs_write)
+                    file(WRITE "${_mspack_lzx_source}" "${_lzx_huff_source}")
+                endif()
+                message(STATUS "Android LZX: bucketed Huffman tables enabled")
+            else()
+                message(WARNING "Android LZX: Huffman include anchor changed; using original table builder")
+            endif()
+        else()
+            message(WARNING "Android LZX: Huffman source fingerprint changed; using original table builder")
+        endif()
+    endif()
+endif()
 add_library(mspack STATIC
     ${_mspack_lzx_source}
 )
