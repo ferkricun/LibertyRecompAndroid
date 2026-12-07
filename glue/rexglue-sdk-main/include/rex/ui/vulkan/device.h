@@ -383,6 +383,12 @@ class VulkanDevice {
 
   const MemoryTypes& memory_types() const { return memory_types_; }
 
+  // The physical-device memory type to heap mapping is fixed for its lifetime.
+  // Dynamic budget/usage is queried separately, never from this snapshot.
+  uint32_t MemoryHeapForType(uint32_t memory_type) const {
+    return memory_type < memory_type_count_ ? memory_type_heaps_[memory_type] : UINT32_MAX;
+  }
+
  private:
   explicit VulkanDevice(const VulkanInstance* vulkan_instance, VkPhysicalDevice physical_device);
 
@@ -408,6 +414,8 @@ class VulkanDevice {
   uint32_t queue_family_sparse_binding_ = UINT32_MAX;
 
   MemoryTypes memory_types_;
+  uint32_t memory_type_count_ = 0;
+  uint32_t memory_type_heaps_[VK_MAX_MEMORY_TYPES]{};
 #if defined(__ANDROID__)
   mutable ImageFormatPropertiesCache<VkImageFormatProperties> image_format_properties_cache_;
 #endif

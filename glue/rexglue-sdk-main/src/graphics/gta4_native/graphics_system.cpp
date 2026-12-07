@@ -18521,12 +18521,7 @@ bool Gta4NativeGraphicsSystem::AllocateNativeTextureImage(const VkImageCreateInf
             vulkan_device, image_info, ui::vulkan::util::MemoryPurpose::kDeviceLocal,
             image.resource.image, image.resource.memory, &image.memory_type,
             &image.allocation_size)) {
-      VkPhysicalDeviceMemoryProperties memory_properties{};
-      vulkan_device->vulkan_instance()->functions().vkGetPhysicalDeviceMemoryProperties(
-          vulkan_device->physical_device(), &memory_properties);
-      image.memory_heap = image.memory_type < memory_properties.memoryTypeCount
-                              ? memory_properties.memoryTypes[image.memory_type].heapIndex
-                              : UINT32_MAX;
+      image.memory_heap = vulkan_device->MemoryHeapForType(image.memory_type);
       return true;
     }
     if (!ShouldRetryNativeTextureAllocation(attempt)) {

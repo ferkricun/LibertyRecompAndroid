@@ -1130,8 +1130,11 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 
   VkPhysicalDeviceMemoryProperties memory_properties;
   ifn.vkGetPhysicalDeviceMemoryProperties(physical_device, &memory_properties);
+  device->memory_type_count_ = memory_properties.memoryTypeCount;
   for (uint32_t memory_type_index = 0; memory_type_index < memory_properties.memoryTypeCount;
        ++memory_type_index) {
+    device->memory_type_heaps_[memory_type_index] =
+        memory_properties.memoryTypes[memory_type_index].heapIndex;
     const uint32_t memory_type_bit = uint32_t(1) << memory_type_index;
     const VkMemoryPropertyFlags memory_type_flags =
         memory_properties.memoryTypes[memory_type_index].propertyFlags;

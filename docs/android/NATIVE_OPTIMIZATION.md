@@ -1992,3 +1992,22 @@ c++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/image_format_properties_cache_test.cpp \
   -o /tmp/image-format-properties-cache-test && /tmp/image-format-properties-cache-test
 ```
+
+
+## Reuse the device's fixed memory type-to-heap mapping
+
+Every newly allocated native texture previously repeated
+vkGetPhysicalDeviceMemoryProperties merely to map the chosen memory type
+to its heap. The device factory already obtains this exact physical-device
+table to construct memory type masks. Retain its type count and heap
+indices there and use an indexed read after a successful image allocation.
+Out-of-range types retain UINT32_MAX behavior. No allocation policy or
+driver memory selection changes. The dynamic memory budget/usage query
+using vkGetPhysicalDeviceMemoryProperties2 is untouched. The mapping is
+immutable for the physical device and owned by its VulkanDevice instance.
+This applies to the Vulkan native renderer on all platforms.
+
+Static source audit confirmed a single replacement of the texture query,
+the device factory initialization and unchanged dynamic budget query.
+Full renderer compilation and actual driver timings remain pending.
+No measured frame-time claim.
