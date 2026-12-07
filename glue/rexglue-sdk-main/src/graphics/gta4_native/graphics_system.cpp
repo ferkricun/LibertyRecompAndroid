@@ -24393,8 +24393,9 @@ bool Gta4NativeGraphicsSystem::RecordIndexedPrimitive(VkCommandBuffer command_bu
   if (!GetRequiredVertexStreamMask(*command.pipeline_state, required_streams)) {
     return fail("vertex-input-layout");
   }
-  for (; required_streams; required_streams &= required_streams - 1) {
-    const uint32_t stream = std::countr_zero(required_streams);
+  // Keep the original mask for the indexed-draw diagnostics below.
+  for (uint32_t remaining = required_streams; remaining; remaining &= remaining - 1) {
+    const uint32_t stream = std::countr_zero(remaining);
     const auto& stream_state = command.pipeline_state->vertex_streams[stream];
     const auto& resource = command.vertex_buffers[stream];
     if (!stream_state.stride || !resource || stream_state.offset >= resource->payload.size()) {
@@ -24659,10 +24660,8 @@ bool Gta4NativeGraphicsSystem::RecordIndexedPrimitive(VkCommandBuffer command_bu
 
     bool vertex_range_invalid = false;
     std::string stream_summary;
-    for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
-      if (!required_streams[stream]) {
-        continue;
-      }
+    for (uint32_t remaining = required_streams; remaining; remaining &= remaining - 1) {
+      const uint32_t stream = std::countr_zero(remaining);
       const auto& stream_state = command.pipeline_state->vertex_streams[stream];
       const auto& resource = command.vertex_buffers[stream];
       const int64_t first_vertex = int64_t(minimum_index) + int64_t(draw.base_vertex);
@@ -24966,8 +24965,8 @@ bool Gta4NativeGraphicsSystem::RecordIndexedPrimitive(VkCommandBuffer command_bu
       max_index = std::max(max_index, value);
     }
     const int64_t last_vertex = int64_t(max_index) + int64_t(draw.base_vertex);
-    for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
-      if (!required_streams[stream]) continue;
+    for (uint32_t remaining = required_streams; remaining; remaining &= remaining - 1) {
+      const uint32_t stream = std::countr_zero(remaining);
       const auto& stream_state = command.pipeline_state->vertex_streams[stream];
       const auto& resource = command.vertex_buffers[stream];
       if (!stream_state.stride || !resource) continue;

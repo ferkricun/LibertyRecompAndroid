@@ -1664,3 +1664,27 @@ cc -std=c11 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/lzx_huffman_table_test.c \
   -o /tmp/lzx-huffman-test && /tmp/lzx-huffman-test
 ```
+
+
+## Indexed draw vertex-stream mask build fix
+
+The first device build after dacc4594 found two remaining array-style
+accesses in RecordIndexedPrimitive's range and GPU breadcrumb diagnostics.
+Keep the original required-stream mask intact and enumerate a local copy
+in all three indexed-draw traversals, including both diagnostic paths.
+Merely changing the subscripts to bit tests would have silently disabled
+these diagnostics because the first traversal consumed the mask.
+No changes to stream selection, draw order, diagnostic enable flags or
+resource ownership. All references in graphics_system.cpp/.h were audited
+for obsolete array accesses and old helper names. Full Android rebuild
+and runtime acceptance remain pending.
+
+Standalone regression (GCC C++20, UBSan with recovery disabled): all 65,536
+16-stream masks traversed three times each, 196,608 passes matching the
+original ascending stream order. This is not a renderer compilation test.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all \
+  glue/rexglue-sdk-main/tests/regression/native_vertex_mask_reuse_test.cpp \
+  -o /tmp/vertex-mask-reuse-test && /tmp/vertex-mask-reuse-test
+```
