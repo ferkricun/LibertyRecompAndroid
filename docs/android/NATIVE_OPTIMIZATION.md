@@ -3191,3 +3191,61 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/android_gta4_mixer_priority_test.cpp \
   -o /tmp/mixer-priority-test && /tmp/mixer-priority-test
 ```
+
+
+## Share immutable environmental revisions across the worker and recorder
+
+The worker stored EnvironmentalDataV2 by value (528 bytes) in one device
+map and the associated XXH3 hash in another. Every composite-postfx draw
+and Present copied that value into a new shared allocation; frame handoff
+also copied every device's value. Store one immutable shared allocation
+and the same capture hash together per UpdateEnvironmentalData command.
+All draws/Present that observe that revision retain the allocation, and
+the recording map copies the small entry rather than the data. Update and
+device reset/destruction replace or erase only the current entry, not
+any command-owned revision. The hash is still computed from the original
+update.data bytes with the same XXH3 call. Diagnostics continue reading
+the frame's recording map. No change to update frequency, source_sequence,
+environmental field values, temporal math, graphics options or title ABI.
+A revision that is never consumed now allocates at update time; a single
+consumer saves no data allocation, while repeated consumers avoid one
+allocation and 528-byte copy each. Ownership remains shared and immutable.
+The renderer's data uses were audited for mutation and pointer-identity
+comparisons; none found in the reviewed graphics_system.cpp/header and
+its direct included .inc files.
+
+Actual helper and standalone test passed GCC and Clang -O3 -Wall -Wextra
+-Werror and Clang ASan/UBSan. The test uses a 528-byte trivially copyable
+payload, 300000 randomized device updates, map copies, removals, resets
+and captures, plus retained revision reads on a separate thread after the
+maps have cleared. Seven alternating host trials, 100000 revisions per
+trial, identical checksums (ms, medians; isolated captures/destruction,
+not whole renderer or device measurements):
+
+| Draws/revision | Clang previous/new | GCC previous/new |
+|---:|---:|---:|
+| 1 | 2.716 / 2.671 | 3.739 / 3.841 |
+| 2 | 4.283 / 3.391 | 6.537 / 5.042 |
+| 4 | 7.541 / 4.881 | 11.351 / 6.870 |
+| 16 | 42.540 / 14.902 | 56.527 / 17.755 |
+
+The full graphics_system translation unit and Android device remain
+unverified. The benchmark omits map lookup, hash computation, interthread
+reference-count contention and the game's update-to-draw ratio.
+
+Two local compact constant-capture prototypes were rejected. Pre-sizing
+the multi-run byte vector and copying directly passed 705600 differential
+cases, but Clang fresh sparse captures regressed from 20.178 to 23.196 ms
+and GCC fresh random captures from 39.269 to 45.169 ms (262144 captures
+per trial). An inline single-range container passed the same comparisons
+but added branches and larger objects; Clang reused single-range
+captures regressed from 5.641 to 6.718 ms and reused mixed captures from
+13.267 to 15.187 ms. Fresh single-range cases benefited but the actual
+renderer recycles storage; neither variant is integrated.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_immutable_snapshot_test.cpp \
+  -o /tmp/native-immutable-snapshot && /tmp/native-immutable-snapshot bench
+```
