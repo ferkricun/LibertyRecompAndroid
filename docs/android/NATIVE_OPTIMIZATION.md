@@ -3104,3 +3104,90 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
   glue/rexglue-sdk-main/tests/regression/native_constant_snapshot_banks_test.cpp \
   -o /tmp/native-constant-banks && /tmp/native-constant-banks bench
 ```
+
+
+## December 7 pursuit: packed reverb dots and guest mixer scheduling A/B
+
+Latest device baseline (separate from simpleperf): 1803 display presentations
+over 60.0633 seconds, p95 33.3007 ms, max interval 58.2625 ms, 34 intervals
+over 33.333 ms. No engine cadence samples. Six audio reports contain
+4096 silent blocks of 11246 requested (36.42%); mixer callback means
+8264--8573 us vs 5333 us per 256-sample 48 kHz block. Max callback 39208 us.
+These timings include waits and scheduling, not exclusive CPU time.
+The 269393-sample self profile places 32098 samples on XThread26B60E40:
+ramped mix 4765, reverb 4570, contiguous A-only filter 4264,
+sub_821997F8 2812, sub_82936CE0 2404, resampling 2301, peak 2236.
+The separate callgraph identifies its entry as sub_821909D0.
+The baseline thread list shows this guest thread at nice -4, while host
+Audio Worker and XMA Decoder already run at -16. Do not infer that
+raising host Audio Worker priority alone prioritizes the guest DSP.
+
+### Packed reverb
+
+Extend the existing fingerprint-guarded reverb transformation. The actual
+v2/v3 permutation masks are loaded once; check their exact eight 32-bit
+words before using the specialized path. FourDot4 returns the four dot
+products in host lane order (v13,v27,v26,v25). The two VPERMs followed
+by VMRGHW select (v13,v26,v27,v25). When the masks match, directly
+reorder these four lanes and materialize the required v13 splat and
+v12 sum. Preserve the guest store and r9 update at their original points.
+The three other dot scratch registers v25/v26/v27 are function-local,
+not returned, and overwritten before the next use. All other masks
+retain the previous batched-dot and generic permutation path.
+No floating arithmetic, feedback, delay sizes or PCM sample order change.
+
+Actual guard and standalone scalar reference passed 1000000 arbitrary
+32-bit lane cases and 256 one-bit mask mutations, with GCC, Clang -O3,
+and Clang ASan/UBSan. Native lane helper cross-compiled freestanding for
+aarch64-none-linux-android29: REV64 + UZP1. The regression's NEON-specific
+assertion has not been executed on ARM64. All three existing replacement
+anchors, new four anchors and whole-function fingerprint independently
+verified against current generated source; generated control-flow labels
+are unchanged. The full transformed TU has not been compiled here.
+No device timing or end-to-end audio equivalence claim.
+
+### Scheduling experiment
+
+Add restart-only --gta4_android_guest_mixer_priority=true (default false).
+Only a guest thread with title 545407F2 and start address 821909D0 is
+eligible; if guest priorities are ignored, retain normal behavior. At
+startup request nice -10 only when current nice is less favorable; on
+query failure leave scheduling unchanged. Subsequent guest priority
+updates respect the same host floor, without modifying the guest-visible
+priority. Log the actual system call result. No affinity, realtime
+scheduling, clock, GPU or thermal overrides. A failed permission request
+does not stop the game. The actual policy helper passed GCC, Clang and
+ASan/UBSan across all 40 Linux nice values and explicit title/entry/guest
+checks. Integration source-reviewed only; test the actual scheduling
+result, audio supply and frame pacing on device.
+
+### Mixer A/B without rebuilding
+
+The previously implemented memory-order NEON ramped mixer is now
+compiled alongside the original path on Android ARM64. Restart with
+--gta4_native_audio_ramped_mix_neon=true to select it. The old CMake
+LIBERTY_ANDROID_NATIVE_RAMPED_MIX_NEON option only chooses the default
+(default OFF); the runtime cvar can override it. Existing address guards,
+four gain recurrences, separate multiply/add, stores and final registers
+are unchanged. Test these two experiments separately, not together on
+the first run, at identical game settings and thermal conditions.
+Do not assume instruction-count savings imply faster whole callbacks.
+
+Rejected local prototypes: compact single-stage filter recurrence
+preserved 40000 finite blocks but 4474/10000 arbitrary raw-bit cases
+differed and Clang x86 benchmark regressed from 39.897 to 52.517 ms.
+Native-order non-accumulating scale loop preserved 50000 finite blocks;
+Clang x86 had 2/10000 raw-bit mismatches (GCC zero), and no ARM64
+execution was available. Neither prototype was integrated. Preserve the
+original routines pending better differential and performance evidence.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_reverb_pack_test.cpp \
+  -o /tmp/native-reverb-pack && /tmp/native-reverb-pack
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/system \
+  glue/rexglue-sdk-main/tests/regression/android_gta4_mixer_priority_test.cpp \
+  -o /tmp/mixer-priority-test && /tmp/mixer-priority-test
+```
