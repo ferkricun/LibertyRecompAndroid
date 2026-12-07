@@ -1284,3 +1284,64 @@ tested host workloads. None of those alternatives is enabled or committed.
 Do not replace the existing ownership/arena policies on this evidence.
 Collect a new ordinary-build Simpleperf CPU sample and CPU frame capture
 during fast driving before choosing the next major guest function or lock.
+
+
+## New timed driving profile: dense retirement and compact dirty ranges
+
+Device report after 1272e506: 637 observed display frames in 21.21 s,
+30.00 FPS, p95 33.41 ms, max 33.67 ms. Thread CPU: title graphics
+submission 80.7% of a core, recorder 62.4%, guest audio 51.4%, renderer
+SDLThread 48.6%. Only three game major faults; system swap counts do not
+establish a game storage bottleneck. Separate 30 s Simpleperf capture:
+130,311 samples, 50,866 libmain, 37,227 native renderer. RetireBatch
+2,168 and NativeCommand destructor 1,722 self samples; BuildRangeSet 368
+and producer introsort 344 (not proven all from BuildRangeSet).
+RenderWorkerMain 3,397, PrepareFrameTextures 2,218, LZX decode 2,281,
+native ramped mix 2,154, reverb 1,961 and native filter 1,953. These
+are CPU samples, not critical-path or GPU timings.
+
+Command pool retirement now uses the existing dense owner array for
+publication instead of linking each slot, then chasing those links under
+the free-list mutex. Destroy/recycle in original forward order outside
+the lock. Non-null remaining handles temporarily identify raw slot
+storage after destruction or recycling; the noexcept publication pass
+calls release (never a deleter) in reverse order, preserving the old
+free-list reuse order. Foreign-pool handles are reset before publication.
+No object/GPU use after retirement, no new allocations, no change to
+synchronization or resource lifetime. Slot link storage is removed.
+Host regression uses the locally reproduced exact command-pool class
+prefix, checked by length and fingerprint against the modified source:
+80 rounds of 4,096 shuffled commands, recycling on/off, mixed owners,
+null handles, deque, exact reuse order and concurrent return/allocation.
+Clang ASan/UBSan passed. Synthetic host benchmark measured retirement
+only, 160 x 4,096 commands after warmup, three repetitions, medians ms:
+
+| Recycling | Order | Original | Dense |
+| --- | --- | ---: | ---: |
+| Off | Sequential | 67.50 | 48.61 |
+| Off | Shuffled | 104.47 | 84.48 |
+| On | Sequential | 93.18 | 74.96 |
+| On | Shuffled | 118.14 | 92.53 |
+
+The synthetic command has arrays, shared owners and small vector payloads;
+the results are not Android timings or measured frame improvements.
+
+The GTA IV constant layout has a 64-group MSB-first vertex mask and
+56-group MSB-first pixel mask. For validated layouts of at most 64
+elements map all spans into one word, OR duplicates, emit ordered
+contiguous runs directly. No expanded element vector or sort.
+Preserve the generic larger-layout path. Both Clang and GCC builds of
+the actual new helper passed 250,000 randomized differential cases,
+full/empty masks, reversed spans, overlap and edge-bit tests with
+strict ASan/UBSan. Full renderer and ARM64 execution remain unverified.
+
+```sh
+c++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_command_retire_dense_test.cpp \
+  -o /tmp/retire-dense-test && /tmp/retire-dense-test
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_dirty_bit_runs_test.cpp \
+  -o /tmp/dirty-runs-test && /tmp/dirty-runs-test
+```

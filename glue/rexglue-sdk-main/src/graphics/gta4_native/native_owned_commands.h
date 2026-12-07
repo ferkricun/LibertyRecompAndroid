@@ -89,8 +89,6 @@ class NativeCommandPool {
   // pool mutex; GPU ownership/retirement remains with the caller.
   template <typename Owners>
   void RetireBatch(Owners& owners) noexcept {
-    Slot* first = nullptr;
-    Slot* last = nullptr;
     size_t count = 0;
     for (auto& owner : owners) {
       if (!owner) continue;
@@ -98,7 +96,9 @@ class NativeCommandPool {
         owner.reset();  // Preserve ownership even in a mixed-pool batch.
         continue;
       }
-      T* object = owner.release();
+      // Keep the handle array as the slot-address array until publication.
+      // The nonthrowing second pass releases handles without calling deleters.
+      T* object = owner.get();
       auto* slot = reinterpret_cast<Slot*>(object);
       if constexpr (kRecyclable) {
         if (recycling_.load(std::memory_order_relaxed)) {
@@ -110,19 +110,15 @@ class NativeCommandPool {
       } else {
         std::destroy_at(object);
       }
-      slot->next = first;
-      first = slot;
-      if (!last) last = slot;
       ++count;
     }
-    if (first) resource_.ReturnList(first, last, count);
+    if (count) resource_.ReturnOwners(owners, count);
     owners.clear();
   }
 
  private:
   struct Slot {
     alignas(T) std::byte storage[sizeof(T)];
-    Slot* next = nullptr;
     bool constructed = false;  // storage holds a recycled, default-state T.
   };
   static_assert(std::is_standard_layout_v<Slot> && offsetof(Slot, storage) == 0);
@@ -147,13 +143,18 @@ class NativeCommandPool {
         slab = next;
       }
     }
-    // The retiring thread just wrote these links, so walking them here is
-    // cache-hot; the allocator then never reads cold slot memory.
-    void ReturnList(Slot* first, Slot* last, size_t count) {
-      (void)last;
+    // Return in the same reverse order as the old intrusive chain, using the
+    // dense handle array instead of writing and chasing per-slot links.
+    // All remaining non-null handles belong to this resource and hold storage
+    // whose command has already been destroyed or recycled. release() does not
+    // access the object or invoke its deleter. The caller is noexcept.
+    template <typename Owners>
+    void ReturnOwners(Owners& owners, size_t count) {
       std::lock_guard lock(mutex_);
-      assert(count <= live_);
-      for (Slot* slot = first; slot; slot = slot->next) free_.push_back(slot);
+      assert(count <= live_ && free_.capacity() - free_.size() >= count);
+      for (auto it = std::rbegin(owners); it != std::rend(owners); ++it) {
+        if (*it) free_.push_back(reinterpret_cast<Slot*>(it->release()));
+      }
       live_ -= count;
     }
     Statistics GetStatistics() const {

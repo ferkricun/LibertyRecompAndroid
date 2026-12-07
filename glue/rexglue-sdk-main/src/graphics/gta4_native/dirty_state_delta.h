@@ -10,6 +10,8 @@
 #include <span>
 #include <vector>
 
+#include "native_dirty_bit_runs.h"
+
 namespace rex::graphics::gta4_native {
 
 inline constexpr size_t kNativeDirtyWordCount = 5;
@@ -275,6 +277,21 @@ void ForEachDirtyElement(const NativeDirtyWords& dirty_words, const DirtyCompone
 
 inline void BuildRangeSet(const NativeDirtyWords& dirty_words, const DirtyComponentLayout& layout,
                           DirtyRangeSet& result, DirtyDeltaScratch& scratch) {
+  // The title's vertex and pixel banks have 64 and 56 groups. Merge
+  // validated spans into a single word, then emit consecutive runs directly.
+  // Larger generic layouts retain the original sort/unique path.
+  if (layout.element_count <= 64) {
+    uint64_t compact = 0;
+    for (const DirtyBitSpan& span : layout.spans) {
+      compact |= CompactDirtySpan(dirty_words[span.dirty_word], span.first_dirty_bit,
+                                  span.bit_count, span.first_element, span.reverse_bits);
+    }
+    result.ranges.clear();
+    ForEachCompactDirtyRun(compact, [&](uint32_t first, uint32_t count) {
+      result.ranges.push_back({first, count});
+    });
+    return;
+  }
   std::vector<uint32_t>& dirty_elements = scratch.dirty_elements;
   dirty_elements.clear();
   ForEachDirtyElement(dirty_words, layout,
