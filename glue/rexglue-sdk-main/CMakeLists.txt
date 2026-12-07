@@ -33,6 +33,15 @@ if(REXGLUE_ENABLE_PERF_COUNTERS)
     add_compile_definitions($<$<NOT:$<CONFIG:Release>>:REXGLUE_ENABLE_PERF_COUNTERS>)
 endif()
 
+# Experimental single-owner snapshot allocator. Keep the proven mutex pool
+# as the default until representative ARM64 profiles establish a net benefit.
+if(ANDROID)
+    option(LIBERTY_ANDROID_ATOMIC_SNAPSHOT_POOL "Use experimental atomic snapshot return lists" OFF)
+    if(LIBERTY_ANDROID_ATOMIC_SNAPSHOT_POOL)
+        add_compile_definitions(LIBERTY_ANDROID_ATOMIC_SNAPSHOT_POOL)
+    endif()
+endif()
+
 # Graphics backend selection
 # D3D12: Windows only, ON by default.
 # Vulkan: Cross-platform, ON by default on Linux, OFF by default on Windows.

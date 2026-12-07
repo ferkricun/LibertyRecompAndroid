@@ -6,6 +6,13 @@
 #include <new>
 #include <vector>
 
+#if defined(LIBERTY_ANDROID_ATOMIC_SNAPSHOT_POOL)
+#include "native_snapshot_resource_atomic.h"
+namespace rex::graphics::gta4_native {
+using NativeSnapshotResource = NativeAtomicSnapshotResource;
+}
+#else
+
 namespace rex::graphics::gta4_native {
 
 // Pipeline and shader-state snapshots are allocated by the render worker for
@@ -95,3 +102,5 @@ class NativeSnapshotResource final : public std::pmr::memory_resource {
 };
 
 }  // namespace rex::graphics::gta4_native
+
+#endif  // LIBERTY_ANDROID_ATOMIC_SNAPSHOT_POOL

@@ -2011,3 +2011,54 @@ Static source audit confirmed a single replacement of the texture query,
 the device factory initialization and unchanged dynamic budget query.
 Full renderer compilation and actual driver timings remain pending.
 No measured frame-time claim.
+
+
+## Experimental atomic snapshot return lists (default OFF)
+
+The older pursuit profile showed snapshot allocation/deallocation and
+mutex activity across the render worker and retirement threads. The
+existing NativeSnapshotResource has one allocating owner, with returned
+chunks collected in vectors under a mutex. This candidate embeds list
+links in returned chunks and uses per-size-class atomic push lists.
+The allocating owner detaches a complete list with acquire exchange;
+producers only push with release CAS, never dereference the old head.
+Size classes are published with release/acquire and remain immutable.
+The existing single allocating owner and destruction-after-users
+contracts are retained. No heap allocations on pooled return. Blocks
+still grow in 64-chunk units and are retained until destruction.
+
+Actual-header host tests passed GCC UBSan and Clang ASan/UBSan:
+100,000 distinct simultaneously live allocations with alignment checks;
+1.2 million cross-thread allocate/fill/verify/free operations with 1, 2
+and 4 retirement threads, mixed sizes including class-table overflow,
+zero-sized and over-aligned allocations; 30,000 allocate_shared
+objects retired from other threads. No ThreadSanitizer or ARM64
+execution in this environment.
+
+Host GCC -O2 synthetic benchmark against the exact original header
+(blob 1294764ac5e1536c999532175094ca8a0d2a6f6d), five alternating
+trials, median elapsed ms per 400,000-item run plus shared_ptr phase:
+
+| Retirement threads | Existing pool | Atomic candidate |
+| ---: | ---: | ---: |
+| 1 | 89.15 | 69.24 |
+| 2 | 98.30 | 47.08 |
+| 4 | 96.60 | 43.62 |
+
+The earlier prototype benchmark had a substantial one-thread
+regression (70.97 vs 113.65 ms median). Queue scheduling, cache
+locality and host load can change results; this is not an isolated
+allocator latency measurement or a frame-time claim. Keep the default
+OFF, obtain a fresh device baseline before testing the candidate.
+Full Android build/integration and device race/stress validation pending.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_snapshot_resource_atomic_test.cpp \
+  -o /tmp/native-snapshot-atomic-test
+/tmp/native-snapshot-atomic-test
+/tmp/native-snapshot-atomic-test --bench
+# Optional later A/B build, not the next baseline:
+LIBERTY_ANDROID_ATOMIC_SNAPSHOT_POOL=ON bash os/android/scripts/build_native_bundle.sh 2
+```
