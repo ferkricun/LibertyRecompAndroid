@@ -296,6 +296,11 @@ REXCVAR_DEFINE_BOOL(gta4_native_vertex_texture_trace, false, "GTA IV/Diagnostics
 REXCVAR_DEFINE_BOOL(gta4_native_buffer_validation_per_frame, true, "GTA IV/Graphics/Native Renderer",
                     "Check a clean vertex/index buffer's shadow copy against guest memory once per "
                     "frame, not on every draw that uses it");
+REXCVAR_DEFINE_BOOL(gta4_native_buffer_exact_front_cache, true, "GTA IV/Graphics/Native Renderer",
+                    "Use the front cache with a full byte comparison on every capture in fallback");
+REXCVAR_DEFINE_BOOL(gta4_native_buffer_isolate_mismatch, false, "GTA IV/Diagnostics",
+                    "Experimental: isolate the first unexpected buffer write; disable the global "
+                    "fast path on a second distinct mismatch (restart to reset)");
 REXCVAR_DEFINE_BOOL(gta4_native_assembly_constant_bound, true, "GTA IV/Graphics/Native Renderer",
                     "Size the frame's constant arena from counts kept while the worker assembles "
                     "the frame, instead of walking every command before recording");
@@ -5288,6 +5293,9 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
   // Slots are dropped when the handle is dirtied or released; a recorder-side
   // clear or reclamation bumps the epoch. weak_ptr keeps use_count() exact for
   // reclamation.
+  const bool full_validation =
+      buffer_fast_path_disabled_.load(std::memory_order_relaxed) ||
+      buffer_mismatch_quarantine_.RequiresFullValidation(handle, data_address, data_size);
   BufferCaptureCacheSlot& cache_slot = BufferCaptureSlot(handle);
   const uint64_t cache_epoch = buffer_resources_epoch_.load(std::memory_order_acquire);
   auto remember = [&](const std::shared_ptr<const NativeBufferResource>& resource) {
@@ -5298,10 +5306,30 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
     cache_slot.epoch = cache_epoch;
     cache_slot.resource = resource;
   };
+  // Global fallback must still compare every byte on every capture. A matching
+  // clean front-cache slot already establishes metadata and dirty-notification
+  // identity, so it can avoid the two locked map probes without sampling.
+  if (full_validation && REXCVAR_GET(gta4_native_buffer_exact_front_cache) &&
+      cache_slot.handle == handle && cache_slot.epoch == cache_epoch &&
+      cache_slot.flags == flags && cache_slot.address == data_address &&
+      cache_slot.size == data_size && !metadata->guest_locked) {
+    if (auto cached = cache_slot.resource.lock()) {
+      const uint8_t* cached_data = memory_->TranslateVirtual<const uint8_t*>(data_address);
+      if (cached_data &&
+          NativeBufferShadowPayloadMatches(cached_data, cached->payload.data(), data_size) &&
+          buffer_resources_epoch_.load(std::memory_order_acquire) == cache_epoch) {
+        cached->last_used_frame.store(
+            g_native_memory_profile_event_frame.load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
+        return cached;
+      }
+    }
+    cache_slot.handle = 0;
+  }
   if (cache_slot.handle == handle && cache_slot.epoch == cache_epoch &&
       cache_slot.flags == flags && cache_slot.address == data_address &&
       cache_slot.size == data_size && !metadata->guest_locked &&
-      !buffer_fast_path_disabled_.load(std::memory_order_relaxed)) {
+      !full_validation) {
     if (auto cached = cache_slot.resource.lock()) {
       // Already validated (or captured) this frame, and no unlock since: the
       // slot is dropped when the handle is dirtied. Meshes drawn many times a
@@ -5348,7 +5376,7 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
     can_reuse_clean_capture =
         CanReuseNativeBufferCapture(cache_present, dirty_buffer_handles_.contains(handle),
                                      metadata_matches) &&
-        !metadata->guest_locked && !buffer_fast_path_disabled_.load(std::memory_order_relaxed);
+        !metadata->guest_locked && !full_validation;
   }
 
   const uint8_t* data = memory_->TranslateVirtual<const uint8_t*>(data_address);
@@ -5392,8 +5420,20 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
       return clean_cache_entry;
     }
     buffer_shadow_mismatch_count_.fetch_add(1, std::memory_order_relaxed);
-    if (ShouldDisableNativeBufferFastPath(true, false) &&
-        !buffer_fast_path_disabled_.exchange(true, std::memory_order_relaxed)) {
+    const bool disable = ShouldDisableNativeBufferFastPath(true, false);
+    // Opt-in only. The original session-wide safety fallback is the default.
+    // The isolated handle and overlapping virtual range remain exact-checked
+    // even if recreated, and a different mismatch triggers the global fallback.
+    if (disable && REXCVAR_GET(gta4_native_buffer_isolate_mismatch) &&
+        buffer_mismatch_quarantine_.TryIsolate(handle, data_address, data_size)) {
+      REXLOG_WARN(
+          "gta4-native: buffer shadow mismatch for {:08X}; isolated first mismatch "
+          "backing={:08X} size={} flags={:08X} generation={} "
+          "validation-offset={} validation-length={}",
+          handle, data_address, data_size, flags, clean_cache_entry->generation,
+          validation_range.offset, validation_range.length);
+    } else if (disable &&
+               !buffer_fast_path_disabled_.exchange(true, std::memory_order_relaxed)) {
       buffer_fast_path_disable_count_.fetch_add(1, std::memory_order_relaxed);
       REXLOG_ERROR(
           "gta4-native: buffer shadow mismatch for {:08X}; disabling clean-buffer fast path "

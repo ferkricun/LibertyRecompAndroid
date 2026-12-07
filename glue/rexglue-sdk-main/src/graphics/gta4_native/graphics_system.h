@@ -56,6 +56,7 @@
 #include <memory_resource>
 #include "stateful_constant_state.h"
 #include "native_buffer_arena.h"
+#include "native_buffer_mismatch_quarantine.h"
 #include "native_bulb_appearance.h"
 #include "native_aspect_content.h"
 #include <rex/graphics/gta4_native/phone_trace.h>
@@ -2818,6 +2819,7 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   std::atomic<uint64_t> buffer_fast_path_disable_count_{0};
   std::atomic<uint64_t> buffer_fast_path_request_count_{0};
   std::atomic<bool> buffer_fast_path_disabled_{false};
+  NativeBufferMismatchQuarantine buffer_mismatch_quarantine_;  // command_capture_mutex_
   NativePeriodicWorkSchedule buffer_cache_poll_schedule_{kNativeBufferCachePollPhaseFrames};
   bool buffer_cache_reclamation_pending_ = false;
   uint64_t texture_image_eviction_count_ = 0;

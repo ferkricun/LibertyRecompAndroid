@@ -1728,3 +1728,45 @@ cc -std=c11 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/lzx_huffman_packed_test.c \
   -o /tmp/lzx-huffman-packed-test && /tmp/lzx-huffman-packed-test
 ```
+
+
+## Buffer validation: retain exact front-cache access after mismatch
+
+Device pursuit logs recorded a global clean-buffer fast-path shutdown on a
+1152-byte buffer (D43589F0, backing CFD5D000, frame 9457). The earlier
+60-second self-sample capture attributed 12,600/235,966 samples to memcmp
+on the title graphics submission thread. A separate process (PID 7906)
+sampled for 30 seconds at 500 Hz with DWARF callgraphs attributed
+357/73,124 samples to memcmp on that thread and showed the sampled
+validation range caller. These are different sessions and recording modes,
+not a controlled A/B benchmark.
+
+Keep all original metadata, lock-state, dirty-handle and epoch guards.
+For full-validation captures, reuse the producer's existing weak front
+cache only after full byte equality on every access and a second epoch
+check. The unchanged unlocked hit avoids the initial and final locked
+map walks; a miss or changed payload uses the old exact path. No
+validation interval is relaxed; locked buffers keep the old path. Disable
+this optimization via gta4_native_buffer_exact_front_cache=false.
+
+Experimental, OFF by default: gta4_native_buffer_isolate_mismatch=true
+keeps the first mismatched handle and overlapping virtual guest interval
+in full-validation mode until restart; a further distinct sampled mismatch
+disables the fast path globally as before. This is not equivalent to the
+global safety policy, since unrelated or virtual-alias writes may go
+undetected by sampling. Do not enable by default until replay and device
+validation establish the actual writer/invalidation contract. Changing the
+flag does not undo a quarantine or a prior global shutdown.
+
+Standalone quarantine tests: GCC and Clang C++20, UBSan with no recovery,
+one million randomized iterations plus boundary cases passed. They check
+interval/handle classification and one-shot isolation only, not actual
+renderer integration or guest write completeness. Full Android build,
+GPU correctness, frame time and performance impact not yet measured.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_buffer_mismatch_quarantine_test.cpp \
+  -o /tmp/buffer-quarantine-test && /tmp/buffer-quarantine-test
+```
