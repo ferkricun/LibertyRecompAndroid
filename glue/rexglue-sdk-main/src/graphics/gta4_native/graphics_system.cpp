@@ -4,6 +4,7 @@
 #include "native_profile_labels.h"
 #include "graphics_system.h"
 #include "native_draw_descriptor_inputs.h"
+#include "compact_constant_payload.h"
 #include "native_assembly_texture_reads.h"
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -4917,17 +4918,22 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
       if (dirty_state) {
         dirty_words = dirty_state->words;
       }
-      // The layout is constexpr: validate it once. The delta and its scratch
-      // are producer members (command_capture_mutex_), reused across draws so
-      // building them no longer allocates eight vectors per draw.
+      // This title captures exactly two compact float-bank masks and one
+      // boolean bit. Validate the fixed layout once, then map its spans
+      // directly without constructing a generic eight-component delta.
       static const bool dirty_layout_valid =
           ValidateDirtyStateLayout(NativeConstantDirtyLayout()).valid();
       if (!dirty_layout_valid) {
         return reject(header.type, "constant-dirty-layout");
       }
-      DirtyStateDelta& dirty_delta = producer_dirty_delta_;
-      BuildDirtyStateDeltaUnchecked(dirty_words, NativeConstantDirtyLayout(), dirty_delta,
-                                    producer_dirty_scratch_);
+      const auto compact_mask = [&](const DirtyBitSpan& span) {
+        return dirty_state_delta_internal::CompactDirtySpan(
+            dirty_words[span.dirty_word], span.first_dirty_bit, span.bit_count,
+            span.first_element, span.reverse_bits);
+      };
+      const uint64_t vertex_mask = compact_mask(kVertexConstantDirtySpans[0]);
+      const uint64_t pixel_mask = compact_mask(kPixelConstantDirtySpans[0]);
+      const bool booleans_dirty = compact_mask(kBooleanConstantDirtySpans[0]) != 0;
 
       bool initialize_constants = false;
       if (device != producer_initialized_constant_device_.load(std::memory_order_relaxed)) {
@@ -4948,16 +4954,16 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
           full_semantic_capture
               ? CaptureCompleteConstantSnapshot(
                     vertex_source, native_command.shader_constant_delta.vertex_constants)
-              : CaptureConstantPayloadDelta(vertex_source, dirty_delta.vertex_constant_ranges,
-                                            kNativeConstantGroupBytes,
-                                            native_command.shader_constant_delta.vertex_constants);
+              : CaptureCompactConstantPayload(vertex_source, vertex_mask,
+                                              kNativeConstantGroupBytes,
+                                              native_command.shader_constant_delta.vertex_constants);
       const bool pixel_captured =
           full_semantic_capture
               ? CaptureCompleteConstantSnapshot(
                     pixel_source, native_command.shader_constant_delta.pixel_constants)
-              : CaptureConstantPayloadDelta(pixel_source, dirty_delta.pixel_constant_ranges,
-                                            kNativeConstantGroupBytes,
-                                            native_command.shader_constant_delta.pixel_constants);
+              : CaptureCompactConstantPayload(pixel_source, pixel_mask,
+                                              kNativeConstantGroupBytes,
+                                              native_command.shader_constant_delta.pixel_constants);
       if (light_semantic_capture) {
         native_command.captured_vertex_constants_hash =
             XXH3_64bits(vertex_source.data(), vertex_source.size());
@@ -4968,13 +4974,19 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
         return reject(header.type, "constant-delta-capture");
       }
       native_command.shader_constant_delta.booleans_present =
-          full_semantic_capture || dirty_delta.boolean_constant_mask.Any();
+          full_semantic_capture || booleans_dirty;
       if (native_command.shader_constant_delta.booleans_present) {
         native_command.shader_constant_delta.booleans = {LoadGuestWord(device_state, 0x2780),
                                                          LoadGuestWord(device_state, 0x2790)};
       }
       native_command.shader_constant_delta.compare_snapshot = compare_transport;
-      native_command.dirty_components = dirty_delta.TouchedComponents();
+      native_command.dirty_components = 0;
+      if (vertex_mask)
+        native_command.dirty_components |= DirtyStateComponentBit(DirtyStateComponent::kVertexConstants);
+      if (pixel_mask)
+        native_command.dirty_components |= DirtyStateComponentBit(DirtyStateComponent::kPixelConstants);
+      if (booleans_dirty)
+        native_command.dirty_components |= DirtyStateComponentBit(DirtyStateComponent::kBooleanConstants);
       if (dirty_words[3]) {
         native_command.dirty_components |=
             DirtyStateComponentBit(DirtyStateComponent::kTextureFetchStages) |

@@ -2035,7 +2035,6 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   std::array<ConstantUploadHashMemo, 2> constant_upload_hash_memo_{};
   std::shared_ptr<const NativePipelineState> SnapshotPipeline(const NativeCommand&, bool);
   NativeOwnedCommands<NativeCommand> current_frame_;
-  DirtyStateDelta producer_dirty_delta_;     // command_capture_mutex_
   struct CapacityPointerHash {
     size_t operator()(uintptr_t value) const noexcept { return size_t(NativeMixHash(value)); }
   };
@@ -2127,7 +2126,6 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     return CaptureCacheWay(texture_capture_cache_, handle);
   }
   void ForgetTextureCapture(uint32_t handle) { ForgetCaptureCache(texture_capture_cache_, handle); }
-  DirtyDeltaScratch producer_dirty_scratch_;  // command_capture_mutex_
   // Vertex-shader textures: the frame each was last re-read and the generation
   // it produced. command_capture_mutex_
   struct VertexTextureRecheck {

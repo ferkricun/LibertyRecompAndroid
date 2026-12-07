@@ -2176,3 +2176,33 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/object_table_free_scan_test.cpp \
   -o /tmp/object-table-free-scan-test && /tmp/object-table-free-scan-test
 ```
+
+
+## Direct compact-mask constant capture on the command producer
+
+GTA IV's fixed transport layout has exactly 64 vertex groups, 56
+pixel groups (64 bytes each, MSB-first), and one boolean bit.
+Previously every draw/clear constructed a generic eight-component
+DirtyStateDelta, then traversed the two range vectors again to
+construct the owned constant payload. Map the existing audited spans
+directly to compact masks. Reserve the exact run and payload sizes
+using popcount, then copy each maximal dirty run once into the command.
+No intermediate dirty-range vectors, per-range revalidation or unused
+component construction on this path. Preserve full capture, light
+capture, hash, boolean handling and additional dirty word flags.
+The generic layout and capture functions are unchanged. This is a
+producer-side change, separate from SnapshotCurrentVersion memmove.
+
+Standalone helper regression with independent guest-order reference:
+200,000 bank captures with random source bytes, empty, full, singleton,
+sparse and random masks. Exact ranges, payload bytes and flag equality;
+invalid masks rejected. GCC UBSan and Clang ASan/UBSan passed in the
+host container. Full renderer/Android integration not built; actual
+frame-time improvement is unknown.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/compact_constant_payload_test.cpp \
+  -o /tmp/compact-constant-payload-test && /tmp/compact-constant-payload-test
+```
