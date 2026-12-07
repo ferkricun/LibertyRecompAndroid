@@ -23,6 +23,22 @@ class NativeBaselineTest(unittest.TestCase):
         self.assertEqual(summary["reported_total_blocks"], 40)
         self.assertAlmostEqual(summary["reported_silence_fraction"], 0.05)
 
+    def test_audio_timing_does_not_change_health_counts(self):
+        raw = ("99.000 W audio-queue: submissions=50 callbacks=10\n"
+               "101.000 W audio-queue: submissions=7 callbacks=4 max_requested=8\n"
+               "102.000 W audio-mixer: callbacks=7 mean_us=4100 max_us=7000\n"
+               "103.000 W audio-xma: kicks=12 max_us=600\n"
+               "104.000 W audio: 3 of 10 blocks were silence (no guest frame ready), 2 queued\n")
+        summary, selected = summarize_audio(raw, 100, 110)
+        self.assertEqual(len(selected), 4)
+        self.assertEqual(summary["reported_silent_blocks"], 3)
+        self.assertEqual(summary["reported_total_blocks"], 10)
+        timing = summary["timing_reports"]
+        self.assertEqual(timing["queue"], [{"epoch": 101.0, "submissions": 7,
+                                            "callbacks": 4, "max_requested": 8}])
+        self.assertEqual(timing["mixer"][0]["max_us"], 7000)
+        self.assertEqual(timing["xma"][0]["kicks"], 12)
+
     def test_surface_name_variants(self):
         raw = ("SurfaceView[com.libertyrecomp/.LibertyActivity](BLAST)#10\n"
                "SurfaceView - com.libertyrecomp/.LibertyActivity#11\n"

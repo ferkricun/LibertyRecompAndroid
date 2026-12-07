@@ -15,6 +15,7 @@
 #include <mutex>
 #include <vector>
 #include <rex/audio/sdl/audio_frame_fifo.h>
+#include <rex/audio/sdl/audio_queue_timing.h>
 
 #include <rex/audio/audio_driver.h>
 #include <rex/thread.h>
@@ -57,6 +58,7 @@ class SDLAudioDriver : public AudioDriver {
   AudioFrameFifo<float*, kFramePoolCapacity> frames_queued_;
   std::vector<float*> frames_unused_;
   std::mutex frames_mutex_ = {};
+  AudioQueueTiming queue_timing_;  // Protected by frames_mutex_; diagnostic only.
   // Owned by this stream's serialized SDL callback, not shared across clients.
   uint64_t silent_fills_ = 0;
   uint64_t filled_ = 0;

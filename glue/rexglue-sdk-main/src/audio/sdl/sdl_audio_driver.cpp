@@ -29,6 +29,9 @@
 REXCVAR_DEFINE_BOOL(audio_mute, false, "Audio", "Mute audio output");
 REXCVAR_DEFINE_BOOL(audio_report_health, false, "Audio",
                     "Report audio queue health every ten seconds, including zero underruns");
+REXCVAR_DEFINE_BOOL(audio_report_queue_timing, false, "Audio",
+                    "Report SDL request bursts, producer gaps and queue/credit counts; diagnostic only")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_BOOL(audio_low_latency, false, "Audio",
                     "Android: open AAudio in low-latency (MMAP) mode. Its buffer is a couple of "
                     "2 ms bursts, so any scheduling hiccup becomes a gap; the normal mode buffers "
@@ -38,6 +41,11 @@ REXCVAR_DEFINE_BOOL(audio_low_latency, false, "Audio",
 namespace rex::audio::sdl {
 
 namespace {
+
+uint64_t QueueTimestampUs(std::chrono::steady_clock::time_point now) {
+  return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+      now.time_since_epoch()).count());
+}
 
 struct SDLSubsystemResult {
   bool success = false;
@@ -208,6 +216,8 @@ void SDLAudioDriver::SubmitFrame(uint32_t frame_ptr) {
     std::unique_lock<std::mutex> guard(frames_mutex_);
     frames_queued_.push(output_frame);
     depth = frames_queued_.size();
+    if (REXCVAR_GET(audio_report_queue_timing))
+      queue_timing_.Submit(QueueTimestampUs(std::chrono::steady_clock::now()), depth);
   }
   PROFILE_BUFFER_QUEUE_DEPTH(static_cast<int64_t>(depth));
   (void)depth;
@@ -248,6 +258,7 @@ void SDLAudioDriver::Flush() {
 
 void SDLAudioDriver::FlushQueuedFrames() {
   std::unique_lock<std::mutex> guard(frames_mutex_);
+  queue_timing_.Reset();
   while (!frames_queued_.empty()) {
     frames_unused_.push_back(frames_queued_.front());
     frames_queued_.pop();
@@ -302,11 +313,25 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
   // SDL serializes callbacks for a stream. Never keep the producer's queue
   // mutex across conversion, SDL calls, logging or semaphore notification.
   const auto now = std::chrono::steady_clock::now();
+  const bool timing = REXCVAR_GET(audio_report_queue_timing);
   if (now >= driver->next_report_) {
     size_t depth;
+    AudioQueueWindow window;
     {
       std::unique_lock<std::mutex> guard(driver->frames_mutex_);
       depth = driver->frames_queued_.size();
+      if (timing) window = driver->queue_timing_.TakeWindow();
+    }
+    if (timing) {
+      REXAPU_WARN("audio-queue: submissions={} callbacks={} requested_blocks={} max_requested={} "
+                  "empty_at_entry={} starved_callbacks={} real_dequeued={} silence_blocks={} "
+                  "released_credits={} max_submit_gap_us={} max_callback_gap_us={} "
+                  "max_entry_depth={} max_submit_depth={} depth={}",
+                  window.submissions, window.callbacks, window.requested_blocks,
+                  window.max_requested, window.empty_at_entry, window.starved_callbacks,
+                  window.real_dequeued, window.silence_blocks, window.released_credits,
+                  window.max_submit_gap_us, window.max_callback_gap_us, window.max_entry_depth,
+                  window.max_submit_depth, depth);
     }
     if (driver->silent_fills_ || REXCVAR_GET(audio_report_health)) {
       REXAPU_WARN("audio: {} of {} blocks were silence (no guest frame ready), {} queued",
@@ -315,6 +340,10 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
     driver->silent_fills_ = driver->filled_ = 0;
     driver->next_report_ = now + std::chrono::seconds(10);
   }
+  const uint64_t requested_blocks = timing && additional_amount > 0
+      ? uint64_t(1 + (additional_amount - 1) / len) : 0;
+  uint64_t entry_depth = 0, total_ready = 0, total_silence = 0, total_released = 0;
+  bool first_batch = true;
   while (additional_amount > 0) {
     std::array<float*, kBatchBlocks> buffers{};
     // Ceiling division without overflow. The original callback also rounds
@@ -323,12 +352,20 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
     int ready = 0;
     {
       std::unique_lock<std::mutex> guard(driver->frames_mutex_);
+      if (timing && first_batch) {
+        entry_depth = driver->frames_queued_.size();
+        first_batch = false;
+      }
       while (ready < requested && !driver->frames_queued_.empty()) {
         buffers[ready++] = driver->frames_queued_.front();
         driver->frames_queued_.pop();
       }
     }
     const int blocks = std::max(1, ready);
+    if (timing) {
+      total_ready += ready;
+      total_silence += !ready;
+    }
     if (!ready) {
       ++driver->silent_fills_;
       std::memset(data, 0, len);
@@ -369,6 +406,7 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
       // creates credits; a failed SDL submission still consumed these blocks.
       const bool released = driver->semaphore_->Release(ready, nullptr);
       assert_true(released);
+      if (timing && released) total_released += ready;
     }
     const bool submitted = SDL_PutAudioStreamData(stream, data, blocks * len);
     if (!submitted) {
@@ -376,6 +414,11 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
       break;
     }
     additional_amount -= blocks * len;
+  }
+  if (requested_blocks) {
+    std::unique_lock<std::mutex> guard(driver->frames_mutex_);
+    driver->queue_timing_.Callback(QueueTimestampUs(now), requested_blocks, entry_depth,
+                                   total_ready, total_silence, total_released);
   }
   SDL_stack_free(data);
 }

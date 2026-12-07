@@ -51,6 +51,7 @@ def summarize_audio(raw, start_epoch, end_epoch):
     """Only report observed intervals; missing warnings are not proof of zero gaps."""
     reports = []
     selected = []
+    timing_reports = {"queue": [], "mixer": [], "xma": []}
     for line in raw.splitlines():
         fields = line.split(maxsplit=1)
         try:
@@ -65,11 +66,22 @@ def summarize_audio(raw, start_epoch, end_epoch):
             reports.append({"epoch": stamp, "silent_blocks": silent,
                             "total_blocks": total, "queued_blocks": queued})
             selected.append(line)
-        elif "audio-priority" in line or "SDL_PutAudioStreamData() failed" in line:
-            selected.append(line)
+        else:
+            for kind, records in timing_reports.items():
+                marker = "audio-" + kind + ":"
+                if marker in line:
+                    selected.append(line)
+                    fields = {key: int(value) for key, value in
+                              re.findall(r"(\w+)=([0-9]+)(?=\s|$)", line.split(marker, 1)[1])}
+                    records.append({"epoch": stamp, **fields})
+                    break
+            else:
+                if "audio-priority" in line or "SDL_PutAudioStreamData() failed" in line:
+                    selected.append(line)
     total = sum(r["total_blocks"] for r in reports)
     silent = sum(r["silent_blocks"] for r in reports)
-    return {"reports": reports, "reported_silent_blocks": silent if reports else None,
+    return {"reports": reports, "timing_reports": timing_reports,
+            "reported_silent_blocks": silent if reports else None,
             "reported_total_blocks": total if reports else None,
             "reported_silence_fraction": silent / total if total else None,
             "note": "Reported ten-second windows only; boundary windows may overlap capture. "

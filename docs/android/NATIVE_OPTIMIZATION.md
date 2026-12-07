@@ -2525,3 +2525,69 @@ cc -std=c11 -O3 -Wall -Wextra -Werror \
   -o /tmp/lzx-e8-test && /tmp/lzx-e8-test
 /tmp/lzx-e8-test bench
 ```
+
+
+## Pursuit baseline: audio supply and contiguous single-stage filter addressing
+
+The December 7 pursuit capture measured 1803 SurfaceFlinger presentations
+over 60.0648 s (30.0009 FPS), median 33.2953 ms, p95 33.3031 ms. The
+same baseline's six reported audio windows contained 4223 silent fills
+of 11265 blocks (37.49%), with instantaneous queue depth 3--7. These
+windows do not establish whether the bottleneck is steady production,
+burst demand or a synchronization delay. The separate 60 s self profile
+contained 269534 samples; native filter 4753, ramped mix 4690, reverb
+4533, sub_82936CE0 2388 and sub_821B0310 2374. Treat samples as CPU
+observations, not elapsed callback or frame times.
+
+For the guarded native filter on Android ARM64 with Clang, translate
+the contiguous 256-word sample range once in single-stage and bypass
+modes. Preserve each volatile word access, guest endian conversion,
+sample order, arithmetic, stack state and scratch registers. The
+two-stage path and other platforms remain unchanged. The existing
+address-domain guard proves the range cannot wrap or cross an alias
+window. Host differential fixture uses the exact new memory helper
+with a locally reproduced unchanged filter body (same operations).
+40,000 blocks compared in all four modes, complete memory and all
+state fields; Clang -O3 and ASan/UBSan passed. Seven alternating
+20,000-block host trials with Clang -O3 -march=native -ffp-contract=off:
+bypass 3.232 -> 2.070 ms, A-only 57.387 -> 39.939 ms, B-only
+59.772 -> 40.920 ms, both 93.138 -> 93.198 ms. Preliminary GCC
+tests were mixed, so do not enable for GCC or the both-enabled mode.
+An alternative double-valued stack cache was rejected: slower in
+single-stage runs and differing scratch-register NaN payloads with
+exceptional inputs. No filter arithmetic change is published.
+
+Add opt-in audio_report_queue_timing (restart required). It logs
+submission count and maximum inter-submission gap, callback count and
+maximum gap, total and maximum requested blocks, initially empty
+requests, requests that encounter starvation, dequeued blocks, silence
+fills, successful credit returns and queue depth maxima. The frame
+mutex protects counters; no logging occurs under that mutex. Report
+every ten seconds, preserve timing across report boundaries, reset on
+flush. No queue length, credit, PCM, scheduling or playback behavior
+is changed. Request counts include the original rounded-up demand;
+dequeues/silence are attempted before SDL acceptance, not hardware
+presentation counts. Diagnostic mode adds clock reads and locking,
+so do not use it to claim a normal-build performance result.
+
+Standalone queue helper tests: one million generated events and
+report/reset boundary cases, GCC -O3 and Clang ASan/UBSan passed.
+The baseline collector retains audio-queue, audio-mixer and audio-xma
+lines and numeric timing fields separately from silence totals.
+For the next short audio diagnostic add to existing args.txt:
+--audio_report_health=true
+--audio_report_queue_timing=true
+--audio_report_mixer_timing=true
+Restart before recording. Full Android compilation, native timings,
+device playback and the collector integration remain pending.
+
+```sh
+clang++ -std=c++20 -O3 -march=native -ffp-contract=off \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_audio_filter_memory_test.cpp \
+  -o /tmp/native-filter-memory && /tmp/native-filter-memory bench
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/include/rex/audio/sdl \
+  glue/rexglue-sdk-main/tests/regression/audio_queue_timing_test.cpp \
+  -o /tmp/audio-queue-test && /tmp/audio-queue-test
+```
