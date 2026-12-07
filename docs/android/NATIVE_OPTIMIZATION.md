@@ -2326,3 +2326,42 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   -o /tmp/bc-direct-decode-test && /tmp/bc-direct-decode-test
 /tmp/bc-direct-decode-test bench
 ```
+
+
+## ARM64 NEON BC2/BC3/BC4/BC5 fallback decode
+
+The portable fused-row scalar prototype was rejected after host benchmarks
+showed regressions (GCC about 26–46% slower across the four formats).
+The little-endian AArch64 path instead expands all sixteen selectors with
+NEON table lookups and shifts, and interleaves final channels before storing
+rows. The original scalar code remains unchanged for other targets. Guest
+endian conversion, endpoint interpolation, channel order, output pitches,
+GPU format selection and decoded quality are unchanged. No additional
+texture quality reduction is introduced.
+
+Validation: four million randomized block comparisons (one million per
+format), including equal endpoints, zero/all-one selector patterns,
+unaligned addresses, tight and padded output pitches, and whole-buffer
+sentinel comparisons, passed on x86-64 using a test-only scalar model of
+the NEON intrinsics; Clang ASan/UBSan passed the same tests. Real NEON
+kernels compiled successfully with Clang 17 targeting aarch64-linux-android24
+with -ffreestanding -O3 -Wall -Wextra -Werror; inspection confirmed TBL,
+USHL, ZIP and interleaved stores. These are not native ARM execution tests
+or ARM performance measurements. Full Android build, native regression and
+benchmark, and in-game validation remain pending. The host shim must never
+be on a production or ARM benchmark include path.
+
+Host functional check (not a performance benchmark):
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \\
+  -I glue/rexglue-sdk-main/tests/regression/neon_model \\
+  -I glue/rexglue-sdk-main/src/graphics/pipeline/texture \\
+  glue/rexglue-sdk-main/tests/regression/bc_neon_decode_test.cpp \\
+  -o /tmp/bc-neon-test && /tmp/bc-neon-test
+```
+
+On native little-endian ARM64, compile the same test without the
+`neon_model` include path, run it, then run with the argument `bench`
+for seven alternating trials of 1,048,576 blocks per format. Do not compare
+shim benchmark timings to real NEON timings.

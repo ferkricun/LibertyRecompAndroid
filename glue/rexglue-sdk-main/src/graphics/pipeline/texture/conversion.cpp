@@ -16,6 +16,13 @@
 
 #include "bc_direct_decode.h"
 
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+#include "bc_neon_decode.h"
+#define REX_BC_NEON 1
+#else
+#define REX_BC_NEON 0
+#endif
+
 #include <rex/dbg.h>
 #include <rex/graphics/pipeline/texture/conversion.h>
 #include <rex/hash.h>
@@ -80,6 +87,7 @@ void ConvertTexelCTX1ToR8G8(xenos::Endian endian, void* output, const void* inpu
   }
 }
 
+#if !REX_BC_NEON
 static void ConvertTexelBC4ToR8(xenos::Endian endian, uint8_t* output, const void* input,
                                 size_t output_pitch, size_t output_component,
                                 size_t output_pixel_stride) {
@@ -112,16 +120,31 @@ static void ConvertTexelBC4ToR8(xenos::Endian endian, uint8_t* output, const voi
     output[y * output_pitch + x * output_pixel_stride + output_component] = palette[selector];
   }
 }
+#endif
 
 void ConvertTexelDXNToR8G8(xenos::Endian endian, void* output, const void* input, size_t length) {
   auto* output_bytes = static_cast<uint8_t*>(output);
   const auto* input_bytes = static_cast<const uint8_t*>(input);
+#if REX_BC_NEON
+  uint8_t block[16];
+  // Preserve the original two independently swapped eight-byte BC4 halves.
+  CopySwapBlock(endian, block, input_bytes, 8);
+  CopySwapBlock(endian, block + 8, input_bytes + 8, 8);
+  detail::DecodeBC5Neon(block, output_bytes, length);
+#else
   ConvertTexelBC4ToR8(endian, output_bytes, input_bytes, length, 0, 2);
   ConvertTexelBC4ToR8(endian, output_bytes, input_bytes + 8, length, 1, 2);
+#endif
 }
 
 void ConvertTexelDXT5AToR8(xenos::Endian endian, void* output, const void* input, size_t length) {
+#if REX_BC_NEON
+  uint8_t block[8];
+  CopySwapBlock(endian, block, input, sizeof(block));
+  detail::DecodeBC4Neon(block, static_cast<uint8_t*>(output), length);
+#else
   ConvertTexelBC4ToR8(endian, static_cast<uint8_t*>(output), input, length, 0, 1);
+#endif
 }
 
 void ConvertTexelDXT3AToDXT3(xenos::Endian endian, void* output, const void* input, size_t) {
@@ -190,11 +213,17 @@ void ConvertTexelDXT2_3ToR8G8B8A8(xenos::Endian endian, void* output, const void
   uint8_t block[16];
   CopySwapBlock(endian, block, input, sizeof(block));
   auto* output_bytes = static_cast<uint8_t*>(output);
+#if REX_BC_NEON
+  const auto colors = detail::MakeBCColors(block + 8, false);
+  static_assert(sizeof(colors) == 16);
+  detail::DecodeBC2Neon(block, reinterpret_cast<const uint8_t*>(&colors), output_bytes, length);
+#else
   DecodeBC1Colors(block + 8, false, output_bytes, length);
   for (uint32_t pixel = 0; pixel < 16; ++pixel) {
     const uint32_t alpha = (block[pixel >> 1] >> ((pixel & 1) * 4)) & 15;
     output_bytes[(pixel >> 2) * length + (pixel & 3) * 4 + 3] = uint8_t(alpha * 17);
   }
+#endif
 }
 
 void ConvertTexelDXT4_5ToR8G8B8A8(xenos::Endian endian, void* output, const void* input,
@@ -202,9 +231,15 @@ void ConvertTexelDXT4_5ToR8G8B8A8(xenos::Endian endian, void* output, const void
   uint8_t block[16];
   CopySwapBlock(endian, block, input, sizeof(block));
   auto* output_bytes = static_cast<uint8_t*>(output);
+#if REX_BC_NEON
+  const auto colors = detail::MakeBCColors(block + 8, false);
+  static_assert(sizeof(colors) == 16);
+  detail::DecodeBC3Neon(block, reinterpret_cast<const uint8_t*>(&colors), output_bytes, length);
+#else
   DecodeBC1Colors(block + 8, false, output_bytes, length);
   // The alpha half is already swapped, so decode it as little-endian.
   ConvertTexelBC4ToR8(xenos::Endian::kNone, output_bytes, block, length, 3, 4);
+#endif
 }
 
 void ConvertTexelDXT3AToR8G8B8A8(xenos::Endian endian, void* output, const void* input,
