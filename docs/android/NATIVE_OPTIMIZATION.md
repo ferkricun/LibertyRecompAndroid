@@ -2444,3 +2444,42 @@ Only very short recycling distances benefited. The production pool has
 asynchronous retirement and multiple live snapshots; no reliable basis
 exists for assuming the single-buffer case. Prototype not integrated or
 published; preserve existing snapshot ownership and contiguous copies.
+
+
+## Fixed-scan native compressor peak window
+
+For sub_82934F00's existing native peak-window helper, replace the
+data-dependent monotonic queue with fixed scans. A window of 21 samples
+is a suffix of one 21-sample block plus a prefix of the next (or one
+whole block). Compute block suffix maxima once, then combine with the
+next block's running prefix maximum. Keep all original magnitude
+validation, guest read order, address gates, fallback, 255-sample
+output and generated final sample unchanged. This adds approximately
+550 bytes of temporary stack storage compared with the old queue.
+No PCM quality or arithmetic approximation is introduced.
+
+Actual-header regression, GCC -O3, Clang -O3 and Clang ASan/UBSan:
+100,000 cases each, exact comparison with the prior header and an
+independent naive window scan. Includes random signed magnitudes,
+ascending, descending, constant, silent and impulse patterns as well
+as rejected infinities and tiny nonzero magnitudes. Benchmarks on
+x86-64 host, 131,072 windows per trial, median of seven alternating
+trials; assertions enabled and matching checksums:
+
+| Input | GCC before/after (ms) | Clang before/after (ms) |
+|---|---:|---:|
+| Mixed | 156.878 / 64.780 | 206.342 / 65.069 |
+| Random | 328.074 / 65.649 | 335.828 / 87.235 |
+| Ascending | 92.749 / 69.233 | 192.477 / 62.983 |
+
+These are isolated window computations, not full compressor or
+frame timings. ARM64 compilation, real audio distribution, PCM
+integration and device measurements are pending.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/peak_fixed_scan/test.cpp \
+  -o /tmp/peak-fixed-scan && /tmp/peak-fixed-scan
+/tmp/peak-fixed-scan bench
+```

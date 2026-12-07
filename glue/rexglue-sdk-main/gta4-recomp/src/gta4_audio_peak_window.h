@@ -27,13 +27,28 @@ bool BuildPeakWindow(PeakWindow& peaks, ReadHistory history, ReadSample sample) 
     if (!PeakMagnitude(history(i), magnitudes[i])) return false;
   for (unsigned i = 0; i < kPeakFastSamples; ++i)
     if (!PeakMagnitude(sample(i), magnitudes[kPeakHistory + i])) return false;
-  std::array<uint16_t, count> queue;
-  unsigned head = 0, tail = 0;
-  for (unsigned i = 0; i < count; ++i) {
-    if (head < tail && unsigned(queue[head]) + kPeakHistory < i) ++head;
-    while (head < tail && magnitudes[queue[tail - 1]] <= magnitudes[i]) --tail;
-    queue[tail++] = uint16_t(i);
-    if (i >= kPeakHistory) peaks[i - kPeakHistory] = magnitudes[queue[head]];
+  // Partition into blocks of one window (21 samples). Each window is
+  // either one whole block or a suffix of one and a prefix of the next.
+  // A fixed scan avoids the deque's data-dependent branches and indices.
+  constexpr unsigned window = kPeakHistory + 1;
+  std::array<uint32_t, count> suffix;
+  for (unsigned base = 0; base < kPeakFastSamples; base += window) {
+    const unsigned last = base + window - 1;
+    uint32_t high = magnitudes[last];
+    suffix[last] = high;
+    for (unsigned i = last; i > base; --i) {
+      high = high > magnitudes[i - 1] ? high : magnitudes[i - 1];
+      suffix[i - 1] = high;
+    }
+  }
+  for (unsigned base = 0; base < kPeakFastSamples; base += window) {
+    peaks[base] = suffix[base];
+    uint32_t high = 0;
+    for (unsigned i = 1; i < window && base + i < kPeakFastSamples; ++i) {
+      const uint32_t next = magnitudes[base + window + i - 1];
+      high = high > next ? high : next;
+      peaks[base + i] = high > suffix[base + i] ? high : suffix[base + i];
+    }
   }
   return true;
 }
