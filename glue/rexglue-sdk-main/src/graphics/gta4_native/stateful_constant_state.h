@@ -15,6 +15,7 @@
 
 #include "dirty_state_delta.h"
 #include "native_snapshot_resource.h"
+#include "native_constant_snapshot_prefix.h"
 
 namespace rex::graphics::gta4_native {
 
@@ -138,6 +139,8 @@ struct ConstantStateVersion {
   size_t byte_size = 0;
   ConstantPayloadDelta delta;
   uint32_t deferred_ancestor_count = 0;
+  // A reused partial allocation must never be extended in place.
+  mutable bool materialized_shared_prefix = false;
   // The parent and materialized bytes are render-worker-owned memoization.
   // State bytes and token are immutable once the version is published.
   mutable std::shared_ptr<const ConstantStateVersion> parent;
@@ -262,12 +265,9 @@ class AuthoritativeConstantState {
       current_->materialized_bytes = bytes;
       current_->parent.reset();
     } else if (current_->materialized_bytes && current_->materialized_bytes < bytes) {
-      // Bytes past the old prefix are read by no earlier consumer.
-      auto* data = const_cast<uint8_t*>(current_->materialized->data());
-      std::memcpy(data + current_->materialized_bytes,
-                  canonical_.data() + current_->materialized_bytes,
-                  bytes - current_->materialized_bytes);
-      current_->materialized_bytes = bytes;
+      ExtendConstantPrefix(current_->materialized, current_->materialized_bytes,
+                           current_->materialized_shared_prefix, canonical_, bytes,
+                           [](const auto& bank, size_t n) { return ConstantSnapshotPool::Copy(bank, n); });
     }
     return current_;
   }
@@ -297,7 +297,8 @@ class AuthoritativeConstantState {
   // The status-only result avoids retaining a version that the caller ignores.
   template <typename HashCallback>
   ConstantApplyOutcome ApplyPrevalidated(const ConstantPayloadDelta& delta, HashCallback&& hash_callback,
-                                         bool consume = false) {
+                                         bool consume = false,
+                                         bool reuse_partial_prefix = false) {
     assert(ValidateConstantPayloadDelta(delta, canonical_.size()));
     if (!initialized_ && !delta.complete_snapshot) {
       return {ConstantApplyStatus::kNeedsCompleteSnapshot, false};
@@ -315,10 +316,12 @@ class AuthoritativeConstantState {
                 false};
       }
       bool changed = !initialized_;
+      size_t first_changed = 0;
       for (const ConstantDeltaRange& range : delta.ranges) {
         const uint8_t* source = delta.payload.data() + range.payload_offset;
         uint8_t* destination = canonical_.data() + range.destination_offset;
         if (initialized_ && std::memcmp(destination, source, range.byte_count) == 0) continue;
+        if (!changed) first_changed = range.destination_offset;
         changed = true;
         std::memcpy(destination, source, range.byte_count);
       }
@@ -332,6 +335,15 @@ class AuthoritativeConstantState {
       // No delta and no parent: the draw snapshots this version from the
       // canonical bank right away (SnapshotCurrentVersion), while it is current.
       next->delta.complete_snapshot = true;
+      // The validated ranges are sorted and disjoint. If the first actual
+      // write is beyond the previous valid prefix, its bytes are identical.
+      // Keep independent version identity and detach before any extension.
+      if (reuse_partial_prefix && current_ && current_->materialized &&
+          CanShareConstantPrefix(current_->materialized_bytes, canonical_.size(), first_changed)) {
+        next->materialized = current_->materialized;
+        next->materialized_bytes = current_->materialized_bytes;
+        next->materialized_shared_prefix = true;
+      }
       current_ = std::move(next);
       return {ConstantApplyStatus::kApplied, true};
     }

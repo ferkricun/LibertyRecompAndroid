@@ -324,6 +324,8 @@ static uint32_t NativeConstantUploadPrefix(const Shader* shader, size_t bank_siz
 REXCVAR_DEFINE_BOOL(gta4_native_partial_constant_snapshot, true, "GTA IV/Graphics/Native Renderer",
                     "Snapshot only the part of each constant bank the draw's shaders read "
                     "(extended if a later draw of the same state reads more)");
+REXCVAR_DEFINE_BOOL(gta4_native_share_constant_prefix, false, "GTA IV/Graphics/Native Renderer",
+                    "Experimental: share unchanged partial constant snapshots across versions");
 REXCVAR_DEFINE_BOOL(gta4_native_recycle_commands, true, "GTA IV/Graphics/Native Renderer",
                     "Re-initialize retired commands on the retirement thread and reuse them, "
                     "instead of destroying them and constructing new ones on the title thread");
@@ -7915,12 +7917,19 @@ Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, uint3
       (!command.shader_constant_delta.booleans_present && !state.booleans.initialized())) {
     return nullptr;
   }
+  const bool share_partial_prefix = consume &&
+      REXCVAR_GET(gta4_native_share_constant_prefix) &&
+      REXCVAR_GET(gta4_native_partial_constant_snapshot) &&
+      REXCVAR_GET(gta4_native_partial_constant_upload) &&
+      !eager_hash && !REXCVAR_GET(gta4_validate_native_hot_caches) &&
+      !CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeTrace) &&
+      !CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeProbes);
   // Both banks were validated above before either can be mutated. This
   // caller only needs status and changed bits, not additional version owners.
   ConstantApplyOutcome vertex_result =
-      state.vertex_constants.ApplyPrevalidated(command.shader_constant_delta.vertex_constants, content_hash, consume);
+      state.vertex_constants.ApplyPrevalidated(command.shader_constant_delta.vertex_constants, content_hash, consume, share_partial_prefix);
   ConstantApplyOutcome pixel_result =
-      state.pixel_constants.ApplyPrevalidated(command.shader_constant_delta.pixel_constants, content_hash, consume);
+      state.pixel_constants.ApplyPrevalidated(command.shader_constant_delta.pixel_constants, content_hash, consume, share_partial_prefix);
   AuthoritativeScalarState<std::array<uint32_t, 2>>::ApplyResult boolean_result{};
   if (command.shader_constant_delta.booleans_present) {
     boolean_result = state.booleans.Apply(command.shader_constant_delta.booleans);

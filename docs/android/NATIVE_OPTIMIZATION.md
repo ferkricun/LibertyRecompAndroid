@@ -2710,3 +2710,58 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_plane_prefix_test.cpp \
   -o /tmp/native-plane-prefix && /tmp/native-plane-prefix
 ```
+
+
+## Experimental partial constant snapshot sharing across versions
+
+The worker currently copies a partial bank when any constant changes,
+even if every actual changed range begins beyond the prefix read by
+the previous shader. In direct consumed applies, preserve version
+identity and whole-bank canonical updates but optionally share the
+previous partial snapshot allocation when its entire valid prefix
+remains identical. Sorted, prevalidated disjoint ranges establish
+the first actual changed offset; unchanged ranges do not disqualify
+sharing. Full/zero prefixes, changes within the prefix, nonconsuming
+updates and diagnostic/eager-hash paths are excluded. Before a shared
+prefix is extended, allocate a fresh copy from the current canonical
+bank; never mutate the older allocation. Other extensions use the
+original suffix copy. No changes to shader inputs, version tokens,
+hashing, upload decisions or queue retirement.
+
+Opt-in, default OFF: `--gta4_native_share_constant_prefix=true`.
+Keep the normal baseline OFF until real device A/B testing. The
+existing partial-snapshot/upload switches also gate admission.
+
+Actual standalone helper/model regression: 600,000 randomized
+transitions in 4096, 3584 and 17-byte banks, retaining 32 old versions;
+354,062 shared prefixes and 25,704 detached extensions, old valid
+bytes checked repeatedly. Explicit test verifies that shared extension
+does not change any byte of the old allocation. GCC and Clang -O3
+and Clang ASan/UBSan passed. This is not the full production state
+class, allocator or a concurrent renderer test.
+
+Host synthetic microbenchmark: 200,000 versions per trial, 64
+retained draws, 4096-byte bank, median of seven alternating trials.
+The benchmark allocates fresh vectors, not the real recycling pool;
+the counted bytes refer to new snapshot allocations, excluding
+suffix-extension copies.
+
+| Distribution | New snapshot bytes old/new | Clang old/new ms | GCC old/new ms |
+|---|---:|---:|---:|
+| Tail-only changes | 204800000 / 1024 | 28.604 / 1.147 | 26.814 / 0.468 |
+| All changes within prefix | 204800000 / 204800000 | 24.238 / 30.400 | 28.804 / 26.640 |
+| 75% tail-only | 204800000 / 51200000 | 24.675 / 6.941 | 27.088 / 6.583 |
+| Tail-only, expanding shader prefixes | 256000000 / 5120 | 25.191 / 1.197 | 28.167 / 0.899 |
+
+No-hit Clang case regressed 25.4%; actual admission rate, production
+allocator savings, synchronization and ARM64 performance are unknown.
+The helper and regression match the locally tested blobs. Integration
+source-reviewed only; full Android build and device validation pending.
+Do not extrapolate these timings to whole-frame gains.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_constant_snapshot_prefix_test.cpp \
+  -o /tmp/native-constant-prefix && /tmp/native-constant-prefix
+```
