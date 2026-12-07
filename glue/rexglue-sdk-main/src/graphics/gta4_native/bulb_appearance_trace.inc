@@ -13,15 +13,9 @@ void Gta4NativeGraphicsSystem::CaptureBulbSource(NativeCommand& command,
   auto source = std::make_shared<BulbSourceSnapshot>();
   source->fixture = uint32_t(fixture); source->caller = draw.caller;
   source->command_list = draw.command_list; source->origin = draw.origin_flags;
-  if (const auto state = producer_device_shader_states_.find(draw.device);
-      state != producer_device_shader_states_.end()) {
-    const auto shader_hash = [&](uint32_t handle) {
-      const auto entry = producer_shader_metadata_.find(handle);
-      return entry == producer_shader_metadata_.end() ? uint64_t{} : entry->second.hash;
-    };
-    source->vertex_shader = shader_hash(state->second.vertex_shader);
-    source->pixel_shader = shader_hash(state->second.pixel_shader);
-  }
+  const auto hashes = producer_shader_masks_.DiagnosticHashes(draw.device);
+  source->vertex_shader = hashes.vertex;
+  source->pixel_shader = hashes.pixel;
   const auto vertex = device_state.subspan(kVertexConstantsOffset, kVertexConstantsSize);
   const auto pixel = device_state.subspan(kPixelConstantsOffset, kPixelConstantsSize);
   source->vertex_constants.assign(vertex.begin(), vertex.end());
