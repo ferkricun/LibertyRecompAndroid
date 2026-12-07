@@ -689,6 +689,22 @@ if(WIN32)
 endif()
 
 # libavcodec - FFmpeg codec library (depends on libavutil)
+set(_wmapro_source "${FFMPEG_DIR}/libavcodec/wmaprodec.c")
+if(ANDROID)
+    option(LIBERTY_ANDROID_XMA_REACHABLE_MDCT "Initialize only reachable raw XMA MDCT sizes" ON)
+    if(LIBERTY_ANDROID_XMA_REACHABLE_MDCT)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_wmapro_source}")
+        include("${FFMPEG_OVERLAY_SRC_DIR}/prepare_xma_mdct.cmake")
+        liberty_prepare_xma_mdct_source("${_wmapro_source}"
+            "${FFMPEG_OVERLAY_BUILD_DIR}/libavcodec/wmaprodec.c"
+            "704c0a400aa512ac1bac2ad09aab580b4b86059d" _wmapro_source)
+        if(NOT _wmapro_source STREQUAL "${FFMPEG_DIR}/libavcodec/wmaprodec.c")
+            # The original source's quoted sibling headers must still resolve.
+            set_property(SOURCE "${_wmapro_source}" APPEND PROPERTY COMPILE_OPTIONS
+                "-iquote${FFMPEG_DIR}/libavcodec")
+        endif()
+    endif()
+endif()
 add_library(libavcodec STATIC
     ${FFMPEG_DIR}/libavcodec/ac3_parser.c
     ${FFMPEG_DIR}/libavcodec/adts_parser.c
@@ -734,7 +750,7 @@ add_library(libavcodec STATIC
     ${FFMPEG_DIR}/libavcodec/mdct_fixed_32.c
     ${FFMPEG_DIR}/libavcodec/sinewin.c
     ${FFMPEG_DIR}/libavcodec/wma_freqs.c
-    ${FFMPEG_DIR}/libavcodec/wmaprodec.c
+    "${_wmapro_source}"
     ${FFMPEG_DIR}/libavcodec/wmadec.c
     ${FFMPEG_DIR}/libavcodec/wma.c
     ${FFMPEG_DIR}/libavcodec/wma_common.c

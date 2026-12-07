@@ -1906,3 +1906,51 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   -o /tmp/descriptor-image-runs-test && /tmp/descriptor-image-runs-test
 /tmp/descriptor-image-runs-test bench
 ```
+
+
+## XMA voice creation: initialize only reachable MDCT sizes
+
+The pursuit self profile attributed 1,118 samples to sin and 1,106
+to split_radix_permutation on the XMA decoder thread. In a separate
+DWARF capture, the Decode -> PrepareDecoder -> avcodec_open2 ->
+decode_init call path attributed 98.27% of decode_init to ff_mdct_init,
+including FFT permutation generation and sine table coefficients.
+This is voice-initialization work, not the steady-state IMDCT itself.
+
+Audited FFmpeg submodule 0604b464c7cb4ebc94940cf1f324a3b26b87717c:
+wmaprodec.c sets raw XMAFRAMES to 512 samples per frame and decode flags
+0x10d6, permitting four subframes and minimum 128 samples. Its parser
+accepts power-of-two subframes only within [128,512], and the single
+MDCT lookup indexes by av_log2(subframe_len)-6. Initialize only
+128/256/512 sample block contexts rather than all eight sizes
+64..8192. MDCT coefficient and FFT permutation loop lengths total
+448 instead of 8160 iterations each (94.51% fewer). These are exact
+operation counts, not measured Android latency or FPS.
+
+No change to windows, scale, permutation, PCM arithmetic, loop/cursor
+handling, allocation/reset policy or mutable codec state. Retain full
+initialization for other codecs and unexpected raw-XMA formats. The
+unused contexts are zero-initialized codec private data; audited
+ff_mdct_end/ff_fft_end free nullable pointers. Each voice still receives
+a fresh AVCodecContext. The existing decoder init error handling is
+unchanged.
+
+Android build-copy transform, default ON under
+LIBERTY_ANDROID_XMA_REACHABLE_MDCT. Exact original wmaprodec.c Git blob
+and unique anchor required; otherwise use upstream. No dirty submodule.
+The original sibling headers remain available to the generated source.
+The helper avoids rewriting unchanged output at configure time.
+
+Host regression: the actual CMake transform, a stubbed original init loop,
+2,688 combinations of codec/frame/minimum/depth and exact retained
+arguments, drift, duplicate/missing anchor and configure idempotence.
+GCC and Clang with UBSan passed. The exact upstream source blob and
+unique anchor were checked through GitHub. This is not a full FFmpeg
+build or real PCM comparison. Android integration, real non-silent
+mono/stereo fixtures, voice reset/loop regressions and device timings
+remain pending.
+
+```sh
+python3 glue/rexglue-sdk-main/tests/regression/xma_mdct_init_test.py
+CC=clang python3 glue/rexglue-sdk-main/tests/regression/xma_mdct_init_test.py
+```
