@@ -2865,3 +2865,39 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_sparse_texture_stages_test.cpp \
   -o /tmp/native-sparse-texture-stages && /tmp/native-sparse-texture-stages
 ```
+
+
+## Pack fixed-function state hash input in verified contiguous runs
+
+The producer, worker and recorder use a common explicit 49-member
+serialization for fixed-function state integrity and memo signatures.
+For a standard-layout trivially copyable state, prove every member
+offset in the two contiguous runs at compile time. Copy the prefix
+ending at depth_bias_representable and the suffix beginning at
+color_write_mask, omitting the intervening alignment gap and trailing
+padding. All member bytes, order, seed and XXH3 algorithm remain
+unchanged. Other layouts use the original member-by-member serializer.
+No integrity check, pipeline key or dynamic binding is removed.
+
+Host regression compared 400,000 hashes (200,000 ordinary-layout
+and 200,000 deliberately noncontiguous-layout states) against an
+independent copy of the original serializer. Random raw floating-point
+bits, valid bool values and all serialized fields were covered.
+Clang and GCC -O3 -Wall -Wextra -Werror and Clang ASan/UBSan passed.
+Host benchmark used the system libxxhash, 4096 randomized ordinary
+states, 2,097,152 hashes per trial, seven alternating trials with
+matching checksums: Clang 85.206 -> 62.563 ms, GCC 77.552 -> 49.644 ms.
+These are isolated x86-64 timings, not ARM64 or whole-frame results.
+The test models the fixed-state field layout; full Android renderer
+compilation and on-device timing are pending.
+
+The preceding sparse stage enumeration model was also executed locally:
+3,031,616 comparisons each with GCC -O3, Clang -O3 and Clang ASan/UBSan
+passed.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_fixed_hash_block_test.cpp \
+  -lxxhash -o /tmp/native-fixed-hash-block && /tmp/native-fixed-hash-block bench
+```
