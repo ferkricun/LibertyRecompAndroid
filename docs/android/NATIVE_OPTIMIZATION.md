@@ -2398,3 +2398,49 @@ c++ -std=c++20 -O3 -pthread -Wall -Wextra -Werror \
   -o /tmp/native-snapshot-test && /tmp/native-snapshot-test
 /tmp/native-snapshot-test bench
 ```
+
+
+## CPU tiled volume texture row addressing
+
+For tiled 3D formats with 2, 4, 8 or 16 bytes per block, the macro
+contribution is 512-byte aligned before the final permutation. Precompute
+the independent local offsets (16 KiB read-only table) and calculate the
+macro row base once. Validate the entire row against the signed offset
+limit. The original generic function remains the fallback for 1-byte
+blocks and invalid or oversized layouts. Only CPU volume conversion is
+changed; no change to the GPU detiler, 2D addressing, swizzle, formats,
+quality, guest source range or destination copy logic.
+
+Actual helper regression: 14,359,715 exact offset comparisons against
+the original calculation, including exhaustive local permutations,
+unaligned pitch/height, random packed row starts, multiple Z tiles,
+overflow boundaries and fallback cases. GCC -O3, GCC UBSan and Clang
+ASan/UBSan all passed. Seven alternating host trials, 8,388,608 addresses
+per trial (128 blocks per row, includes row construction), median
+38.159 ms original versus 8.963 ms row path (76.5% less time);
+identical checksum 10255545139200. This does not measure texture copying,
+GPU work or FPS. Android integration compilation and device profiling
+remain pending. The helper and test blobs match the tested local files.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_tiled_3d_row_test.cpp \
+  -o /tmp/native-tiled-volume-test && /tmp/native-tiled-volume-test
+/tmp/native-tiled-volume-test bench
+```
+
+## Rejected recycled constant snapshot chunk-tag prototype
+
+Do not add the experimental per-bank 256-byte generation stamps and
+per-recycled-buffer tags to SnapshotCurrentVersion. A local standalone
+prototype passed 1,000,000 randomized comparisons (including bank
+identity changes, variable prefix lengths and conservative coverage after
+prefix extension). However, the host benchmark regressed when several
+buffers were in circulation: for 4096-byte prefixes and one-byte updates,
+8-buffer same-bank reuse took 106.735 ms vs 47.318 ms for memcpy
+(+125.6%), and 64-buffer reuse took 67.930 ms vs 53.481 ms (+27.0%).
+Only very short recycling distances benefited. The production pool has
+asynchronous retirement and multiple live snapshots; no reliable basis
+exists for assuming the single-buffer case. Prototype not integrated or
+published; preserve existing snapshot ownership and contiguous copies.

@@ -30,6 +30,7 @@
 #include "native_texture_upload_batch.h"
 #include "native_linear_texture_rows.h"
 #include "native_tiled_2d_row.h"
+#include "native_tiled_3d_row.h"
 #include "native_gpu_profile_policy.h"
 #include "android_adaptive_quality.h"
 #include "temporal/camera_math.h"
@@ -6085,19 +6086,27 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
           const NativeTiled2DRow tiled_row(packed_offset_x, copy_block_width, source_y,
               guest_extent.block_pitch_h,
               info.is_tiled && !is_3d ? guest_bytes_per_block_log2 : 0u);
+          const NativeTiled3DRow tiled_volume_row(packed_offset_x, copy_block_width, source_y,
+              block_z, guest_extent.block_pitch_h, guest_extent.block_pitch_v,
+              info.is_tiled && is_3d ? guest_bytes_per_block_log2 : 0u);
           for (uint32_t block_x = 0; block_x < copy_block_width; ++block_x) {
             const uint32_t source_x = packed_offset_x + block_x;
             int32_t source_offset;
             if (tiled_row.valid()) {
               source_offset = tiled_row.Offset(source_x);
             } else if (info.is_tiled) {
-              source_offset = is_3d ? texture_util::GetTiledOffset3D(
-                                          int32_t(source_x), int32_t(source_y), int32_t(block_z),
-                                          guest_extent.block_pitch_h, guest_extent.block_pitch_v,
-                                          guest_bytes_per_block_log2)
-                                    : texture_util::GetTiledOffset2D(
-                                          int32_t(source_x), int32_t(source_y),
-                                          guest_extent.block_pitch_h, guest_bytes_per_block_log2);
+              if (is_3d) {
+                source_offset = tiled_volume_row.valid()
+                    ? tiled_volume_row.Offset(source_x)
+                    : texture_util::GetTiledOffset3D(
+                          int32_t(source_x), int32_t(source_y), int32_t(block_z),
+                          guest_extent.block_pitch_h, guest_extent.block_pitch_v,
+                          guest_bytes_per_block_log2);
+              } else {
+                source_offset = texture_util::GetTiledOffset2D(
+                    int32_t(source_x), int32_t(source_y),
+                    guest_extent.block_pitch_h, guest_bytes_per_block_log2);
+              }
             } else {
               source_offset = int32_t(
                   ((block_z * guest_extent.block_pitch_v + source_y) * guest_extent.block_pitch_h +
