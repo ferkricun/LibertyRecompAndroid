@@ -1864,3 +1864,45 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   -o /tmp/eviction-ring-test && /tmp/eviction-ring-test
 /tmp/eviction-ring-test bench
 ```
+
+
+## Single-pass image descriptor publication run discovery
+
+The pursuit callgraph showed PublishIndexedWorkingSet under texture
+preparation. Previously each dirty image page traversed the entire
+published/current array four times (one pass per image binding), repeating
+generation tests. Scan slots once, form a four-bit changed-binding mask,
+and emit maximal runs as bits transition. Preserve absent-published-slot
+and recycled-generation semantics, all per-binding ranges, null clearing,
+sampler run selection, scratch pointer stability, counters, snapshots,
+slot fences and one vkUpdateDescriptorSets call per dirty page. Image
+bindings are 1–4, sampler is 0 (NativeMergedTextureBinding); writes across
+bindings are disjoint, so only their relative ordering changes.
+
+Standalone helper regression: 50,000 randomized cases (up to 256 slots,
+generation/view changes and truncated published snapshots), comparing
+exact run ranges after sorting by binding. GCC 14 and Clang 17 ASan/UBSan
+passed. Synthetic GCC -O3 host run-discovery benchmark with 2,000 scans
+per trial, median of five alternating trials, 4096 slots (ms):
+
+| Change distribution | Original | Single pass |
+| --- | ---: | ---: |
+| None | 39.340 | 17.873 |
+| 1% generations | 42.747 | 19.999 |
+| 25% generations | 42.077 | 26.292 |
+| 25% independent views | 53.218 | 30.411 |
+| All generations | 24.647 | 11.005 |
+
+All 15 tested combinations (256, 4096, 32768 slots; five distributions)
+were faster in this synthetic run-discovery benchmark (about 35–63%
+less time). It measures comparisons and run collection, not descriptor
+payload construction, driver calls or whole-frame time. Full Android
+integration and Vulkan/Metal correctness and performance remain untested.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_descriptor_image_runs_test.cpp \
+  -o /tmp/descriptor-image-runs-test && /tmp/descriptor-image-runs-test
+/tmp/descriptor-image-runs-test bench
+```

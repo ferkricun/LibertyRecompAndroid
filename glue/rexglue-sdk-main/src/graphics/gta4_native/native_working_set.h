@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "frame_constant_arena.h"
+#include "native_descriptor_image_runs.h"
 
 namespace rex::graphics::gta4_native {
 

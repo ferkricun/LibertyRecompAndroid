@@ -127,38 +127,41 @@ bool Gta4NativeGraphicsSystem::PublishIndexedWorkingSet() {
     page.update_scratch.resize(size_t(images) * 4 + samplers);
     page.update_writes.clear();
     uint64_t entries = 0;
-    for (uint32_t dimension = 0; dimension < 5; ++dimension) {
+    // Each image dimension and the sampler use disjoint bindings (1-4, 0).
+    // Keep maximal contiguous writes within each binding, even if image runs
+    // now complete in slot order rather than dimension order.
+    const auto emit = [&](uint32_t dimension, uint32_t first, uint32_t end) {
       const bool sampler = dimension == 4;
-      if (sampler ? !page.samplers_dirty : !page.images_dirty) continue;
-      const uint32_t limit = sampler ? samplers : images;
       auto* infos = page.update_scratch.data() + size_t(dimension) * images;
-      // Recycled Vulkan handle values still need publication for a new lifetime.
+      for (uint32_t i = first; i < end; ++i)
+        infos[i] = sampler ? VkDescriptorImageInfo{page.sampler_slots[i].sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}
+                           : VkDescriptorImageInfo{VK_NULL_HANDLE, page.image_slots[i].views[dimension], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+      VkWriteDescriptorSet write{};
+      write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      write.dstSet = page.descriptor_sets[0];
+      write.dstBinding = NativeMergedTextureBinding(dimension);
+      write.dstArrayElement = first;
+      write.descriptorCount = end - first;
+      write.descriptorType = sampler ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+      write.pImageInfo = infos + first;
+      entries += write.descriptorCount;
+      page.update_writes.push_back(write);
+    };
+    if (page.images_dirty) {
+      NativeDescriptorImageChangedRuns(page.image_slots.data(), page.published_images.data(),
+                                       page.published_images.size(), images, emit);
+    }
+    if (page.samplers_dirty) {
       const auto changed = [&](uint32_t i) {
-        return sampler ? (i >= page.published_samplers.size() ||
-                          page.published_samplers[i].generation != page.sampler_slots[i].generation ||
-                          page.published_samplers[i].sampler != page.sampler_slots[i].sampler)
-                       : (i >= page.published_images.size() ||
-                          page.published_images[i].generation != page.image_slots[i].generation ||
-                          page.published_images[i].views[dimension] != page.image_slots[i].views[dimension]);
+        return i >= page.published_samplers.size() ||
+               page.published_samplers[i].generation != page.sampler_slots[i].generation ||
+               page.published_samplers[i].sampler != page.sampler_slots[i].sampler;
       };
-      for (uint32_t i = 0; i < limit;) {
+      for (uint32_t i = 0; i < samplers;) {
         if (!changed(i)) { ++i; continue; }
         const uint32_t first = i;
-        do {
-          infos[i] = sampler ? VkDescriptorImageInfo{page.sampler_slots[i].sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}
-                             : VkDescriptorImageInfo{VK_NULL_HANDLE, page.image_slots[i].views[dimension], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-          ++i;
-        } while (i < limit && changed(i));
-        VkWriteDescriptorSet write{};
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = page.descriptor_sets[0];
-        write.dstBinding = NativeMergedTextureBinding(dimension);
-        write.dstArrayElement = first;
-        write.descriptorCount = i - first;
-        write.descriptorType = sampler ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        write.pImageInfo = infos + first;
-        entries += write.descriptorCount;
-        page.update_writes.push_back(write);
+        do { ++i; } while (i < samplers && changed(i));
+        emit(4, first, i);
       }
     }
     if (!page.update_writes.empty())
