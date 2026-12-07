@@ -94,29 +94,32 @@ bool OptimizeTriangleListForVertexCache(const Index* indices, uint32_t triangle_
     adjacency[remaining[indices[i] - minimum]++] = i / 3;
   for (uint32_t v = 0; v < vertex_count; ++v)
     remaining[v] = triangle_offsets[v + 1] - triangle_offsets[v];
-  auto& cache_position = scratch.cache_position;
-  cache_position.assign(vertex_count, -1);
+  // Position is already the index in the next cache list. Keeping a
+  // vertex-indexed copy caused a scatter write followed by a gather read.
+  const auto& cache_scores = CacheScores();
+  const auto& valence_scores = ValenceScores();
   auto& vertex_score = scratch.vertex_score;
   vertex_score.resize(vertex_count);
-  for (uint32_t v = 0; v < vertex_count; ++v) vertex_score[v] = VertexScore(-1, remaining[v]);
+  for (uint32_t v = 0; v < vertex_count; ++v) {
+    vertex_score[v] = remaining[v] ? 0.0f + valence_scores[std::min<uint32_t>(remaining[v], kMaxValence)]
+                                  : -1.0f;
+  }
   auto& triangle_score = scratch.triangle_score;
   triangle_score.resize(triangle_count);
   auto& emitted = scratch.emitted;
   emitted.assign(triangle_count, 0);
+  uint32_t best = 0;
+  float best_score = -1e30f;
   for (uint32_t t = 0; t < triangle_count; ++t) {
     triangle_score[t] = vertex_score[indices[t * 3] - minimum] +
                         vertex_score[indices[t * 3 + 1] - minimum] +
                         vertex_score[indices[t * 3 + 2] - minimum];
+    if (triangle_score[t] > best_score) best_score = triangle_score[t], best = t;
   }
 
   std::array<uint32_t, kCacheSize + 3> cache{};
   uint32_t cache_count = 0;
   uint32_t scan = 0;  // First possibly unemitted triangle for the fallback search.
-  uint32_t best = 0;
-  float best_score = -1e30f;
-  for (uint32_t t = 0; t < triangle_count; ++t) {
-    if (triangle_score[t] > best_score) best_score = triangle_score[t], best = t;
-  }
   for (uint32_t written = 0; written < triangle_count; ++written) {
     const uint32_t t = best;
     emitted[t] = 1;
@@ -147,9 +150,6 @@ bool OptimizeTriangleListForVertexCache(const Index* indices, uint32_t triangle_
       const uint32_t v = cache[i];
       if (v != tri[0] && v != tri[1] && v != tri[2]) next[next_count++] = v;
     }
-    for (uint32_t i = 0; i < next_count; ++i) {
-      cache_position[next[i]] = i < uint32_t(kCacheSize) ? int8_t(i) : int8_t(-1);
-    }
     cache_count = std::min<uint32_t>(next_count, kCacheSize);
     std::copy(next.begin(), next.begin() + cache_count, cache.begin());
     // Rescore cached vertices (and the evicted tail) and their triangles,
@@ -158,11 +158,14 @@ bool OptimizeTriangleListForVertexCache(const Index* indices, uint32_t triangle_
     bool found_best = false;
     for (uint32_t i = 0; i < next_count; ++i) {
       const uint32_t v = next[i];
-      const float updated = VertexScore(cache_position[v], remaining[v]);
+      const uint32_t count = remaining[v];
+      const float updated = count ? (i < uint32_t(kCacheSize) ? cache_scores[i] : 0.0f) +
+                                        valence_scores[std::min<uint32_t>(count, kMaxValence)]
+                                  : -1.0f;
       const float delta = updated - vertex_score[v];
       vertex_score[v] = updated;
       const uint32_t* list = adjacency.data() + triangle_offsets[v];
-      for (uint32_t j = 0; j < remaining[v]; ++j) {
+      for (uint32_t j = 0; j < count; ++j) {
         const uint32_t adjacent = list[j];
         triangle_score[adjacent] += delta;
         if (triangle_score[adjacent] > best_score) {

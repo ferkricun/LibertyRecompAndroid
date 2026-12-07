@@ -1453,3 +1453,45 @@ Android integration builds remain pending. No measured device speedup.
 Android names GtaWorker, GtaCmdRetire and GtaConstFree distinguish the
 render worker and background retirement threads from SDLThread. Future
 profiles can filter each name separately. GtaRecorder remains unchanged.
+
+
+## Exact-order vertex cache optimization
+
+The latest recorder profile lists OptimizeTriangleListForVertexCache at
+2.82% of samples; the optimizer is architecturally a background job,
+so thread attribution of this symbol warrants a fresh capture. Reduce
+the CPU work of speculative optimization, not the quality of the
+result. The original rescore pass stored each vertex's new position in a
+dense scratch array, then loaded it back: the position is already the
+index in the next-cache list. Use that index directly, hoist the two
+immutable score table references, and select the first best triangle
+while computing initial triangle scores. Keep all floating addition
+order, tie comparisons, adjacency order, and fallback behavior.
+The legacy scratch field is retained for compatibility and the
+differential reference but is not allocated by the new algorithm.
+
+The exact old and revised algorithm bodies were verified by length
+and fingerprint against the branch and compiled in a host fixture.
+5,000 comparisons of 16/32-bit index output passed Clang ASan/UBSan
+and GCC, including degenerate triangles, high valence, scratch reuse,
+and sparse-range rejection. Checked-in test uses the actual header.
+Synthetic host benchmark: 12 reorders of 8,192 triangles, warm scratch,
+three repetitions, median ms:
+
+| Mesh | Original | Revised |
+| --- | ---: | ---: |
+| Connected strip-like | 14.85 | 12.33 |
+| Local clusters | 45.94 | 39.76 |
+| Random | 47.06 | 38.92 |
+| Extreme shared vertex | 718.25 | 710.39 |
+
+No game FPS or ARM64 gain has been measured. The highly connected case
+remains expensive and its timings overlap. No change to quality,
+speculative scheduling, index buffer ownership or GPU output order.
+
+```sh
+c++ -std=c++20 -O2 -ffp-contract=off -pthread -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_vertex_cache_exact_order_test.cpp \
+  -o /tmp/vertex-order-test && /tmp/vertex-order-test
+```
