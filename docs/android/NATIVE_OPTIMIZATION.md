@@ -2234,3 +2234,33 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_last_device_map_test.cpp \
   -o /tmp/native-last-device-map-test && /tmp/native-last-device-map-test
 ```
+
+
+## Copy ordinary linear texture blocks a row at a time
+
+The CPU texture capture path called CopySwapBlock for every block,
+including linear layouts where a whole row is contiguous. For ordinary
+equal-size blocks, use one call per row if the block contains whole
+endian swap units. Preserve source/destination pitches, packed offsets,
+depth slices, padding and exact bytes; guard signed guest byte offset,
+destination span and dimension arithmetic before copying. Tiled
+layouts, format expansion, DXT3A conversion, partial swap units and
+unsupported layouts keep the original per-block path. GPU detile
+selection, resource hashing, dimensions and mip levels are unchanged.
+
+Actual helper regression (host): GCC UBSan and Clang ASan/UBSan each
+passed 20,000 randomized layouts with all four endian modes, 1–16-byte
+eligible blocks, padded rows/slices, packed offsets and rejected
+invalid layouts. The test uses an independent scalar swap callback,
+not the full renderer's memory implementation. 6,951,846 block
+callback invocations became 423,211 row calls (93.9% fewer) with exact
+bytes/padding. These are synthetic counts, not timings or measured
+coverage of real textures. Full renderer build and Android validation
+remain pending. No texture quality reduction.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_linear_texture_rows_test.cpp \
+  -o /tmp/native-linear-texture-rows-test && /tmp/native-linear-texture-rows-test
+```

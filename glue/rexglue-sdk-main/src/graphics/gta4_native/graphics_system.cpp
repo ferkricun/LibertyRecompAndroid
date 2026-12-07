@@ -28,6 +28,7 @@
 #include "modern_shader_options.h"
 #include "native_texture_image_identity.h"
 #include "native_texture_upload_batch.h"
+#include "native_linear_texture_rows.h"
 #include "native_gpu_profile_policy.h"
 #include "android_adaptive_quality.h"
 #include "temporal/camera_math.h"
@@ -6062,6 +6063,21 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
       } else {
       payload.resize(payload_offset + static_cast<size_t>(subresource_payload_size), uint8_t{});
       uint8_t* destination = payload.data() + payload_offset;
+      const uint32_t swap_unit = info.endianness == xenos::Endian::k8in16 ? 2u
+          : (info.endianness == xenos::Endian::k8in32 ||
+             info.endianness == xenos::Endian::k16in32) ? 4u : 1u;
+      const bool copied_rows = !info.is_tiled && !convert_block_to_pixels &&
+          base_format != xenos::TextureFormat::k_DXT3A &&
+          guest_bytes_per_block == host_bytes_per_block &&
+          TryCopyLinearTextureRows(destination, size_t(subresource_payload_size), layer_source,
+              copy_block_width, copy_block_height, mip_depth, packed_offset_x, packed_offset_y,
+              guest_extent.block_pitch_h, guest_extent.block_pitch_v,
+              host_extent.block_pitch_h, host_extent.block_height,
+              host_bytes_per_block, swap_unit,
+              [&](uint8_t* dst, const uint8_t* src, size_t bytes) {
+                texture_conversion::CopySwapBlock(info.endianness, dst, src, bytes);
+              });
+      if (!copied_rows) {
       for (uint32_t block_z = 0; block_z < mip_depth; ++block_z) {
         for (uint32_t block_y = 0; block_y < copy_block_height; ++block_y) {
           for (uint32_t block_x = 0; block_x < copy_block_width; ++block_x) {
@@ -6144,6 +6160,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
           }
         }
       }
+      }  // !copied_rows
       }  // cpu_convert
 
       NativeTextureResource::MipLevel mip_level{};
