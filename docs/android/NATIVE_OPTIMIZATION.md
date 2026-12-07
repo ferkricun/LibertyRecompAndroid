@@ -3023,3 +3023,40 @@ and repeatedly load the gain at object offset 60. Do not hoist this
 gain without a proven alias/lifetime guard or replace its double-FMA
 followed by float rounding with approximate arithmetic. No audio
 DSP change was published in this iteration.
+
+
+## Remove redundant scalar FP-mode checks in sub_82936CE0
+
+The December 7 pursuit profile attributed 2,388 self samples to this
+function. The two eight-sample inner loops each iterate 32 times per
+active channel. An existing disableFlushMode call after sub_8218FB98,
+and a second before loading channel history, dominate both loop entries.
+Neither loop calls a guest function or changes FP mode. Remove only
+the disableFlushMode check at each loop label (32 dynamic checks per
+processed channel); all other checks, arithmetic, loads, stores, scratch
+registers and exit logic are retained. Do not cache the gain at object
+offset 60: its alias/lifetime conditions have not been established.
+This is not yet a native replacement of the cascaded filter arithmetic.
+
+Android build-copy pass, default ON:
+LIBERTY_ANDROID_NATIVE_AUDIO_FILTER2=OFF restores the unmodified loop.
+It chains after the last enabled filter/peak/reverb transform of TU 74.
+The complete original function is guarded by length 27168 and FNV-1a
+0x0afcbe7ba01165bc; changed or ambiguous functions preserve input.
+
+Validation in this iteration: independently checked the actual remote
+function fingerprint and both unique anchors, and verified that the
+transformed function differs only by the two check lines (62 bytes).
+The published Python tool and test match the locally checked versions.
+Seven synthetic transform/guard checks and CLI fallback passed locally.
+An isolated CMake/Ninja harness with stub predecessor transforms passed
+all 16 combinations of filter/peak/reverb/filter2 enable switches,
+selecting exactly one TU and preserving fallback output. The full
+generated TU was not available locally, so the checked-in actual-TU
+Python test section was not executed here. No full NDK build, PCM
+comparison on Android, timing or FPS improvement is claimed. The
+compiler may already eliminate some redundant mode checks.
+
+```sh
+python3 glue/rexglue-sdk-main/tests/regression/native_audio_filter2_transform_test.py
+```
