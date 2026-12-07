@@ -5069,10 +5069,11 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
       return reject(header.type, "texture-state-translation");
     }
     const std::span<const uint8_t> device_state(device_memory, kGuestDeviceSize);
-    for (uint32_t stage = 0; stage < kShaderTextureCount; ++stage) {
-      if (!(native_command.used_texture_mask & (uint32_t{1} << stage))) {
-        continue;
-      }
+    // Visit only active stages, preserving ascending stage order and ignoring
+    // unsupported high bits exactly as the previous bounded scan did.
+    for (uint32_t remaining = native_command.used_texture_mask & kSupportedShaderTextureMask;
+         remaining; remaining &= remaining - 1) {
+      const uint32_t stage = uint32_t(std::countr_zero(remaining));
       xenos::xe_gpu_texture_fetch_t& fetch = native_command.texture_fetches[stage];
       const size_t fetch_offset = kTextureFetchBase + stage * kTextureFetchSize;
       fetch.dword_0 = LoadGuestWord(device_state, fetch_offset);
