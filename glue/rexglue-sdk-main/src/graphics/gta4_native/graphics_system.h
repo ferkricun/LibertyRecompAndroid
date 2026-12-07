@@ -55,6 +55,7 @@
 #include "native_texture_eviction_index.h"
 #include <memory_resource>
 #include "stateful_constant_state.h"
+#include "native_last_device_map.h"
 #include "native_buffer_arena.h"
 #include "native_buffer_mismatch_quarantine.h"
 #include "native_bulb_appearance.h"
@@ -1525,8 +1526,8 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   void ApplyPendingStateCommands(const std::vector<uint8_t>& pending);
   bool CoalesceStateCommand(const void* command, size_t command_size);
   void RegisterVectorFontTexture(uint32_t texture, uint32_t vector_font_id);
-  bool ApplyShaderConstantDelta(NativeCommand& command, uint32_t device);
-  bool SnapshotDrawConstants(NativeCommand& command, uint32_t device);
+  NativeDeviceConstantState* ApplyShaderConstantDelta(NativeCommand& command, uint32_t device);
+  bool SnapshotDrawConstants(NativeCommand& command, NativeDeviceConstantState& state);
   // Why the next PrepareSurfaceContent may materialize (statistics only):
   // 0 draw scope, 1 clear scope, 2 resolve clear, 3 other.
   uint32_t materialize_trigger_ = 3;
@@ -2214,7 +2215,7 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   NativeLightingLineageLedger semantic_light_setup_lineage_;
   std::unordered_map<uint32_t, EnvironmentalDataV2> environmental_data_by_device_;
   std::unordered_map<uint32_t, uint64_t> environmental_data_hash_by_device_;
-  std::unordered_map<uint32_t, NativeDeviceConstantState> device_constant_states_;
+  NativeLastDeviceMap<NativeDeviceConstantState> device_constant_states_;
   std::vector<uint8_t> shader_cache_data_;
   std::vector<std::unique_ptr<NativeShader>> shader_resources_;
   std::unordered_map<uint64_t, NativeShader*> pixel_shaders_by_hash_;

@@ -7272,13 +7272,14 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
           command.recorded_fixed_function_state_hash =
               HashFixedFunctionState(command.fixed_function_state);
           const uint32_t device = CommandDevice(command.type, command.bytes.data());
-          if (!ApplyShaderConstantDelta(command, device)) {
+          auto* constant_state = ApplyShaderConstantDelta(command, device);
+          if (!constant_state) {
             REXLOG_ERROR("gta4-native-constants: rejected worker command type={} device={:08X}",
                          CommandTypeName(command.type), device);
             break;
           }
           command.pipeline_state = SnapshotPipeline(command, true);
-          if (!SnapshotDrawConstants(command, device)) {
+          if (!SnapshotDrawConstants(command, *constant_state)) {
             REXLOG_ERROR("gta4-native-constants: draw constant snapshot failed type={} device={:08X}",
                          CommandTypeName(command.type), device);
             break;
@@ -7841,11 +7842,10 @@ void Gta4NativeGraphicsSystem::ApplyStateCommandBytes(CommandType type, const ui
   ++pipeline_state_.version;
 }
 
-bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, uint32_t device) {
-  auto [device_entry, inserted] =
-      device_constant_states_.try_emplace(device, kVertexConstantsSize, kPixelConstantsSize);
-  (void)inserted;
-  NativeDeviceConstantState& state = device_entry->second;
+Gta4NativeGraphicsSystem::NativeDeviceConstantState*
+Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, uint32_t device) {
+  NativeDeviceConstantState& state =
+      device_constant_states_.GetOrCreate(device, kVertexConstantsSize, kPixelConstantsSize);
 
   constexpr DirtyStateComponentMask kConstantComponents =
       DirtyStateComponentBit(DirtyStateComponent::kVertexConstants) |
@@ -7857,7 +7857,7 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
     const auto component = static_cast<DirtyStateComponent>(index);
     if ((reported_nonconstant_components & DirtyStateComponentBit(component)) &&
         !CanIncrementStateVersion(state.versions.components[index])) {
-      return false;
+      return nullptr;
     }
   }
 
@@ -7881,7 +7881,7 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
       (!state.pixel_constants.initialized() &&
        !command.shader_constant_delta.pixel_constants.complete_snapshot) ||
       (!command.shader_constant_delta.booleans_present && !state.booleans.initialized())) {
-    return false;
+    return nullptr;
   }
   // Both banks were validated above before either can be mutated. This
   // caller only needs status and changed bits, not additional version owners.
@@ -7894,12 +7894,12 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
     boolean_result = state.booleans.Apply(command.shader_constant_delta.booleans);
   }
   if (!vertex_result || !pixel_result || boolean_result.status != ConstantApplyStatus::kApplied) {
-    return false;
+    return nullptr;
   }
 
   if (command.shader_constant_delta.compare_snapshot) {
     if (command.device_snapshot.size() < kGuestDeviceSize) {
-      return false;
+      return nullptr;
     }
     const std::span<const uint8_t> snapshot(command.device_snapshot.data(),
                                             command.device_snapshot.size());
@@ -7941,27 +7941,27 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
       if (vertex_mismatch != kNoSemanticMismatch) {
         ConstantPayloadDelta fallback;
         if (!CaptureCompleteConstantSnapshot(snapshot_vertex, fallback)) {
-          return false;
+          return nullptr;
         }
         vertex_result = state.vertex_constants.ApplyStatusOnly(fallback, content_hash);
         if (!vertex_result) {
-          return false;
+          return nullptr;
         }
       }
       if (pixel_mismatch != kNoSemanticMismatch) {
         ConstantPayloadDelta fallback;
         if (!CaptureCompleteConstantSnapshot(snapshot_pixel, fallback)) {
-          return false;
+          return nullptr;
         }
         pixel_result = state.pixel_constants.ApplyStatusOnly(fallback, content_hash);
         if (!pixel_result) {
-          return false;
+          return nullptr;
         }
       }
       if (boolean_mismatch != kNoSemanticMismatch) {
         boolean_result = state.booleans.Apply(snapshot_booleans);
         if (boolean_result.status != ConstantApplyStatus::kApplied) {
-          return false;
+          return nullptr;
         }
       }
     }
@@ -7997,6 +7997,7 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
     // Partial snapshots wait for the pipeline snapshot, which names the
     // shaders and thus how much of each bank they read (SnapshotDrawConstants).
     const bool partial_snapshot = REXCVAR_GET(gta4_native_partial_constant_snapshot) &&
+                                  REXCVAR_GET(gta4_native_partial_constant_upload) &&
                                   !eager_hash && !REXCVAR_GET(gta4_validate_native_hot_caches) &&
                                   !CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeTrace) &&
                                   !CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeProbes);
@@ -8051,19 +8052,16 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
           command.shader_constant_delta.booleans[0],
           command.shader_constant_delta.booleans[1], state.booleans.value()[0],
           state.booleans.value()[1]);
-      return false;
+      return nullptr;
     }
     command.shader_state = shader_state;
   }
-  return true;
+  return &state;
 }
 
 bool Gta4NativeGraphicsSystem::SnapshotDrawConstants(NativeCommand& command,
-                                                     uint32_t device) {
+                                                     NativeDeviceConstantState& state) {
   if (!command.shader_state) return true;  // Clears carry no constant state.
-  const auto state_entry = device_constant_states_.find(device);
-  if (state_entry == device_constant_states_.end()) return false;
-  NativeDeviceConstantState& state = state_entry->second;
   const NativeShader* vertex_shader =
       command.pipeline_state ? command.pipeline_state->vertex_shader_resource : nullptr;
   const NativeShader* pixel_shader =
@@ -8077,8 +8075,8 @@ bool Gta4NativeGraphicsSystem::SnapshotDrawConstants(NativeCommand& command,
       return true;
     // Only the current version can still be read from the canonical bank.
     if (bank.current_version() != version) return false;
-    const size_t bytes = command.pipeline_state ? NativeConstantUploadPrefix(shader, bank_size)
-                                                : bank_size;
+    const size_t bytes = REXCVAR_GET(gta4_native_partial_constant_upload) && command.pipeline_state
+                             ? NativeConstantUploadPrefix(shader, bank_size) : bank_size;
     bank.SnapshotCurrentVersion(bytes);
     return true;
   };

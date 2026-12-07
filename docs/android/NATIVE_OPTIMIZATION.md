@@ -2206,3 +2206,31 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/compact_constant_payload_test.cpp \
   -o /tmp/compact-constant-payload-test && /tmp/compact-constant-payload-test
 ```
+
+
+## Avoid repeated device constant state map lookups
+
+The render worker previously did try_emplace and find for the same
+device during each draw. Cache the last resolved map element and pass
+the exact state from ApplyShaderConstantDelta to SnapshotDrawConstants.
+unordered_map element references survive rehash. The wrapper owns all
+erase/clear operations and invalidates the cached pointer on deletion,
+including device recreation and shutdown. The zero key is valid and
+the cache starts with a null pointer. No change to state ownership or
+worker synchronization. On consecutive draws for the same device,
+neither operation needs a hash lookup. Also require full snapshots
+when partial uploads are disabled, preventing a full-bank upload
+from a partial snapshot in that configuration.
+
+Actual helper regression: 2 million differential randomized operations,
+100,000-entry rehash, zero key, erase/recreate, clear/reuse, and iteration.
+GCC with UBSan and Clang with ASan/UBSan passed on host. The complete
+renderer integration was source-reviewed, not compiled. No device
+frame-time or percentage savings claim.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_last_device_map_test.cpp \
+  -o /tmp/native-last-device-map-test && /tmp/native-last-device-map-test
+```
