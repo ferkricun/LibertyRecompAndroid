@@ -1770,3 +1770,53 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-reco
   glue/rexglue-sdk-main/tests/regression/native_buffer_mismatch_quarantine_test.cpp \
   -o /tmp/buffer-quarantine-test && /tmp/buffer-quarantine-test
 ```
+
+
+## Avoid redundant guest-register synchronization in ramped audio mixing
+
+The pursuit self-sample profile identified sub_82199BC8 (4,771 samples) and
+__imp__sub_821997F8 (3,264 samples). The former already has a native hook;
+the latter is a caller, not an unoptimized independent DSP kernel.
+Audit of the two call sites (LR 821999E8 and 82199B2C) showed that each
+copies nine GPRs, six FPRs, CR6 and XER into the guest context and restores
+them after the leaf. The existing native implementation does not read
+those registers except the saved r31 value and the CR6 update, which the
+caller discards. It also overwrites all fourteen volatile vector results.
+
+Factor the existing hook into TryNativeRampedMix. On the reviewed direct
+calls pass the local r31 by reference and omit the discarded CR6 update;
+keep the guest stack save/restore, all scalar/volatile-vector results,
+FP mode, LR and full original call wrapper on a rejected address domain.
+The fingerprint (length 22710, FNV-1a 5f48a83c98abb406) and two exact
+wrapper anchors restrict the transform to the reviewed generated caller.
+No tracked generated files are changed. Android-only direct calls default
+ON (LIBERTY_ANDROID_NATIVE_RAMPED_MIX_CALLS). The original public hook and
+address-wrap fallback remain available.
+
+An independently selectable memory-order NEON kernel uses REV32 for every
+big-endian sample vector and restores the guest lane order once at the
+end. Separate FMUL/FADD, four gain recurrences and original overlap/store
+ordering are retained. Cross-compiled a freestanding instance for
+aarch64-none-linux-android29 with Clang 17: the loop uses REV32 and no TBL
+or FMLA. A full-reverse NEON comparison uses TBL in the loop. Actual
+Snapdragon throughput is unmeasured and the final lane permutations add
+instructions, so this variant is OFF by default
+(LIBERTY_ANDROID_NATIVE_RAMPED_MIX_NEON).
+
+Host regression: 100,000 blocks (25,600,000 output samples and 5,600,000
+scratch lanes), full backing memory and all final vectors bit-identical
+against an SSE reconstruction of the existing hook, including overlapping
+buffers/gain aliases, signed zero and finite subnormal inputs with FTZ/DAZ
+on and off. GCC and Clang ASan/UBSan passed. NaN payloads and execution
+on ARM64 were not tested. Python transform exercised against a synthetic
+two-wrapper fixture and fingerprint-drift rejection; the exact length,
+fingerprint and both wrapper anchors were independently checked against
+the repository source. Full generated caller integration, Android build
+and performance measurement are pending. No milliseconds-per-frame claim.
+
+```sh
+c++ -std=c++20 -O2 -mssse3 -ffp-contract=off -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_audio_ramped_mix_lane_test.cpp \
+  -o /tmp/native-audio-ramp-test && /tmp/native-audio-ramp-test
+```

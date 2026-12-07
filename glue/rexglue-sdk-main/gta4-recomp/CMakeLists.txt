@@ -471,11 +471,43 @@ elseif(ANDROID)
         endforeach()
     endif()
 
+    # The native mixer leaf writes all volatile vector outputs and preserves
+    # the nonvolatile bank. Avoid synchronizing that bank at the two reviewed
+    # generated calls; leave the complete original wrapper on failure.
+    option(LIBERTY_ANDROID_NATIVE_RAMPED_MIX_CALLS "Direct reviewed audio mixer calls" ON)
+    if(LIBERTY_ANDROID_NATIVE_RAMPED_MIX_CALLS)
+        find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+        set(_ramp_source "${CMAKE_CURRENT_SOURCE_DIR}/generated/gta4_recomp.3.cpp")
+        list(FIND GENERATED_SOURCES "${_ramp_source}" _ramp_index)
+        if(_ramp_index GREATER_EQUAL 0)
+            set(_ramp_output "${CMAKE_CURRENT_BINARY_DIR}/native_audio_ramp/gta4_recomp.3.cpp")
+            set(_ramp_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/prepare_native_ramped_mix.py")
+            add_custom_command(OUTPUT "${_ramp_output}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/native_audio_ramp"
+                COMMAND "${Python3_EXECUTABLE}" "${_ramp_tool}" "${_ramp_source}"
+                        --output "${_ramp_output}"
+                DEPENDS "${_ramp_source}" "${_ramp_tool}"
+                COMMENT "Preparing guarded direct GTA IV audio mixer calls"
+                VERBATIM)
+            list(REMOVE_ITEM GENERATED_SOURCES "${_ramp_source}")
+            list(APPEND GENERATED_SOURCES "${_ramp_output}")
+        else()
+            message(WARNING "Native ramped mix calls unavailable: generated TU moved")
+        endif()
+    endif()
+    # The alternate lane order removes TBL from the steady-state NEON loop,
+    # but adds a final permutation; keep opt-in pending device A/B timing.
+    option(LIBERTY_ANDROID_NATIVE_RAMPED_MIX_NEON "Experimental memory-order NEON ramped mix" OFF)
+
     add_library(LibertyRecomp SHARED
         ${GTA4_ANDROID_SOURCES}
         src/android/android_platform_stubs.cpp
         ${GENERATED_SOURCES}
     )
+
+    if(LIBERTY_ANDROID_NATIVE_RAMPED_MIX_NEON)
+        target_compile_definitions(LibertyRecomp PRIVATE GTA4_ANDROID_RAMPED_MIX_NEON=1)
+    endif()
 
     set_property(SOURCE generated/gta4_register.cpp APPEND PROPERTY COMPILE_OPTIONS
         "$<$<CONFIG:Release,RelWithDebInfo>:-O0>")
