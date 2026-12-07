@@ -29,6 +29,7 @@
 #include "native_texture_image_identity.h"
 #include "native_texture_upload_batch.h"
 #include "native_linear_texture_rows.h"
+#include "native_tiled_2d_row.h"
 #include "native_gpu_profile_policy.h"
 #include "android_adaptive_quality.h"
 #include "temporal/camera_math.h"
@@ -6080,11 +6081,16 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
       if (!copied_rows) {
       for (uint32_t block_z = 0; block_z < mip_depth; ++block_z) {
         for (uint32_t block_y = 0; block_y < copy_block_height; ++block_y) {
+          const uint32_t source_y = packed_offset_y + block_y;
+          const NativeTiled2DRow tiled_row(packed_offset_x, copy_block_width, source_y,
+              guest_extent.block_pitch_h,
+              info.is_tiled && !is_3d ? guest_bytes_per_block_log2 : 0u);
           for (uint32_t block_x = 0; block_x < copy_block_width; ++block_x) {
             const uint32_t source_x = packed_offset_x + block_x;
-            const uint32_t source_y = packed_offset_y + block_y;
             int32_t source_offset;
-            if (info.is_tiled) {
+            if (tiled_row.valid()) {
+              source_offset = tiled_row.Offset(source_x);
+            } else if (info.is_tiled) {
               source_offset = is_3d ? texture_util::GetTiledOffset3D(
                                           int32_t(source_x), int32_t(source_y), int32_t(block_z),
                                           guest_extent.block_pitch_h, guest_extent.block_pitch_v,

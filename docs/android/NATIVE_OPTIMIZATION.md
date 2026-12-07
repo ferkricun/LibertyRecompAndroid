@@ -2264,3 +2264,36 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_linear_texture_rows_test.cpp \
   -o /tmp/native-linear-texture-rows-test && /tmp/native-linear-texture-rows-test
 ```
+
+
+## Table-assisted 2D tiled CPU texture addressing
+
+For ordinary 4/8/16-byte blocks the macro-tile term of the existing
+GetTiledOffset2D is a multiple of 512 before the final address
+permutation. Its contribution is therefore independent of the local
+32x32 coordinates. Precompute the exact local offsets (6 KiB constexpr
+read-only table) and the row's macro base once per row; each block
+uses one table lookup and tile addition instead of the out-of-line
+generic address calculation. This applies to the CPU capture path,
+including BC decompression, not the GPU detile compute shader. Smaller
+blocks, 3D, linear and out-of-range layouts retain their previous
+paths. No change to format conversion, memory ownership or texture
+quality. The helper bounds the final signed offset.
+
+Actual standalone helper tested with GCC UBSan and Clang ASan/UBSan:
+6,561,942 exact comparisons against the original formula, including
+tile boundaries, random offsets/pitches and rejection cases. Host
+GCC -O3 synthetic address-only benchmark, 26,214,400 offsets per trial,
+five alternating trials: median 95.855 ms original vs 21.439 ms
+table-assisted (77.6% less time), identical checksums. Not a
+texture-decode or whole-frame benchmark. Integration source-reviewed;
+Android build, actual CPU texture path coverage, cache impact and
+device timing remain pending.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_tiled_2d_row_test.cpp \
+  -o /tmp/native-tiled-row-test && /tmp/native-tiled-row-test
+/tmp/native-tiled-row-test bench
+```
