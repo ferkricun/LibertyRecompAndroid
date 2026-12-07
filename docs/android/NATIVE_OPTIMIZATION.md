@@ -1109,3 +1109,49 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_replay_storage_test.cpp \
   -o /tmp/replay-storage-test && /tmp/replay-storage-test
 ```
+
+## Native compressor peak window (sub_82934F00)
+
+The supplied older PGO profile has 1,200,552,500 aggregate instrumented
+block counts in the original sub_82934F00. These counts do not measure CPU
+time and include branches outside the optimized path. In the reviewed
+first compressor branch, each channel processes 256 samples; the peak
+search repeatedly loads the preceding 20 magnitudes plus the current
+sample. The source has separate 80-byte history and 1024-byte input
+regions, and writes a 1024-byte scratch region at 0x831CC480 while holding
+the original audio critical section.
+
+Compute the first 255 peaks with a monotonic queue over the history and
+input (275 input words), instead of 5,100 repeated predecessor loads.
+The existing loop still reads the current and delayed sample for its
+original gain logic. Leave the last search unmodified to retain the final
+guest scratch registers and CR/XER, and leave gain, envelope, coefficients,
+floating-point rounding, history copy, sample count and lock semantics
+unchanged. The precomputation assumes the input/history are stable under
+the existing audio critical section. Guard virtual address ranges, channel
+layout and disjoint scratch; physical aliases, unusual addresses,
+exceptional floating-point magnitudes (NaN, infinity and tiny nonzero
+values) use the original loop. These conservative guards may lower
+coverage. No audio stream format or quality changes.
+
+Android-only build-copy transformation with a full source fingerprint.
+It chains after the existing native filter on the same generated TU;
+either option can be disabled independently. Use
+LIBERTY_ANDROID_NATIVE_AUDIO_PEAK=OFF to disable this optimization.
+No generated source files are modified in the repository.
+
+Host C++20 differential regression: 10,000 windows, 2,550,000 peak
+results compared bitwise against the original ordered fsubs/fsel scan;
+random, ascending, descending, sparse spikes, duplicate and boundary
+magnitudes, invalid inputs and address guard tests passed. Strict
+ASan/UBSan passed. This tests the actual standalone header; integrated
+Android compilation, branch coverage and sustained FPS/audio on the
+device remain unverified. The fingerprint and insertion anchors were
+checked against the remote original source.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_audio_peak_window_test.cpp \
+  -o /tmp/peak-window-test && /tmp/peak-window-test
+```

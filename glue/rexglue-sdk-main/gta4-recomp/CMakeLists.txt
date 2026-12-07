@@ -346,6 +346,36 @@ elseif(ANDROID)
         endif()
     endif()
 
+    # The compressor shares translation unit 74 with the native filter.
+    # Transform the filter's output when enabled, otherwise the original.
+    option(LIBERTY_ANDROID_NATIVE_AUDIO_PEAK "Native sub_82934F00 peak scan" ON)
+    if(LIBERTY_ANDROID_NATIVE_AUDIO_PEAK)
+        find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+        set(_peak_source "${CMAKE_CURRENT_SOURCE_DIR}/generated/gta4_recomp.74.cpp")
+        if(DEFINED _filter_optimized)
+            list(FIND GENERATED_SOURCES "${_filter_optimized}" _peak_filter_index)
+            if(_peak_filter_index GREATER_EQUAL 0)
+                set(_peak_source "${_filter_optimized}")
+            endif()
+        endif()
+        list(FIND GENERATED_SOURCES "${_peak_source}" _peak_index)
+        if(_peak_index GREATER_EQUAL 0)
+            set(_peak_optimized "${CMAKE_CURRENT_BINARY_DIR}/native_audio_peak/gta4_recomp.74.cpp")
+            set(_peak_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/prepare_native_audio_peak.py")
+            add_custom_command(OUTPUT "${_peak_optimized}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/native_audio_peak"
+                COMMAND "${Python3_EXECUTABLE}" "${_peak_tool}" "${_peak_source}"
+                        --output "${_peak_optimized}"
+                DEPENDS "${_peak_source}" "${_peak_tool}"
+                COMMENT "Preparing guarded native GTA IV audio compressor peak scan"
+                VERBATIM)
+            list(REMOVE_ITEM GENERATED_SOURCES "${_peak_source}")
+            list(APPEND GENERATED_SOURCES "${_peak_optimized}")
+        else()
+            message(WARNING "Native audio peak scan unavailable: generated translation unit moved")
+        endif()
+    endif()
+
     # Specialize only the sample gather in the hot resampler. The build-time
     # fingerprint preserves the untouched guest source when codegen drifts.
     option(LIBERTY_ANDROID_NATIVE_SAMPLE_GATHER "Native sub_821B0310 sample gather" ON)
