@@ -3249,3 +3249,46 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
   glue/rexglue-sdk-main/tests/regression/native_immutable_snapshot_test.cpp \
   -o /tmp/native-immutable-snapshot && /tmp/native-immutable-snapshot bench
 ```
+
+
+## Index assembled frame owners directly during texture preparation
+
+PrepareFrameTextures previously allocated a pointer vector and walked the
+entire frame to fill it even when the worker supplied the assembled counts.
+Use a synchronous indexed view of the existing NativeOwnedCommands array in
+that case. The non-assembled path still builds the same parent/prefilter
+pointer order, including temporal draws. Resolve-swap lookahead and recorder
+prefetch use the same view, with the same indices. It owns no commands and
+does not extend their lifetime; nested descriptor-backend fallback calls
+have independent views. The existing recorder ownership must keep the
+owner array and prefilter links stable during preparation. No change to
+descriptor ordering, GPU commands, resource ownership or quality.
+
+Standalone helper: 3,249,525 exact pointer comparisons (12,000 randomized
+frames, both modes, empty and nested views, lookahead checks) passed Clang
+and GCC -O3 -Wall -Wextra -Werror and Clang ASan/UBSan. Seven alternating
+host trials, 4096 construction/scan repetitions per trial, matching
+checksums; timings in ms, median:
+
+| Commands | Clang previous/new | GCC previous/new |
+|---|---:|---:|
+| 512 | 1.861 / 1.147 | 2.441 / 1.205 |
+| 2048 | 7.584 / 5.063 | 9.810 / 5.413 |
+| 8192 | 30.864 / 21.438 | 40.171 / 21.326 |
+
+Synthetic frame uses stateful unique_ptr owners and a tiny command payload.
+This measures list construction and simple access, not the full Vulkan
+renderer or ARM64; actual benefit may be much smaller. No full NDK build
+or device FPS improvement is claimed.
+
+The sub_821997F8 caller was re-inspected: the remaining non-accumulating
+64-vector loop operates inside the guest lock and retains its original
+implementation. The previously rejected raw-bit mismatch has not been
+resolved, so this commit does not change its DSP or locking.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_frame_command_view_test.cpp \
+  -o /tmp/native-frame-command-view && /tmp/native-frame-command-view bench
+```

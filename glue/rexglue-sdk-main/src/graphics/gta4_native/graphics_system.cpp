@@ -16919,7 +16919,7 @@ bool Gta4NativeGraphicsSystem::AllocateNativeSamplerDescriptor(NativeSampler& sa
 
 bool Gta4NativeGraphicsSystem::PlanResolveSwap(NativeCommand& command,
                                                NativeTextureImage& texture,
-                                               const std::vector<NativeCommand*>& commands,
+                                               const FrameTextureCommandView& commands,
                                                size_t command_index) {
   command.resolve_swap = UINT32_MAX;
   const auto reject = [](uint32_t reason) {
@@ -19594,15 +19594,13 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
   uint32_t resolve_count = 0;
   uint32_t depth_handoff_count = 0;
   size_t packed_alias_count = 0;
-  std::vector<NativeCommand*> texture_commands;
-  texture_commands.reserve(current_frame_.size());
   // The worker counted these while assembling; temporal prefilter draws are
   // added later on this thread, so frames with temporal output still walk.
   const bool use_assembled_counts = pipelined_recording_ && frame_constant_bound_.valid &&
                                     !temporal_frame_prepared_ &&
                                     REXCVAR_GET(gta4_native_assembly_constant_bound);
+  const FrameTextureCommandView texture_commands(current_frame_, use_assembled_counts);
   if (use_assembled_counts) {
-    for (auto& command : current_frame_) texture_commands.push_back(&command);
     draw_count = frame_constant_bound_.all_draws;
     resolve_count = frame_constant_bound_.resolves;
     depth_handoff_count = frame_constant_bound_.depth_handoffs;
@@ -19610,12 +19608,8 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
     packed_alias_count = frame_constant_bound_.packed_alias_generations.size();
   } else {
     std::unordered_set<uint64_t> packed_alias_generations;
-    for (auto& command : current_frame_) {
-      texture_commands.push_back(&command);
-      if (command.temporal_prefilter) texture_commands.push_back(command.temporal_prefilter.get());
-    }
-    for (const NativeCommand* command_pointer : texture_commands) {
-      const NativeCommand& command = *command_pointer;
+    for (size_t command_index = 0; command_index < texture_commands.size(); ++command_index) {
+      const NativeCommand& command = *texture_commands[command_index];
       for (const auto& texture : command.textures) {
         if (texture && texture->packed_depth_source) {
           packed_alias_generations.insert(texture->generation);

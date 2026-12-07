@@ -9,6 +9,7 @@
 #include "native_pipeline_stats.h"
 #include "native_command_bytes.h"
 #include "native_owned_commands.h"
+#include "native_frame_command_view.h"
 #include "native_immutable_snapshot.h"
 #include "native_snapshot_resource.h"
 
@@ -1729,8 +1730,9 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     bool executed = false;
     bool slots_swapped = false;  // stable-slot mode exchanged descriptor slots
   };
+  using FrameTextureCommandView = NativeFrameCommandView<NativeOwnedCommands<NativeCommand>, NativeCommand>;
   bool PlanResolveSwap(NativeCommand& command, NativeTextureImage& texture,
-                       const std::vector<NativeCommand*>& commands, size_t command_index);
+                       const FrameTextureCommandView& commands, size_t command_index);
   void ExecuteResolveSwap(PlannedResolveSwap& swap);
   void FinalizePlannedResolveSwaps();
   void UndoPlannedResolveSwaps();
