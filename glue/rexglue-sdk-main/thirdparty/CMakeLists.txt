@@ -124,9 +124,34 @@ target_compile_options(aes128 PRIVATE -w)
 # libmspack - LZX decompression (only lzxd.c needed for XEX decompression)
 # Uses cabextract version which has all needed headers in one place
 set(MSPACK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/libmspack/cabextract/mspack")
+set(_mspack_lzx_source "${MSPACK_DIR}/lzxd.c")
+if(ANDROID)
+    option(LIBERTY_ANDROID_FAST_LZX_MATCH "Use bounded native LZX match copies" ON)
+    if(LIBERTY_ANDROID_FAST_LZX_MATCH)
+        # The actual decoder comes from a nested submodule. Transform a build
+        # copy only, never modify a checked-out submodule or its other users.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_mspack_lzx_source}")
+        file(READ "${_mspack_lzx_source}" _lzx_source)
+        set(_lzx_old "              runsrc = rundest - match_offset;\n              while (i-- > 0) *rundest++ = *runsrc++;")
+        string(FIND "${_lzx_source}" "${_lzx_old}" _lzx_first)
+        string(FIND "${_lzx_source}" "${_lzx_old}" _lzx_last REVERSE)
+        if(NOT _lzx_first EQUAL -1 AND _lzx_first EQUAL _lzx_last)
+            string(REPLACE "${_lzx_old}"
+                "              rex_lzx_copy_match(rundest, match_offset, (size_t)i);"
+                _lzx_source "${_lzx_source}")
+            set(_mspack_lzx_source "${CMAKE_CURRENT_BINARY_DIR}/native_lzxd.c")
+            file(CONFIGURE OUTPUT "${_mspack_lzx_source}"
+                CONTENT "#include \"rex_lzx_match_copy.h\"\n${_lzx_source}" @ONLY)
+            message(STATUS "Android LZX: bounded nonwrapping match copy enabled")
+        else()
+            message(WARNING "Android LZX: match-copy source changed; using original")
+        endif()
+    endif()
+endif()
 add_library(mspack STATIC
-    ${MSPACK_DIR}/lzxd.c
+    ${_mspack_lzx_source}
 )
+target_include_directories(mspack PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src/system")
 target_include_directories(mspack PUBLIC
     $<BUILD_INTERFACE:${MSPACK_DIR}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)

@@ -852,3 +852,55 @@ clang++ -std=c++20 -O2 -ffp-contract=off -Wall -Wextra -Werror \
   -o /tmp/gta4-filter-test/test
 /tmp/gta4-filter-test/test
 ```
+
+## PGO workflow and LZX dictionary copies
+
+PGO is opt-in, using the existing libmain/renderer instrumentation rather than
+the previous Simpleperf sample report (not a compiler instrumentation profile).
+The normal build now explicitly clears LIBERTY_ANDROID_PGO in the CMake cache.
+Recording uses atomic counters and publishes a complete per-library/PID
+cumulative snapshot by rename once a minute. The collection script rejects
+missing pairs, empty inputs and commit/NDK/build-type mismatches, and merges
+with the same NDK's llvm-profdata. Run from repository root:
+
+```sh
+bash os/android/scripts/pgo.sh record-build 2
+bash os/android/scripts/build_apk.sh debug
+bash os/android/scripts/install.sh
+# With the game stopped:
+bash os/android/scripts/pgo.sh reset
+# Launch and play representative scenes (driving, pursuit, dense streets).
+# Wait for successful snapshot messages in the device log.
+adb logcat -d -s LibertyRecomp | grep 'pgo:'
+bash os/android/scripts/pgo.sh collect
+bash os/android/scripts/pgo.sh build 2
+bash os/android/scripts/build_apk.sh debug
+bash os/android/scripts/install.sh
+```
+
+Ordinary build_native_bundle.sh 2 turns instrumentation and profile-use off.
+The recording APK is slower; compare normal versus optimized builds, not
+instrumented versus optimized. PGO requires real device data; no profile or
+speedup is fabricated. Identity checks verify the local session, not APK
+installation provenance or source changes outside the tracked commit.
+
+LZX: the linked cabextract decoder is in a nested submodule. CMake applies a
+unique-anchor replacement to the nonwrapping dictionary match-copy loop in
+a build-only source. Short matches retain the scalar loop. Long disjoint
+matches use memcpy; distance-one uses memset; overlapping repetitions seed
+one period then copy the initialized prefix in disjoint chunks. Wrapping
+matches, bit/Huffman decoding, dictionary lifetime, bounds checks, XMem
+padding and error handling are unchanged. No submodule modification.
+LIBERTY_ANDROID_FAST_LZX_MATCH=OFF disables the transformation.
+Standalone C helper: 100,000 comparisons against the original forward-byte
+loop, including zero distance, overlap, short and long lengths, and whole
+buffer comparison, passed ASan/UBSan on x86-64. Full linked decoder and
+Android integration have not been exercised. The 24-byte cutoff is a
+conservative implementation choice, not device-tuned.
+
+```sh
+cc -std=c11 -O2 -fsanitize=address,undefined \
+  -I glue/rexglue-sdk-main/src/system \
+  glue/rexglue-sdk-main/tests/regression/lzx_match_copy_test.c \
+  -o /tmp/lzx_match_copy_test && /tmp/lzx_match_copy_test
+```

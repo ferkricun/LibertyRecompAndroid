@@ -460,7 +460,7 @@ elseif(ANDROID)
     endif()
 
     if(LIBERTY_ANDROID_PGO STREQUAL "generate")
-        target_compile_options(LibertyRecomp PRIVATE -fprofile-generate)
+        target_compile_options(LibertyRecomp PRIVATE -fprofile-generate -fprofile-update=atomic)
         target_link_options(LibertyRecomp PRIVATE -fprofile-generate)
         target_compile_definitions(LibertyRecomp PRIVATE LIBERTY_PGO_GENERATE=1)
     elseif(LIBERTY_ANDROID_PGO)

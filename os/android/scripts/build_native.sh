@@ -23,6 +23,13 @@ esac
 # inline LSE atomics instead of outline-atomic calls, and native ELF TLS
 # (API 29+) instead of emulated TLS. Both are hot in the guest thread.
 CPU_FLAGS="-march=armv8.2-a -fno-emulated-tls"
+# Always set the cache entry, including ordinary (unprofiled) builds.
+# Otherwise CMake silently retains a prior instrumented/PGO configuration.
+PGO_MODE="${LIBERTY_ANDROID_PGO:-}"
+if [ -n "$PGO_MODE" ] && [ "$PGO_MODE" != generate ]; then
+  [ -f "$PGO_MODE" ] || { echo "PGO profile missing: $PGO_MODE" >&2; exit 1; }
+  PGO_MODE="$(winpath "$(cd "$(dirname "$PGO_MODE")" && pwd)/$(basename "$PGO_MODE")")"
+fi
 if true; then
   echo "== configuring $BUILD_TYPE in $BUILD_DIR"
   cmake -S "$REPO" -B "$BUILD_DIR" -G Ninja \
@@ -36,6 +43,7 @@ if true; then
     -DLIBERTY_RECOMP_TARGET_PLATFORM=android \
     -DLIBERTY_RECOMP_ANDROID_RUNTIME_ASSETS=ON \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+    -DLIBERTY_ANDROID_PGO="$PGO_MODE" \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DREXGLUE_ENABLE_TRACY=OFF \
     -DGTA4_NATIVE_SPIRV_VAL="$(winpath "$ANDROID_NDK/shader-tools/$ANDROID_HOST_TAG/spirv-val$HOST_EXE_SUFFIX")" \

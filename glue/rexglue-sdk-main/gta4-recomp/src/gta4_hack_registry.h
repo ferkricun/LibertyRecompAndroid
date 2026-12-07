@@ -35,6 +35,7 @@ struct Entry {
 };
 
 inline constexpr auto kRegistry = std::to_array<Entry>({
+    {"gta4_native_audio_filter", Kind::kShortcut, "false", "native audio filter recurrence with original fallback"},
     // --- Renderer shortcuts that can change the image when they are wrong ---
     {"gta4_native_fold_depth_clears", Kind::kShortcut, "false", "depth clears as load-op clears (LRZ)"},
     {"gta4_native_drop_inert_blending", Kind::kShortcut, "false", "no-op blending dropped (LRZ)"},
