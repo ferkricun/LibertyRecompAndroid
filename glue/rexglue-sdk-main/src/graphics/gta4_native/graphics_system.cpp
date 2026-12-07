@@ -7645,7 +7645,7 @@ Gta4NativeGraphicsSystem::SnapshotPipeline(const NativeCommand& command, bool dr
       std::pmr::polymorphic_allocator<NativePipelineState>(&snapshot_pool_), pipeline_state_);
   snapshot->render_targets = colors;
   snapshot->depth_stencil = depth;
-  snapshot->required_vertex_stream_mask = UINT32_MAX;
+  // The new snapshot constructs its own empty caches and stream-mask memo.
   last_pipeline_snapshot_ = std::move(snapshot);
   return last_pipeline_snapshot_;
 }
@@ -7766,8 +7766,14 @@ void Gta4NativeGraphicsSystem::ApplyStateCommandBytes(CommandType type, const ui
     case CommandType::kSetVertexDeclaration: {
       SetVertexDeclarationCommand declaration;
       std::memcpy(&declaration, bytes, sizeof(declaration));
+      const auto declaration_resource = vertex_declarations_.find(declaration.declaration);
+      const auto* resolved = declaration_resource != vertex_declarations_.end()
+                                 ? declaration_resource->second.get() : nullptr;
+      // Compare the resolved resource as well as its guest handle: registration
+      // may replace the object behind an otherwise unchanged handle.
+      if (pipeline_state_.vertex_declaration == declaration.declaration &&
+          pipeline_state_.vertex_declaration_resource.get() == resolved) return;
       pipeline_state_.vertex_declaration = declaration.declaration;
-      auto declaration_resource = vertex_declarations_.find(declaration.declaration);
       pipeline_state_.vertex_declaration_resource =
           declaration_resource != vertex_declarations_.end() ? declaration_resource->second
                                                              : nullptr;

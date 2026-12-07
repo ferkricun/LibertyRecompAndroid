@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 namespace rex::graphics::gta4_native {
 
@@ -63,8 +64,8 @@ class NativePipelineLookupMemo {
   Pipeline Find(const void* owner, const FixedState& fixed, const Context& context) const {
     if (!owner || !context.lifetime) return Pipeline{};
     for (const auto& entry : entries_) {
-      if (entry.pipeline && owner == entry.owner && context == entry.context &&
-          fixed == entry.fixed) return entry.pipeline;
+      if (entry && entry->pipeline && owner == entry->owner && context == entry->context &&
+          fixed == entry->fixed) return entry->pipeline;
     }
     return Pipeline{};
   }
@@ -74,8 +75,8 @@ class NativePipelineLookupMemo {
   Pipeline FindSigned(const void* owner, uint64_t signature, const Context& context) const {
     if (!owner || !context.lifetime || !signature) return Pipeline{};
     for (const auto& entry : entries_) {
-      if (entry.pipeline && entry.signature == signature && owner == entry.owner &&
-          context == entry.context) return entry.pipeline;
+      if (entry && entry->pipeline && entry->signature == signature && owner == entry->owner &&
+          context == entry->context) return entry->pipeline;
     }
     return Pipeline{};
   }
@@ -86,13 +87,13 @@ class NativePipelineLookupMemo {
       return;
     }
     for (auto& entry : entries_) {
-      if (entry.owner == owner && entry.context == context && entry.fixed == fixed) {
-        entry.pipeline = pipeline;
-        if (signature) entry.signature = signature;
+      if (entry && entry->owner == owner && entry->context == context && entry->fixed == fixed) {
+        entry->pipeline = pipeline;
+        if (signature) entry->signature = signature;
         return;
       }
     }
-    entries_[next_] = {owner, fixed, context, pipeline, signature};
+    entries_[next_].emplace(Entry{owner, fixed, context, pipeline, signature});
     next_ = (next_ + 1) % entries_.size();
   }
 
@@ -104,7 +105,9 @@ class NativePipelineLookupMemo {
     Pipeline pipeline{};
     uint64_t signature = 0;
   };
-  std::array<Entry, 4> entries_{};
+  // Most snapshots only need one entry. Do not initialize unused fixed-state
+  // payloads; engagement is the validity test and no heap storage is needed.
+  std::array<std::optional<Entry>, 4> entries_{};
   size_t next_ = 0;
 };
 

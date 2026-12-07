@@ -278,7 +278,8 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     bool operator==(const NativeFixedFunctionState&) const = default;
   };
 
-  struct NativePipelineState {
+  // The worker's live guest state has no per-snapshot lookup caches.
+  struct NativePipelineStateData {
     struct VertexStream {
       uint32_t buffer = 0;
       uint32_t offset = 0;
@@ -300,6 +301,12 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     uint32_t depth_stencil_trace_caller = 0;
     uint32_t index_buffer = 0;
     uint64_t version = 0;
+  };
+
+  struct NativePipelineState : NativePipelineStateData {
+    explicit NativePipelineState(const NativePipelineStateData& data)
+        : NativePipelineStateData(data) {}
+
     // Only the render worker updates memoization on an immutable snapshot.
     mutable NativePipelineLookupMemo<NativeFixedFunctionState, kRenderTargetCount, VkPipeline>
         pipeline_lookup_memo;
@@ -2013,7 +2020,7 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   // Authoritative render-worker state. State commands mutate this object in
   // place; immutable snapshots are created only for commands that are retained
   // for later frame recording.
-  NativePipelineState pipeline_state_{};
+  NativePipelineStateData pipeline_state_{};
   uint64_t pipeline_snapshot_reuses_=0,shader_snapshot_reuses_=0;
   uint64_t zero_dof_skips_=0,postfx_direct_writes_=0;
   std::shared_ptr<const NativePipelineState> last_pipeline_snapshot_;

@@ -2100,3 +2100,42 @@ Do not claim measured FPS or total CPU savings from this change.
 python3 glue/rexglue-sdk-main/tests/regression/xma_vlc_once_test.py
 CC=clang python3 glue/rexglue-sdk-main/tests/regression/xma_vlc_once_test.py
 ```
+
+
+## Separate pipeline capture state from snapshot-only memos
+
+New pursuit DWARF capture: RenderWorkerMain attributed 8.97% of its
+inclusive samples to SnapshotPipeline, of which 46.17% were memmove.
+SnapshotCurrentVersion was 11.76%, with 53.34% memmove, a separate
+remaining target. The 60-second self profile attributed 3,670 samples
+to worker memmove. These captures do not establish frame time.
+
+The live pipeline state never consumes a pipeline lookup memo; only
+published snapshots do. Split its data into NativePipelineStateData and
+derive the immutable snapshot type, constructing its memo and
+classification/stream-mask sentinels fresh instead of copying them
+from live state. The four memo entries are now optional inline values;
+unused entries do not construct FixedState or Context objects. No heap
+allocation introduced. Preserve exact lookup order, fixed-state and
+signed paths, owner identity, lifetime, replacement and null handling.
+Suppress redundant vertex-declaration state version changes only when
+both the guest handle and the resolved live resource identity match.
+
+Standalone actual-header differential test against the exact original
+memo header (blob e37e291571feb30b6c313b299c7fc9ba79337ded, namespace
+renamed in the regression fixture): one million randomized operations
+including copy/reset, multiple owners, NaN, zero lifetime/signature/
+pipeline, replacement and signed lookups. GCC UBSan and Clang ASan/UBSan
+passed. The live-state split and declaration change were source-audited
+against the implementation and included fragments, not built in the
+full renderer. Actual Android compilation, allocation/copy timings and
+GPU correctness remain pending. No frame-time or percentage gain claim;
+the optional representation may still initialize padding/storage
+depending on the standard library and compiler.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_pipeline_memo_lazy_test.cpp \
+  -o /tmp/native-pipeline-memo-lazy-test && /tmp/native-pipeline-memo-lazy-test
+```
