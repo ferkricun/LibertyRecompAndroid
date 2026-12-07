@@ -28,6 +28,7 @@
 #include "modern_shader_options.h"
 #include "native_texture_image_identity.h"
 #include "native_texture_upload_batch.h"
+#include "native_raw_texture_append.h"
 #include "native_linear_texture_rows.h"
 #include "native_tiled_2d_row.h"
 #include "native_tiled_3d_row.h"
@@ -6030,8 +6031,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
           job.packed_y = packed_offset_y;
           job.destination_pitch = host_extent.block_pitch_h;
           job.destination_slice = host_extent.block_height * host_extent.block_pitch_h;
-          raw_payload.resize(job.raw_offset + size_t(span));
-          std::memcpy(raw_payload.data() + job.raw_offset, layer_source, size_t(span));
+          AppendNativeRawTextureSpan(raw_payload, job.raw_offset, layer_source, size_t(span));
           detile_jobs.push_back(job);
         }
       }
@@ -6183,9 +6183,9 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
   const uint64_t content_hash = XXH3_64bits(payload.data(), payload.size()) ^
                                 (gpu_detile ? 0x9E3779B97F4A7C15ull : 0);
   const size_t stock_identity_size = std::min(payload.size(), kStockFontIdentityPayloadSize);
-  const uint64_t stock_identity_hash = vector_font_candidate
-      ? core::StockFontIdentity(payload)
-      : (stock_identity_size ? XXH3_64bits(payload.data(), stock_identity_size) : 0);
+  // Only a recognized replacement candidate consumes the stock identity.
+  // Ordinary textures retain the full content hash and exact byte comparison.
+  const uint64_t stock_identity_hash = vector_font_candidate ? core::StockFontIdentity(payload) : 0;
   VectorFontSet vector_font_set = VectorFontSet::kGta4;
   const VectorFontAtlas* vector_font = nullptr;
   if (vector_font_index) {

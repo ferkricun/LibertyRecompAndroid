@@ -3336,3 +3336,54 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
   glue/rexglue-sdk-main/tests/regression/native_sparse_site_counters_test.cpp \
   -o /tmp/native-sparse-sites && /tmp/native-sparse-sites bench
 ```
+
+
+## Direct append of raw GPU-detile payloads and skip unused font hashes
+
+The raw GPU-detile path previously resized (zero-filled) each appended
+guest span and then copied over all of its bytes. When the aligned
+append offset equals the current payload size, construct the bytes
+directly through the vector range insert. Keep the old resize/copy
+path for padding, preserving alignment and zero-filled gaps. The guest
+span is validated by the existing caller and disjoint from the host
+vector. No change to CPU conversion, mip ordering, detile jobs,
+dimensions, content identity, resource ownership or texture quality.
+Vector capacity growth may differ from resize.
+
+Ordinary non-font captures also computed an unused stock-font hash of
+up to 262144 bytes, in addition to the full content hash. The only
+consumers of the stock hash are the vector_font_index branch and the
+replacement-font branch, which requires the former to obtain an atlas.
+Skip the non-candidate hash, leaving the original candidate-specific
+core::StockFontIdentity, full content hash (including GPU-detile salt),
+exact payload comparison, and font diagnostics intact. This second
+change was source-audited only; no separate timing claim.
+
+Actual append helper regression: 90000 whole-payload comparisons
+including padded and unpadded appends, empty spans, reused capacity
+and nonzero source offsets. GCC and Clang -O3 -Wall -Wextra -Werror,
+and Clang ASan/UBSan with recovery disabled passed. Host synthetic
+benchmark, 1024 four-mip captures with full XXH3 per trial, seven
+alternating trials, medians in milliseconds, identical checksums:
+
+| Largest mip | Allocation | Clang previous/new | GCC previous/new |
+|---:|---|---:|---:|
+| 4 KiB | fresh | 0.473 / 0.438 | 0.474 / 0.416 |
+| 4 KiB | reused | 0.398 / 0.349 | 0.406 / 0.379 |
+| 64 KiB | fresh | 17.499 / 18.192 | 16.501 / 15.674 |
+| 64 KiB | reused | 7.007 / 6.510 | 6.868 / 6.265 |
+| 256 KiB | fresh | 34.143 / 31.281 | 34.174 / 30.739 |
+| 256 KiB | reused | 28.164 / 24.515 | 28.147 / 24.757 |
+
+Fresh 64 KiB regressed on Clang; other synthetic cases improved.
+These are host allocator/copy/hash measurements, not frame timings,
+and neither Android libc++ nor actual guest texture distribution has
+been measured. Full renderer compilation and device validation remain
+pending.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_raw_texture_append_test.cpp \
+  -lxxhash -o /tmp/native-raw-texture-append && /tmp/native-raw-texture-append bench
+```
