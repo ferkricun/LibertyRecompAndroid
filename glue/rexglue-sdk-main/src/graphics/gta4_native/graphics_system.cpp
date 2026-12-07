@@ -4858,14 +4858,20 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
   const bool draw_command = header.type == CommandType::kDrawPrimitive ||
                             header.type == CommandType::kDrawPrimitiveUp ||
                             header.type == CommandType::kDrawIndexedPrimitive;
-  if (draw_command || header.type == CommandType::kClear) {
-    const uint32_t device = CommandDevice(header.type, command);
+  const bool capture_device_state = draw_command || header.type == CommandType::kClear;
+  // Translation selects a fixed guest heap. Reuse only the address within
+  // this synchronous capture, never the guest bytes or a prior draw's state.
+  const uint32_t device = capture_device_state ? CommandDevice(header.type, command) : 0;
+  const uint8_t* device_memory =
+      capture_device_state ? memory_->TranslateVirtual<const uint8_t*>(device) : nullptr;
+  if (capture_device_state && !device_memory) {
+    return reject(header.type, "device-state-translation");
+  }
+  const std::span<const uint8_t> device_state =
+      capture_device_state ? std::span<const uint8_t>(device_memory, kGuestDeviceSize)
+                           : std::span<const uint8_t>{};
+  if (capture_device_state) {
     const NativeDirtyState* dirty_state = CommandDirtyState(header.type, command);
-    const uint8_t* device_memory = memory_->TranslateVirtual<const uint8_t*>(device);
-    if (!device_memory) {
-      return reject(header.type, "device-state-translation");
-    }
-    const std::span<const uint8_t> device_state(device_memory, kGuestDeviceSize);
     // The half scene is resolved inside the composite phase, after its begin marker.
     // Capture its generation at the draw, never the previous frame's marker-time image.
     if (draw_command && producer_postfx_half_scene_) {
@@ -5032,12 +5038,6 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
     }
   } else if (header.type == CommandType::kDrawPrimitive ||
              header.type == CommandType::kDrawIndexedPrimitive) {
-    const uint32_t device = CommandDevice(header.type, command);
-    const uint8_t* device_memory = memory_->TranslateVirtual<const uint8_t*>(device);
-    if (!device_memory) {
-      return reject(header.type, "vertex-state-translation");
-    }
-    const std::span<const uint8_t> device_state(device_memory, kGuestDeviceSize);
     for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
       const uint32_t handle =
           LoadGuestWord(device_state, kStreamBufferBase + stream * sizeof(uint32_t));
@@ -5054,9 +5054,7 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
     }
   }
 
-  if (header.type == CommandType::kDrawPrimitive || header.type == CommandType::kDrawPrimitiveUp ||
-      header.type == CommandType::kDrawIndexedPrimitive) {
-    const uint32_t device = CommandDevice(header.type, command);
+  if (draw_command) {
     ProducerShaderMasks::Masks shader_masks;
     if (!producer_shader_masks_.Resolve(device, shader_masks)) {
       return reject(header.type, "active-shader-texture-metadata");
@@ -5064,11 +5062,6 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
     native_command.used_texture_mask |= shader_masks.used;
     const uint32_t vertex_texture_mask = shader_masks.vertex;
 
-    const uint8_t* device_memory = memory_->TranslateVirtual<const uint8_t*>(device);
-    if (!device_memory) {
-      return reject(header.type, "texture-state-translation");
-    }
-    const std::span<const uint8_t> device_state(device_memory, kGuestDeviceSize);
     // Visit only active stages, preserving ascending stage order and ignoring
     // unsupported high bits exactly as the previous bounded scan did.
     for (uint32_t remaining = native_command.used_texture_mask & kSupportedShaderTextureMask;
@@ -5128,8 +5121,7 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
     }
   }
 
-  if (draw_command || header.type == CommandType::kClear) {
-    const uint32_t device = CommandDevice(header.type, command);
+  if (capture_device_state) {
     if (device != producer_initialized_constant_device_.load(std::memory_order_relaxed)) {
       std::lock_guard state_lock(device_snapshot_mutex_);
       initialized_constant_capture_devices_.insert(device);
