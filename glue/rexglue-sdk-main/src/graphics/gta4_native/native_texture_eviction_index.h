@@ -2,44 +2,67 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <list>
 #include <optional>
 #include <unordered_map>
 
 namespace rex::graphics::gta4_native {
 
 // Round-robin cache scan containing only live, reproducible image generations.
-// Supersession erases its node immediately; dead IDs must not accumulate faster
-// than a bounded scan can visit them. The render worker owns this entire index.
+// The render worker owns this index. Map element pointers survive rehash;
+// unlink a node before erasing it. The circular order needs no second allocation.
 class NativeTextureEvictionIndex {
  public:
   NativeTextureEvictionIndex() = default;
   NativeTextureEvictionIndex(const NativeTextureEvictionIndex&) = delete;
   NativeTextureEvictionIndex& operator=(const NativeTextureEvictionIndex&) = delete;
   bool Insert(uint64_t generation) {
-    if (!generation || positions_.contains(generation)) return false;
-    auto node = generations_.insert(generations_.end(), generation);
-    positions_.emplace(generation, node);
+    if (!generation) return false;
+    auto [found, inserted] = positions_.try_emplace(generation, generation);
+    if (!inserted) return false;
+    Node* node = &found->second;
+    if (!head_) {
+      node->prev = node->next = node;
+      head_ = node;
+    } else {
+      Node* tail = head_->prev;
+      node->prev = tail;
+      node->next = head_;
+      tail->next = node;
+      head_->prev = node;
+    }
     return true;
   }
   bool Erase(uint64_t generation) {
     auto found = positions_.find(generation);
     if (found == positions_.end()) return false;
-    generations_.erase(found->second);
+    Node* node = &found->second;
+    if (node->next == node) {
+      head_ = nullptr;
+    } else {
+      node->prev->next = node->next;
+      node->next->prev = node->prev;
+      if (head_ == node) head_ = node->next;
+    }
     positions_.erase(found);
     return true;
   }
   std::optional<uint64_t> Next() {
-    if (generations_.empty()) return std::nullopt;
-    const uint64_t value = generations_.front();
-    generations_.splice(generations_.end(), generations_, generations_.begin());
+    if (!head_) return std::nullopt;
+    const uint64_t value = head_->generation;
+    head_ = head_->next;
     return value;
   }
-  size_t size() const { return generations_.size(); }
-  bool empty() const { return generations_.empty(); }
-  void clear() { positions_.clear(); generations_.clear(); }
+  size_t size() const { return positions_.size(); }
+  bool empty() const { return positions_.empty(); }
+  void clear() { head_ = nullptr; positions_.clear(); }
  private:
-  std::list<uint64_t> generations_;
-  std::unordered_map<uint64_t, std::list<uint64_t>::iterator> positions_;
+  struct Node {
+    explicit Node(uint64_t value) : generation(value) {}
+    uint64_t generation;
+    Node* prev = nullptr;
+    Node* next = nullptr;
+  };
+  std::unordered_map<uint64_t, Node> positions_;
+  Node* head_ = nullptr;
 };
 }  // namespace rex::graphics::gta4_native

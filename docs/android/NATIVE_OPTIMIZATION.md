@@ -1820,3 +1820,47 @@ c++ -std=c++20 -O2 -mssse3 -ffp-contract=off -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_audio_ramped_mix_lane_test.cpp \
   -o /tmp/native-audio-ramp-test && /tmp/native-audio-ramp-test
 ```
+
+
+## Single-allocation circular texture eviction index
+
+The pursuit DWARF callgraph includes NativeTextureEvictionIndex::Insert
+under texture preparation; this is a candidate, not a leading whole-frame
+hotspot. The old structure allocates a list node and a hash node per live
+generation, performs a separate membership probe on insertion, and moves
+three or more links on every round-robin visit. Embed the circular doubly
+linked order directly in stable unordered_map nodes (pointers survive
+rehash), use try_emplace, advance only the head on Next, unlink before
+erase, and preserve immediate removal, exact scan order and duplicate/zero
+handling. No change to eviction eligibility, budget, Vulkan lifetime or
+thread ownership. No tombstones, extra retained nodes or new locking.
+
+Standalone regression compares the exact former index implementation with
+the new header: 65,536 live insertions/erasures including rehashes and
+head rotations, 2 million randomized operations, periodic full cycle
+comparisons, zero/maximum generation, clear and reuse. GCC 14 and Clang 17
+ASan/UBSan passed. Synthetic GCC -O2 host benchmark, 4,000 iterations,
+128 visits per iteration, medians of five alternating trials (ms):
+
+| Live | Erase/insert pairs per iteration | Original | Ring |
+| ---: | ---: | ---: | ---: |
+| 320 | 16 | 3.598 | 1.985 |
+| 320 | 160 | 23.042 | 14.947 |
+| 4096 | 16 | 3.607 | 2.050 |
+| 4096 | 160 | 22.998 | 14.324 |
+| 32768 | 16 | 3.727 | 2.098 |
+| 32768 | 160 | 23.515 | 14.576 |
+
+These are component-only host timings (roughly 35–45% less time).
+One fewer node allocation per new generation; hash bucket allocation
+during growth still occurs. No device frame-time claim. Full renderer
+build, Android libc++ performance and device eviction stress remain
+unverified. The full build cannot be run in the current environment.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_texture_eviction_ring_test.cpp \
+  -o /tmp/eviction-ring-test && /tmp/eviction-ring-test
+/tmp/eviction-ring-test bench
+```
