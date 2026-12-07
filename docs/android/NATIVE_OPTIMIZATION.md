@@ -2841,3 +2841,27 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_producer_shader_masks_test.cpp \
   -o /tmp/native-producer-shader-masks && /tmp/native-producer-shader-masks bench
 ```
+
+
+## Enumerate active producer texture stages directly
+
+The producer's draw capture previously scanned every supported texture
+stage, branching on the used-mask bit. Intersect the mask with
+kSupportedShaderTextureMask and visit set bits with countr_zero and
+clear-lowest-set-bit. Ascending order, unsupported-bit exclusion,
+zero-mask behavior, fetch loads, vertex texture rechecks, resource
+capture and ownership all remain unchanged. This reduces enumeration
+iterations from the stage count to the popcount of the supported mask;
+it does not remove any required texture capture.
+
+The standalone enumeration model passed 3,031,616 ordered sequence
+comparisons (all low 16-bit masks for each stage count 1..31 and one
+million random full-width masks/counts), on GCC and Clang -O3 and
+Clang ASan/UBSan. This is not a full renderer regression. No timing
+or FPS claim is made; dense masks and ARM64 integration remain unmeasured.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  glue/rexglue-sdk-main/tests/regression/native_sparse_texture_stages_test.cpp \
+  -o /tmp/native-sparse-texture-stages && /tmp/native-sparse-texture-stages
+```
