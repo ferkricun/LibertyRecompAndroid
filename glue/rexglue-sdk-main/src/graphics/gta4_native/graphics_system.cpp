@@ -6700,7 +6700,6 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
         std::memcpy(&device, command.bytes.data(), sizeof(device));
         device_constant_states_.erase(device.device);
         environmental_data_by_device_.erase(device.device);
-        environmental_data_hash_by_device_.erase(device.device);
         if (device.mode != 2) {
           pipeline_state_ = {};
           last_pipeline_snapshot_.reset();
@@ -6715,7 +6714,6 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
         DeviceCommand device{};
         std::memcpy(&device, command.bytes.data(), sizeof(device));
         environmental_data_by_device_.erase(device.device);
-        environmental_data_hash_by_device_.erase(device.device);
         device_constant_states_.erase(device.device);
       }
         ClearNativeFrameCommands();
@@ -6823,9 +6821,8 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
       case CommandType::kUpdateEnvironmentalData: {
         UpdateEnvironmentalDataCommand update{};
         std::memcpy(&update, command.bytes.data(), sizeof(update));
-        environmental_data_by_device_[update.device] = update.data;
-        environmental_data_hash_by_device_[update.device] =
-            XXH3_64bits(&update.data, sizeof(update.data));
+        environmental_data_by_device_[update.device] = EnvironmentalSnapshot::Capture(
+            update.data, XXH3_64bits(&update.data, sizeof(update.data)));
         break;
       }
       case CommandType::kTemporalUpdate:
@@ -7012,9 +7009,8 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
         }
         const auto environmental = environmental_data_by_device_.find(present.device);
         if (environmental != environmental_data_by_device_.end()) {
-          command.environmental_data =
-              std::make_shared<const EnvironmentalDataV2>(environmental->second);
-          command.environmental_data_hash = environmental_data_hash_by_device_[present.device];
+          command.environmental_data = environmental->second.data;
+          command.environmental_data_hash = environmental->second.hash;
         }
         if (CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeTrace) &&
             REXCVAR_GET(gta4_trace_startup_content) && present.submitted_frame &&
@@ -7300,9 +7296,8 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
           const uint32_t device = CommandDevice(command.type, command.bytes.data());
           const auto environmental = environmental_data_by_device_.find(device);
           if (environmental != environmental_data_by_device_.end()) {
-            command.environmental_data =
-                std::make_shared<const EnvironmentalDataV2>(environmental->second);
-            command.environmental_data_hash = environmental_data_hash_by_device_[device];
+            command.environmental_data = environmental->second.data;
+            command.environmental_data_hash = environmental->second.hash;
           }
         }
         // Prewarming resolves recorder-owned surfaces and pipeline caches.
@@ -32060,7 +32055,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
                                               : environmental_data_by_device_;
           const auto environmental = environmental_map.find(command_device);
           if (environmental != environmental_map.end()) {
-            const EnvironmentalDataV2& data = environmental->second;
+            const EnvironmentalDataV2& data = *environmental->second.data;
             auto format_float_array = [](const auto& values) {
               std::string result;
               for (float value : values) {
@@ -38560,7 +38555,6 @@ void Gta4NativeGraphicsSystem::DestroyVulkanWorkerObjects() {
   }
   device_constant_states_.clear();
   environmental_data_by_device_.clear();
-  environmental_data_hash_by_device_.clear();
   {
     std::lock_guard lock(device_snapshot_mutex_);
     last_device_snapshots_.clear();
