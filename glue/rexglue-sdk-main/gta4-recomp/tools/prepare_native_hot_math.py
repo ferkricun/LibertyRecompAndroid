@@ -13,7 +13,7 @@ SPECS = {
 )),
     "planes": ("DEFINE_REX_FUNC(sub_822A22C0) {", 4424, 0x86cbb911453002ee,
         (
-    ("\tctx.r11.s64 = ctx.r7.s64 + -236;\nloc_822A2320:", "\tctx.r11.s64 = ctx.r7.s64 + -236;\n#if defined(SIMDE_ARM_NEON_A64V8_NATIVE) && defined(__aarch64__) && defined(__ARM_NEON)\n\t// The plane list is read-only for this query. Do not read beyond\n\t// the declared record and always execute the final original test.\n\tif (::gta4::hot_math::PlaneRange(ctx.r11.u32, ctx.r9.s32)) {\n\t\tctx.fpscr.enableFlushMode();\n\t\twhile (ctx.r9.s32 - ctx.r10.s32 >= 5 &&\n\t\t       ::gta4::hot_math::FourPlanesAllPass(REX_RAW_ADDR(ctx.r11.u32),\n\t\t           vld1q_f32(v13.f32), vld1q_f32(v12.f32))) {\n\t\t\tctx.r10.u64 += 4;\n\t\t\tctx.r11.u64 += 64;\n\t\t}\n\t}\n#endif\nloc_822A2320:"),
+    ("\tctx.r11.s64 = ctx.r7.s64 + -236;\nloc_822A2320:", "\tctx.r11.s64 = ctx.r7.s64 + -236;\n#if defined(SIMDE_ARM_NEON_A64V8_NATIVE) && defined(__aarch64__) && defined(__ARM_NEON)\n\t// The plane list is read-only for this query. Do not read beyond\n\t// the declared record and always execute the final original test.\n\tif (::gta4::hot_math::PlaneRange(ctx.r11.u32, ctx.r9.s32)) {\n\t\tctx.fpscr.enableFlushMode();\n\t\twhile (ctx.r9.s32 - ctx.r10.s32 >= 5) {\n\t\t\tconst auto prefix = ::gta4::hot_math::FourPlanePrefix(REX_RAW_ADDR(ctx.r11.u32),\n\t\t\t    vld1q_f32(v13.f32), vld1q_f32(v12.f32));\n\t\t\tctx.r10.u64 += prefix;\n\t\t\tctx.r11.u64 += prefix * 16u;\n\t\t\tif (prefix != 4) break;\n\t\t}\n\t}\n#endif\nloc_822A2320:"),
 )),
 }
 

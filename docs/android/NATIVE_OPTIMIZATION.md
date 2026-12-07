@@ -2672,3 +2672,41 @@ cc -std=c11 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/lzx_match_period2_test.c \
   -o /tmp/lzx-period2 && /tmp/lzx-period2 bench
 ```
+
+
+## Skip known preceding non-hit planes within a NEON batch
+
+In the already guarded sub_822A22C0 plane query (TU 13), the four-plane
+batch previously returned only all-pass or not-all-pass. A hit in any
+lane caused the scalar loop to start again at the beginning of that
+batch. Instead, select indices 0..3 for ordered greater-than lanes,
+4 otherwise, and reduce unsigned minimum. Advance r10 and r11 by the
+known non-hit prefix. Run the original instruction sequence on the
+first hit or the final remaining plane, preserving the final scratch
+registers and exit choice. The same four planes are read and evaluated
+with the same FP arithmetic and address/count guard. No change to
+geometry, collision thresholds or query eligibility. The existing
+LIBERTY_ANDROID_NATIVE_PLANES switch still disables the transform.
+
+Actual helper cross-compiled with Clang 17 targeting freestanding
+aarch64-linux-android24 (-O3 -ffp-contract=off -Wall -Wextra -Werror).
+Assembly contains the original FMUL/FADDP/FSUB/FCMGT sequence and
+BSL/UMINV for first-hit selection. Host GCC -O3 and Clang ASan/UBSan
+passed 32,736 exhaustive control-flow model cases (every hit mask for
+counts 5..14), with identical r10/r11/r8/r6 outcomes. Scalar test
+iterations fell from 56,740 to 32,782 (42.2% fewer in this synthetic
+distribution); 15,246 cases improved. This is a model of control flow,
+not a native NEON execution test or a timing benchmark. The new
+reduction adds work on every batch, so workloads dominated by all-pass
+or lane-zero hits may regress. The actual original TU length,
+fingerprint and insertion anchor were verified at the parent commit.
+The checked-in test includes 100,000 AArch64 first-hit arithmetic
+comparisons, not executed here. Full generated TU compilation, actual
+ARM64 execution and performance, and in-game regression are pending.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_plane_prefix_test.cpp \
+  -o /tmp/native-plane-prefix && /tmp/native-plane-prefix
+```

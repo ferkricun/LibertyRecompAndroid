@@ -37,8 +37,8 @@ inline float32x4_t LoadReversedPlane(const uint8_t* p) noexcept {
   auto v = vrev64q_u8(vld1q_u8(p));
   return vreinterpretq_f32_u8(vextq_u8(v,v,8));
 }
-inline bool FourPlanesAllPass(const uint8_t* p, float32x4_t x,
-                              float32x4_t threshold) noexcept {
+inline uint32_t FourPlanePrefix(const uint8_t* p, float32x4_t x,
+                                float32x4_t threshold) noexcept {
   const auto a = LoadReversedPlane(p), b = LoadReversedPlane(p+16);
   const auto c = LoadReversedPlane(p+32), d = LoadReversedPlane(p+48);
   // The generated 0xEF dot multiplies all lanes, then clears lane 0.
@@ -47,9 +47,15 @@ inline bool FourPlanesAllPass(const uint8_t* p, float32x4_t x,
       vsetq_lane_f32(0,vmulq_f32(c,x),0), vsetq_lane_f32(0,vmulq_f32(d,x),0));
   const auto distances = vcombine_f32(vget_low_f32(vtrn1q_f32(a,b)),
                                       vget_low_f32(vtrn1q_f32(c,d)));
-  // A hit is any ordered greater-than comparison. NaNs compare false,
-  // as they do in the generated vector comparison.
-  return vmaxvq_u32(vcgtq_f32(vsubq_f32(sums,distances),threshold)) == 0;
+  // Return the first ordered hit, or four if none. Keep the hit itself
+  // for the original loop to reproduce its final scratch registers.
+  const uint32x4_t indices = {0, 1, 2, 3};
+  const auto hits = vcgtq_f32(vsubq_f32(sums,distances),threshold);
+  return vminvq_u32(vbslq_u32(hits, indices, vdupq_n_u32(4)));
+}
+inline bool FourPlanesAllPass(const uint8_t* p, float32x4_t x,
+                              float32x4_t threshold) noexcept {
+  return FourPlanePrefix(p, x, threshold) == 4;
 }
 }  // namespace gta4::hot_math
 #endif
