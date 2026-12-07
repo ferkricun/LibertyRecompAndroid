@@ -2591,3 +2591,34 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/audio_queue_timing_test.cpp \
   -o /tmp/audio-queue-test && /tmp/audio-queue-test
 ```
+
+
+## Validate contiguous resampler sample-address runs once
+
+The December 7 pursuit self profile still attributes 2374 samples to
+sub_821B0310 (of 269534 total). Prove that the eight monotonically
+increasing sample-pair addresses are inside one normal RAM window.
+Reject phase wrap, doubled-index wrap and cross-window runs from this
+new fast path; the existing per-pair validation is retained unchanged
+as fallback. All validation precedes the first read. The original 16
+volatile halfword reads, order, final phase/address and lane values
+remain unchanged. No resampling or PCM approximation.
+
+Host differential regression: 2,000,000 cases, including all RAM-window
+boundaries, phase and offset wrap, arbitrary 64-bit source values and
+read sequence/state equality; 1,341,200 accepted, 802,401 eligible
+for the new path. Clang -O3, GCC -O3 and Clang ASan/UBSan passed.
+Separate host microbenchmark with volatile synthetic sample reads
+(two million groups per trial, ten alternating trials per variant):
+Clang ordinary RAM 26.922 -> 22.560 ms, near window boundary
+26.135 -> 22.204 ms; GCC 30.935 -> 20.431 ms and 31.145 -> 21.129 ms.
+Identical checksums. These are isolated x86-64 timings, not Android
+performance or frame-time measurements. Actual ARM64 build and
+in-game PCM/scheduling verification remain pending.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_audio_gather_run_test.cpp \
+  -o /tmp/audio-gather-run && /tmp/audio-gather-run
+```

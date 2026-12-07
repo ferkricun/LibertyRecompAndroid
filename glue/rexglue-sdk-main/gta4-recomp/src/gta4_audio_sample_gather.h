@@ -13,6 +13,21 @@ inline bool GatherPairInRam(uint32_t address) noexcept {
           (address >= 0xE0000000u && address <= 0xFFCFFFFCu));
 }
 
+// Prove that all eight addresses lie in one RAM window before any reads.
+// Phase and byte-offset wrap are allowed by the original slow path.
+inline bool GatherRunInRam(uint64_t source, uint64_t step, uint64_t phase) noexcept {
+  if (step > (UINT64_MAX - phase) / 7) return false;
+  const uint32_t first_index = uint32_t(phase >> 32);
+  const uint32_t last_index = uint32_t((phase + step * 7) >> 32);
+  if ((first_index ^ last_index) & 0x80000000u) return false;
+  const uint32_t first = uint32_t(source + uint32_t(first_index << 1));
+  const uint64_t last = uint64_t(first) + uint64_t(last_index - first_index) * 2;
+  return (first >= 0x10000u && last <= 0x7EFFFFFCu) ||
+         (first >= 0xA0000000u && last <= 0xBFFFFFFCu) ||
+         (first >= 0xC0000000u && last <= 0xDFFFFFFCu) ||
+         (first >= 0xE0000000u && last <= 0xFFCFFFFCu);
+}
+
 // sub_821B0310's eight-iteration gather shifts the selected big-endian
 // halfword into the low lane of v10/v12 on every iteration. After eight
 // iterations their old contents are dead, so write the final lanes directly.
@@ -24,6 +39,17 @@ inline bool TryGatherSamples8(uint64_t source, uint64_t step, uint64_t& phase,
   if (source & 1u) return false;
   uint64_t cursor = phase;
   uint64_t address = 0;
+  if (GatherRunInRam(source, step, phase)) {
+    for (unsigned i = 0; i < 8; ++i) {
+      address = source + uint32_t(uint32_t(cursor >> 32) << 1);
+      cursor += step;
+      next[7 - i] = read(uint32_t(address) + 2);
+      current[7 - i] = read(uint32_t(address));
+    }
+    phase = cursor;
+    last_address = address;
+    return true;
+  }
   std::array<uint32_t, 8> addresses;
   for (unsigned i = 0; i < 8; ++i) {
     address = source + uint32_t(uint32_t(cursor >> 32) << 1);
