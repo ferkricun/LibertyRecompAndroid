@@ -14,6 +14,7 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#include "native_retire_enqueue.h"
 #if defined(__ANDROID__)
 #include <pthread.h>
 #endif
@@ -329,17 +330,8 @@ class NativeCommandRetirer {
   NativeCommandRetirer(const NativeCommandRetirer&) = delete;
   NativeCommandRetirer& operator=(const NativeCommandRetirer&) = delete;
   void Retire(NativeOwnedCommands<T>& commands) {
-    if (commands.empty()) return;
-    Batch replacement;
-    {
-      std::lock_guard lock(mutex_);
-      replacement.swap(spare_);
-    }
-    // Keep the old TakeAll capacity guarantee if the retirer is still busy.
-    // The allocation, if needed, happens before touching the command owners.
-    if (replacement.capacity() < commands.size()) replacement.reserve(commands.size());
-    commands.SwapOwners(replacement);
-    Retire(std::move(replacement));
+    if (EnqueueRetiredCommands(commands, spare_, pending_, mutex_))
+      condition_.notify_one();
   }
   void Retire(Batch&& batch) {
     if (batch.empty()) return;

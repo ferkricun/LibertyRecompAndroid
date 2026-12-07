@@ -2765,3 +2765,35 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_constant_snapshot_prefix_test.cpp \
   -o /tmp/native-constant-prefix && /tmp/native-constant-prefix
 ```
+
+
+## Coalesce retired-command publication and spare-array exchange
+
+NativeCommandRetirer::Retire(NativeOwnedCommands&) previously took the
+same mutex once to exchange the spare owner array and again to append the
+retired batch. If the spare capacity is sufficient, perform both operations
+under one lock. Keep reservation outside the mutex on the insufficient-
+capacity path. Construct the empty pending deque element before transferring
+any command ownership. Wake the single consumer only on an empty-to-
+nonempty queue transition; its wait predicate still covers shutdown and
+pending work. The direct Batch&& overload is unchanged. No change to
+command addresses, FIFO publication, GPU completion, resource lifetime,
+command pool deallocation or the consumer's retirement sequence.
+
+The actual new enqueue helper passed a host regression with GCC -O3,
+Clang -O3, and Clang ASan/UBSan. Each run transferred 100,000 FIFO batches
+and 1,599,925 unique owners with a concurrent producer and consumer.
+Counting mutex tests verified one acquisition with sufficient spare
+capacity (previously two), two when reserve is needed, and none for an
+empty input; queue-transition notification and pointer identity also
+checked. The test models the owner array and consumer, not the complete
+renderer or command pool. No measured time or FPS improvement claimed.
+Full Android integration build, ThreadSanitizer and actual device
+contention measurements remain pending.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_retire_enqueue_test.cpp \
+  -o /tmp/native-retire-enqueue && /tmp/native-retire-enqueue
+```
