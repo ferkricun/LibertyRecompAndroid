@@ -471,6 +471,45 @@ elseif(ANDROID)
         endforeach()
     endif()
 
+    # This independently selectable scalar-mode pass chains after the last
+    # enabled TU 74 transform, including reverb.
+    option(LIBERTY_ANDROID_NATIVE_AUDIO_FILTER2 "Remove redundant sub_82936CE0 FP mode checks" ON)
+    if(LIBERTY_ANDROID_NATIVE_AUDIO_FILTER2)
+        find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+        set(_filter2_name "gta4_recomp.74.cpp")
+        set(_filter2_source "${CMAKE_CURRENT_SOURCE_DIR}/generated/${_filter2_name}")
+        foreach(_previous IN ITEMS _filter_optimized _peak_optimized)
+            if(DEFINED ${_previous})
+                list(FIND GENERATED_SOURCES "${${_previous}}" _previous_index)
+                if(_previous_index GREATER_EQUAL 0)
+                    set(_filter2_source "${${_previous}}")
+                endif()
+            endif()
+        endforeach()
+        set(_filter2_reverb "${CMAKE_CURRENT_BINARY_DIR}/native_hot_reverb/${_filter2_name}")
+        list(FIND GENERATED_SOURCES "${_filter2_reverb}" _filter2_reverb_index)
+        if(_filter2_reverb_index GREATER_EQUAL 0)
+            set(_filter2_source "${_filter2_reverb}")
+        endif()
+        list(FIND GENERATED_SOURCES "${_filter2_source}" _filter2_index)
+        if(_filter2_index GREATER_EQUAL 0)
+            set(_filter2_output "${CMAKE_CURRENT_BINARY_DIR}/native_audio_filter2/${_filter2_name}")
+            set(_filter2_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/prepare_native_audio_filter2.py")
+            add_custom_command(OUTPUT "${_filter2_output}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory
+                        "${CMAKE_CURRENT_BINARY_DIR}/native_audio_filter2"
+                COMMAND "${Python3_EXECUTABLE}" "${_filter2_tool}" "${_filter2_source}"
+                        --output "${_filter2_output}"
+                DEPENDS "${_filter2_source}" "${_filter2_tool}"
+                COMMENT "Preparing guarded GTA IV second audio filter loop"
+                VERBATIM)
+            list(REMOVE_ITEM GENERATED_SOURCES "${_filter2_source}")
+            list(APPEND GENERATED_SOURCES "${_filter2_output}")
+        else()
+            message(WARNING "Native audio filter2 unavailable: generated TU moved")
+        endif()
+    endif()
+
     # The native mixer leaf writes all volatile vector outputs and preserves
     # the nonvolatile bank. Avoid synchronizing that bank at the two reviewed
     # generated calls; leave the complete original wrapper on failure.
