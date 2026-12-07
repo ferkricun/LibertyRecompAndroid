@@ -16,6 +16,7 @@
 #include "native_spirv_loop_watchdog.h"
 #include "native_spirv_legacy_mul.h"
 #include "native_vertex_cache.h"
+#include "native_index_conversion.h"
 #include "native_spirv_relaxed.h"
 #include "native_spirv_early_tests.h"
 #include "native_spirv_colorless.h"
@@ -2705,6 +2706,13 @@ VertexPayloadConversionCounts ConvertGuestVertexPayload(uint8_t* destination, co
 
 void CopyGuestIndicesToHost(uint8_t* destination, const uint8_t* source, size_t size,
                             bool index32) {
+  // Keep the exact masked-index logging path when diagnostics are enabled
+  // or the diagnostics configuration has not been established.
+  if (!index32 || (rex::diagnostics::IsConfigured() &&
+                   !CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeTrace))) {
+    CopyNativeIndicesWithoutTrace<xenos::kVertexIndexMask>(destination, source, size, index32);
+    return;
+  }
   const size_t element_size = index32 ? sizeof(uint32_t) : sizeof(uint16_t);
   size_t offset = 0;
   while (size - offset >= element_size) {

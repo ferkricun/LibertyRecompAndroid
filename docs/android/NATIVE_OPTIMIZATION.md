@@ -3387,3 +3387,46 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_raw_texture_append_test.cpp \
   -lxxhash -o /tmp/native-raw-texture-append && /tmp/native-raw-texture-append bench
 ```
+
+
+## Vectorizable index conversion when masked-index tracing is disabled
+
+The renderer converts guest big-endian index buffers for ordinary indexed
+draws and triangle-fan expansion. Both callers have distinct source and
+destination vectors. Separate the 16-bit byte swap and 32-bit byte swap
+plus the exact existing 24-bit Xenos index mask into simple loops without
+a per-element trace branch. The 32-bit fast path requires configured,
+disabled native diagnostics; the unchanged diagnostic path remains for
+enabled or not-yet-configured tracing, preserving warning limits.
+The trailing incomplete element is copied unchanged. No modification of
+index counts, topology, restart handling, GPU uploads or geometry quality.
+No explicit NEON instructions are required: the loops permit compiler
+vectorization.
+
+Actual helper regression: 200000 whole-output comparisons with random
+source/destination alignment, arbitrary source bytes, both widths,
+empty buffers, partial trailing elements and untouched sentinels.
+GCC and Clang -O3 -march=native -Wall -Wextra -Werror and Clang
+ASan/UBSan passed. Host synthetic benchmark with a reconstructed prior
+loop and a stub for disabled diagnostic handling, 4096 conversions of
+64 KiB per trial, seven alternating trials, matching sampled checksums,
+medians in milliseconds:
+
+| Input | Clang old/new | GCC old/new |
+|---|---:|---:|
+| 16-bit | 39.028 / 6.511 | 57.573 / 6.963 |
+| 32-bit clean | 36.948 / 6.789 | 31.172 / 7.188 |
+| 32-bit arbitrary high bits | 120.810 / 6.842 | 100.032 / 6.900 |
+
+The benchmark is an isolated x86-64 loop comparison; the reconstructed
+diagnostic callback and optimizer behavior may differ from production.
+The actual renderer converts each cached payload only on first use,
+not every draw. Android compilation, ARM64 timing, coverage and
+end-to-end frame impact are unverified.
+
+```sh
+c++ -std=c++20 -O3 -march=native -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_index_conversion_test.cpp \
+  -o /tmp/native-index-conversion && /tmp/native-index-conversion bench
+```
