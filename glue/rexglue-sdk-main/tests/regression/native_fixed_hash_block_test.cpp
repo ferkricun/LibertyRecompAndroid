@@ -1,0 +1,241 @@
+#include "native_fixed_state_hash.h"
+#include <algorithm>
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include <random>
+#include <vector>
+using namespace rex::graphics::gta4_native;
+struct State {
+  uint32_t depth_enable{};
+  uint32_t depth_function{};
+  uint32_t depth_write_enable{};
+  uint32_t depth_clamp_enable{};
+  uint32_t clip_control{};
+  uint32_t user_clip_plane_enable_mask{};
+  std::array<uint32_t, 4> clip_plane_bits{};
+  uint32_t negative_one_to_one_clip_space{};
+  uint32_t cull_mode{};
+  uint32_t polygon_mode{};
+  uint32_t blend_enable{};
+  std::array<uint32_t, 4> blend_controls{};
+  uint32_t source_blend{};
+  uint32_t destination_blend{};
+  uint32_t blend_operation{};
+  uint32_t source_blend_alpha{};
+  uint32_t destination_blend_alpha{};
+  uint32_t blend_operation_alpha{};
+  std::array<float, 4> blend_constants{};
+  uint32_t alpha_test_enable{};
+  uint32_t alpha_function{};
+  float alpha_reference{};
+  uint32_t alpha_to_mask_enable{};
+  uint32_t alpha_to_mask{};
+  uint32_t stencil_enable{};
+  uint32_t two_sided_stencil{};
+  uint32_t stencil_fail{};
+  uint32_t stencil_depth_fail{};
+  uint32_t stencil_pass{};
+  uint32_t stencil_function{};
+  uint32_t stencil_reference{};
+  uint32_t stencil_mask{};
+  uint32_t stencil_write_mask{};
+  uint32_t back_stencil_reference{};
+  uint32_t back_stencil_mask{};
+  uint32_t back_stencil_write_mask{};
+  uint32_t ccw_stencil_fail{};
+  uint32_t ccw_stencil_depth_fail{};
+  uint32_t ccw_stencil_pass{};
+  uint32_t ccw_stencil_function{};
+  uint32_t scissor_enable{};
+  uint32_t slope_scaled_depth_bias_bits{};
+  uint32_t depth_bias_bits{};
+  bool depth_bias_enable{};
+  bool depth_bias_representable{};
+  uint32_t color_write_mask{};
+  uint32_t sample_mask{};
+  std::array<uint32_t, 6> viewport_bits{};
+  std::array<int32_t, 4> scissor{};
+};
+struct Padded {
+  uint32_t depth_enable{};
+  uint32_t depth_function{};
+  uint64_t unrelated{};
+  uint32_t depth_write_enable{};
+  uint32_t depth_clamp_enable{};
+  uint32_t clip_control{};
+  uint32_t user_clip_plane_enable_mask{};
+  std::array<uint32_t, 4> clip_plane_bits{};
+  uint32_t negative_one_to_one_clip_space{};
+  uint32_t cull_mode{};
+  uint32_t polygon_mode{};
+  uint32_t blend_enable{};
+  std::array<uint32_t, 4> blend_controls{};
+  uint32_t source_blend{};
+  uint32_t destination_blend{};
+  uint32_t blend_operation{};
+  uint32_t source_blend_alpha{};
+  uint32_t destination_blend_alpha{};
+  uint32_t blend_operation_alpha{};
+  std::array<float, 4> blend_constants{};
+  uint32_t alpha_test_enable{};
+  uint32_t alpha_function{};
+  float alpha_reference{};
+  uint32_t alpha_to_mask_enable{};
+  uint32_t alpha_to_mask{};
+  uint32_t stencil_enable{};
+  uint32_t two_sided_stencil{};
+  uint32_t stencil_fail{};
+  uint32_t stencil_depth_fail{};
+  uint32_t stencil_pass{};
+  uint32_t stencil_function{};
+  uint32_t stencil_reference{};
+  uint32_t stencil_mask{};
+  uint32_t stencil_write_mask{};
+  uint32_t back_stencil_reference{};
+  uint32_t back_stencil_mask{};
+  uint32_t back_stencil_write_mask{};
+  uint32_t ccw_stencil_fail{};
+  uint32_t ccw_stencil_depth_fail{};
+  uint32_t ccw_stencil_pass{};
+  uint32_t ccw_stencil_function{};
+  uint32_t scissor_enable{};
+  uint32_t slope_scaled_depth_bias_bits{};
+  uint32_t depth_bias_bits{};
+  bool depth_bias_enable{};
+  bool depth_bias_representable{};
+  uint32_t color_write_mask{};
+  uint32_t sample_mask{};
+  std::array<uint32_t, 6> viewport_bits{};
+  std::array<int32_t, 4> scissor{};
+};
+template<class T> uint64_t reference(const T& state) {
+  std::array<uint8_t, sizeof(T)> bytes{};
+  size_t used = 0;
+  const auto add = [&](const auto& v) { std::memcpy(bytes.data()+used,&v,sizeof(v)); used+=sizeof(v); };
+  add(state.depth_enable);
+  add(state.depth_function);
+  add(state.depth_write_enable);
+  add(state.depth_clamp_enable);
+  add(state.clip_control);
+  add(state.user_clip_plane_enable_mask);
+  add(state.clip_plane_bits);
+  add(state.negative_one_to_one_clip_space);
+  add(state.cull_mode);
+  add(state.polygon_mode);
+  add(state.blend_enable);
+  add(state.blend_controls);
+  add(state.source_blend);
+  add(state.destination_blend);
+  add(state.blend_operation);
+  add(state.source_blend_alpha);
+  add(state.destination_blend_alpha);
+  add(state.blend_operation_alpha);
+  add(state.blend_constants);
+  add(state.alpha_test_enable);
+  add(state.alpha_function);
+  add(state.alpha_reference);
+  add(state.alpha_to_mask_enable);
+  add(state.alpha_to_mask);
+  add(state.stencil_enable);
+  add(state.two_sided_stencil);
+  add(state.stencil_fail);
+  add(state.stencil_depth_fail);
+  add(state.stencil_pass);
+  add(state.stencil_function);
+  add(state.stencil_reference);
+  add(state.stencil_mask);
+  add(state.stencil_write_mask);
+  add(state.back_stencil_reference);
+  add(state.back_stencil_mask);
+  add(state.back_stencil_write_mask);
+  add(state.ccw_stencil_fail);
+  add(state.ccw_stencil_depth_fail);
+  add(state.ccw_stencil_pass);
+  add(state.ccw_stencil_function);
+  add(state.scissor_enable);
+  add(state.slope_scaled_depth_bias_bits);
+  add(state.depth_bias_bits);
+  add(state.depth_bias_enable);
+  add(state.depth_bias_representable);
+  add(state.color_write_mask);
+  add(state.sample_mask);
+  add(state.viewport_bits);
+  add(state.scissor);
+  return XXH3_64bits_withSeed(bytes.data(),used,0);
+}
+template<class T> void fill(T& state, std::mt19937& rng) {
+  auto randomize = [&](auto& v) {
+    if constexpr (std::is_same_v<std::remove_reference_t<decltype(v)>, bool>) v = (rng() & 1) != 0;
+    else { std::array<unsigned char, sizeof(v)> bytes; for(auto& b:bytes)b=static_cast<unsigned char>(rng()); std::memcpy(&v,bytes.data(),sizeof(v)); }
+  };
+  randomize(state.depth_enable);
+  randomize(state.depth_function);
+  randomize(state.depth_write_enable);
+  randomize(state.depth_clamp_enable);
+  randomize(state.clip_control);
+  randomize(state.user_clip_plane_enable_mask);
+  randomize(state.clip_plane_bits);
+  randomize(state.negative_one_to_one_clip_space);
+  randomize(state.cull_mode);
+  randomize(state.polygon_mode);
+  randomize(state.blend_enable);
+  randomize(state.blend_controls);
+  randomize(state.source_blend);
+  randomize(state.destination_blend);
+  randomize(state.blend_operation);
+  randomize(state.source_blend_alpha);
+  randomize(state.destination_blend_alpha);
+  randomize(state.blend_operation_alpha);
+  randomize(state.blend_constants);
+  randomize(state.alpha_test_enable);
+  randomize(state.alpha_function);
+  randomize(state.alpha_reference);
+  randomize(state.alpha_to_mask_enable);
+  randomize(state.alpha_to_mask);
+  randomize(state.stencil_enable);
+  randomize(state.two_sided_stencil);
+  randomize(state.stencil_fail);
+  randomize(state.stencil_depth_fail);
+  randomize(state.stencil_pass);
+  randomize(state.stencil_function);
+  randomize(state.stencil_reference);
+  randomize(state.stencil_mask);
+  randomize(state.stencil_write_mask);
+  randomize(state.back_stencil_reference);
+  randomize(state.back_stencil_mask);
+  randomize(state.back_stencil_write_mask);
+  randomize(state.ccw_stencil_fail);
+  randomize(state.ccw_stencil_depth_fail);
+  randomize(state.ccw_stencil_pass);
+  randomize(state.ccw_stencil_function);
+  randomize(state.scissor_enable);
+  randomize(state.slope_scaled_depth_bias_bits);
+  randomize(state.depth_bias_bits);
+  randomize(state.depth_bias_enable);
+  randomize(state.depth_bias_representable);
+  randomize(state.color_write_mask);
+  randomize(state.sample_mask);
+  randomize(state.viewport_bits);
+  randomize(state.scissor);
+}
+volatile uint64_t sink;
+template<bool New> double bench(const std::vector<State>& states){
+  uint64_t sum=0;
+  auto begin=std::chrono::steady_clock::now();
+  for(unsigned rep=0;rep<512;++rep)for(const auto& s:states) {
+    if constexpr(New) sum+=HashNativeFixedFunctionState(s); else sum+=reference(s);
+  }
+  sink=sum;
+  return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+}
+int main(int argc,char**){
+  std::mt19937 rng(0x98abcdef);
+  for(unsigned i=0;i<200000;++i){State s{};Padded p{};fill(s,rng);fill(p,rng);assert(reference(s)==HashNativeFixedFunctionState(s));assert(reference(p)==HashNativeFixedFunctionState(p));}
+  puts("400000 differential comparisons passed");
+  if(argc<2)return 0;
+  std::vector<State> states(4096);for(auto& s:states)fill(s,rng);
+  std::array<double,7> a{},b{};
+  for(unsigned i=0;i<a.size();++i){if(i%2==0){a[i]=bench<false>(states);auto sum=sink;b[i]=bench<true>(states);assert(sum==sink);}else{b[i]=bench<true>(states);auto sum=sink;a[i]=bench<false>(states);assert(sum==sink);}}
+  std::sort(a.begin(),a.end());std::sort(b.begin(),b.end());printf("%.3f -> %.3f ms\n",a[3],b[3]);
+}
