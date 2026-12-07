@@ -25,6 +25,25 @@ def fingerprint(value):
     return h
 
 
+def pack_reverb(function):
+    # The original fingerprint and every original hot-math anchor have
+    # already been verified. Preserve the previous batched path on mismatch.
+    declaration = "\tPPCRegister temp{};\n\tuint32_t ea{};\n"
+    label = "loc_82935D4C:"
+    batch = "#if defined(SIMDE_ARM_NEON_A64V8_NATIVE) && defined(__aarch64__) && defined(__ARM_NEON)\n\t{\n\t\tconst auto dots = ::gta4::hot_math::FourDot4"
+    end_anchor = "\tsimde_mm_store_si128((simde__m128i*)v0.u32, simde_mm_unpackhi_epi32(simde_mm_load_si128((simde__m128i*)v27.u32), simde_mm_load_si128((simde__m128i*)v0.u32)));"
+    for anchor in (declaration, label, batch, end_anchor):
+        if function.count(anchor) != 1:
+            raise ValueError("reviewed reverb packing anchor changed")
+    start = function.index(batch)
+    end = function.index(end_anchor, start) + len(end_anchor)
+    previous = function[start:end]
+    function = function[:start] + "#if defined(SIMDE_ARM_NEON_A64V8_NATIVE) && defined(__aarch64__) && defined(__ARM_NEON)\n\tif (reverb_pack_masks) {\n\t\tconst auto dots = ::gta4::hot_math::FourDot4(vld1q_f32(v8.f32),\n\t\t    vld1q_f32(v6.f32), vld1q_f32(v7.f32), vld1q_f32(v5.f32), vld1q_f32(v0.f32));\n\t\tvst1q_f32(v13.f32, vdupq_laneq_f32(dots, 0));\n\t\tvst1q_f32(v12.f32, vaddq_f32(vld1q_f32(v12.f32), vld1q_f32(v0.f32)));\n\t\tea = (ctx.r9.u32) & ~0xF;\n\t\tsimde_mm_store_si128((simde__m128i*)REX_RAW_ADDR(ea), simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)v13.u8), simde_mm_load_si128((simde__m128i*)VectorMaskL)));\n\t\tctx.r9.s64 = ctx.r9.s64 + 16;\n\t\tvst1q_f32(v0.f32, ::gta4::hot_math::ReverbPackedDots(dots));\n\t} else\n#endif\n\t{\n" + previous + "\n\t}" + function[end:]
+    function = function.replace(declaration, declaration + "#if defined(SIMDE_ARM_NEON_A64V8_NATIVE) && defined(__aarch64__) && defined(__ARM_NEON)\n\tbool reverb_pack_masks = false;\n#endif\n")
+    function = function.replace(label, "#if defined(SIMDE_ARM_NEON_A64V8_NATIVE) && defined(__aarch64__) && defined(__ARM_NEON)\n\t// v2/v3 are loaded once; check the observed words, not stack alignment.\n\treverb_pack_masks = ::gta4::hot_math::ReverbPackMasks(v2.u32, v3.u32);\n#endif\n" + label)
+    return function
+
+
 def transform(source, mode):
     marker, length, expected, replacements = SPECS[mode]
     if source.count(marker) != 1:
@@ -38,8 +57,11 @@ def transform(source, mode):
         if function.count(old) != 1:
             raise ValueError("reviewed anchor changed")
         function = function.replace(old, new)
-    return ('#include "gta4_native_hot_math.h"\n' +
-            source[:start] + function + source[end:])
+    include = '#include "gta4_native_hot_math.h"\n'
+    if mode == "reverb":
+        function = pack_reverb(function)
+        include += '#include "gta4_reverb_pack.h"\n'
+    return include + source[:start] + function + source[end:]
 
 
 def main():
