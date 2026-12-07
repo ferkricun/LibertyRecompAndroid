@@ -742,3 +742,22 @@ c++ -std=c++20 -O3 -DNDEBUG \
   -o /tmp/native_buffer_arena_bench
 for n in 128 2000 6000; do /tmp/native_buffer_arena_bench "$n"; done
 ```
+
+## Samsung CPU profiling without a display surface
+
+Device feedback after indexed geometry allocation: improved, but driving
+still hitches. The old cpu_frame.sh rejected the parent SurfaceView, its BLAST
+child and the background layer as ambiguous. Replace its surface handling
+with the existing native_baseline candidate normalization and advancing
+timestamp check. Do not clear SurfaceFlinger history. Continue with timed
+thread CPU deltas and process/system fault counters if no unique surface
+advances. Parse /proc stat comm safely, reject recycled TIDs, report actual
+device CLK_TCK or raw ticks/s if unavailable. System swap counters include
+other apps; total occupied zRAM alone is not evidence of game page stalls.
+
+Run during fast driving, not while stopped:
+```sh
+bash os/android/scripts/cpu_frame.sh 15
+python3 -m unittest discover -s os/android/scripts -p test_cpu_frame.py
+```
+No APK rebuild needed. Device verification and unit test execution pending.
