@@ -1155,3 +1155,38 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_audio_peak_window_test.cpp \
   -o /tmp/peak-window-test && /tmp/peak-window-test
 ```
+
+## Native aligned memory-copy prefix (sub_82A11940)
+
+The older PGO profile has 501,846,691 aggregate instrumented block
+counts in the generated copy routine; those counts include unoptimized
+paths and are not elapsed CPU time. The reviewed 128-byte aligned loop
+contains guest VMX loads/stores and redundant destination cache-line
+zeroing before the destination is overwritten. Use native std::memcpy
+for all but the last complete block when the destination is 128-byte
+aligned, source is 16-byte aligned, remaining size is at least 256, and
+both entire remaining regions are disjoint normal virtual RAM. Retain
+the original alignment prologue, short/unaligned paths and tail. The last
+full original iteration reconstructs the VMX temporaries; update the
+source/destination/count registers and r4 exactly as skipped iterations
+would. The original pre-loop work is unchanged. For overlapping or
+physical-alias ranges, wrapping addresses and unusual alignment, keep
+the original generated code. This uses ordinary memcpy ownership
+assumptions, not a synchronization primitive.
+
+Android build-copy only, reviewed function fingerprint checked. Disable
+with LIBERTY_ANDROID_NATIVE_BULK_COPY=OFF. The 5,000 host differential
+cases compare the actual standalone prefix helper with a model of the
+aligned guest loop including its destination zeroing, high register bits,
+full memory and the scalar end state. Address and boundary checks and
+strict ASan/UBSan pass. The actual generated function fingerprint and
+insertion anchor were verified against the repository. Full Android
+compilation, actual fallback/fast-path coverage and frame timing remain
+unverified. No device speedup is claimed.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_copy_prefix_test.cpp \
+  -o /tmp/native-copy-prefix-test && /tmp/native-copy-prefix-test
+```

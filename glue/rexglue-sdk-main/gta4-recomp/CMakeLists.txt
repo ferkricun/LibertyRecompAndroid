@@ -400,6 +400,29 @@ elseif(ANDROID)
         endif()
     endif()
 
+    # Use the native library copy for the reviewed aligned bulk-copy prefix.
+    option(LIBERTY_ANDROID_NATIVE_BULK_COPY "Native sub_82A11940 bulk copy" ON)
+    if(LIBERTY_ANDROID_NATIVE_BULK_COPY)
+        find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+        set(_copy_source "${CMAKE_CURRENT_SOURCE_DIR}/generated/gta4_recomp.85.cpp")
+        list(FIND GENERATED_SOURCES "${_copy_source}" _copy_index)
+        if(_copy_index GREATER_EQUAL 0)
+            set(_copy_optimized "${CMAKE_CURRENT_BINARY_DIR}/native_bulk_copy/gta4_recomp.85.cpp")
+            set(_copy_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/prepare_native_bulk_copy.py")
+            add_custom_command(OUTPUT "${_copy_optimized}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/native_bulk_copy"
+                COMMAND "${Python3_EXECUTABLE}" "${_copy_tool}" "${_copy_source}"
+                        --output "${_copy_optimized}"
+                DEPENDS "${_copy_source}" "${_copy_tool}"
+                COMMENT "Preparing guarded native GTA IV bulk copy"
+                VERBATIM)
+            list(REMOVE_ITEM GENERATED_SOURCES "${_copy_source}")
+            list(APPEND GENERATED_SOURCES "${_copy_optimized}")
+        else()
+            message(WARNING "Native bulk copy unavailable: generated translation unit moved")
+        endif()
+    endif()
+
     add_library(LibertyRecomp SHARED
         ${GTA4_ANDROID_SOURCES}
         src/android/android_platform_stubs.cpp
