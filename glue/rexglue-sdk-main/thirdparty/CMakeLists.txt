@@ -135,13 +135,25 @@ if(ANDROID)
         set(_lzx_old "              runsrc = rundest - match_offset;\n              while (i-- > 0) *rundest++ = *runsrc++;")
         string(FIND "${_lzx_source}" "${_lzx_old}" _lzx_first)
         string(FIND "${_lzx_source}" "${_lzx_old}" _lzx_last REVERSE)
-        if(NOT _lzx_first EQUAL -1 AND _lzx_first EQUAL _lzx_last)
+        if(NOT _lzx_first EQUAL -1 AND _lzx_first EQUAL _lzx_last AND _lzx_source MATCHES "#include <lzx.h>")
             string(REPLACE "${_lzx_old}"
-                "              rex_lzx_copy_match(rundest, match_offset, (size_t)i);"
+                "              runsrc = rundest - match_offset;\n              rex_lzx_copy_match(rundest, match_offset, (size_t)i);\n              runsrc += i; rundest += i; i = -1;"
+                _lzx_source "${_lzx_source}")
+            # Preserve the original header/feature-macro order. Write only
+            # when content changes, to avoid unnecessary recompiles.
+            string(REPLACE "#include <lzx.h>" "#include <lzx.h>\n#include \"rex_lzx_match_copy.h\""
                 _lzx_source "${_lzx_source}")
             set(_mspack_lzx_source "${CMAKE_CURRENT_BINARY_DIR}/native_lzxd.c")
-            file(CONFIGURE OUTPUT "${_mspack_lzx_source}"
-                CONTENT "#include \"rex_lzx_match_copy.h\"\n${_lzx_source}" @ONLY)
+            set(_lzx_needs_write TRUE)
+            if(EXISTS "${_mspack_lzx_source}")
+                file(READ "${_mspack_lzx_source}" _lzx_previous)
+                if(_lzx_previous STREQUAL _lzx_source)
+                    set(_lzx_needs_write FALSE)
+                endif()
+            endif()
+            if(_lzx_needs_write)
+                file(WRITE "${_mspack_lzx_source}" "${_lzx_source}")
+            endif()
             message(STATUS "Android LZX: bounded nonwrapping match copy enabled")
         else()
             message(WARNING "Android LZX: match-copy source changed; using original")
