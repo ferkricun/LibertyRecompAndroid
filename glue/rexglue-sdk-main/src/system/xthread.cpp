@@ -616,8 +616,10 @@ void XThread::Execute() {
     const int old_nice = getpriority(PRIO_PROCESS, tid);
     const int query_error = errno;
     const int desired = query_error ? kGta4MixerNice : AndroidGta4MixerNice(old_nice, true);
-    const int result = query_error || old_nice != desired ? setpriority(PRIO_PROCESS, tid, desired) : 0;
-    const int error = result ? errno : 0;
+    // If the query fails, do not accidentally lower an already boosted thread.
+    const int result = query_error ? -1 :
+        (old_nice != desired ? setpriority(PRIO_PROCESS, tid, desired) : 0);
+    const int error = query_error ? query_error : result ? errno : 0;
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
                         "audio-priority guest-mixer tid=%d previous=%d query_errno=%d target=%d result=%d errno=%d",
                         int(tid), old_nice, query_error, desired, result, error);
