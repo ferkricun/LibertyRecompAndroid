@@ -534,9 +534,10 @@ elseif(ANDROID)
             message(WARNING "Native ramped mix calls unavailable: generated TU moved")
         endif()
     endif()
-    # The alternate lane order removes TBL from the steady-state NEON loop,
-    # but adds a final permutation; keep opt-in pending device A/B timing.
-    option(LIBERTY_ANDROID_NATIVE_RAMPED_MIX_NEON "Experimental memory-order NEON ramped mix" OFF)
+    # Both ARM64 kernels are available at runtime; this legacy option changes
+    # only the default of gta4_native_audio_ramped_mix_neon (restart required).
+    # Keep the alternate lane order opt-in pending device A/B timing.
+    option(LIBERTY_ANDROID_NATIVE_RAMPED_MIX_NEON "Default to experimental memory-order NEON ramped mix" OFF)
 
     add_library(LibertyRecomp SHARED
         ${GTA4_ANDROID_SOURCES}
