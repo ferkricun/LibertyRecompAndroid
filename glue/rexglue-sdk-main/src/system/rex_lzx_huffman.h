@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <string.h>
 
 /* Derived from libmspack readhuff.h (C) 2003-2014 Stuart Caie;
  * canonical table algorithm originally by David Tritscher. LGPL 2.1;
@@ -11,10 +12,37 @@
  * Caller must restrict to nbits == 12 and nsyms == 250 or 2576. */
 static inline int rex_lzx_make_decode_table_impl(unsigned int nsyms, unsigned int nbits,
                                             unsigned char *length, unsigned short *table, int packed) {
+    /* Only consume lengths 1..16. Clang's grouped path skips all-zero
+     * groups and buckets other byte values without a per-symbol branch.
+     * GCC showed a dense-tree regression, so retain its previous path. */
+#if defined(__clang__)
+    uint16_t head[256], next[2576];
+#else
     uint16_t head[17], next[2576];
+#endif
     unsigned int pos = 0, table_mask = 1u << nbits, bit_mask = table_mask >> 1;
     unsigned int leaf, fill, sym, bit_num, next_symbol;
-    for (bit_num = 0; bit_num <= 16; ++bit_num) head[bit_num] = UINT16_MAX;
+    for (bit_num = 0; bit_num < sizeof head / sizeof head[0]; ++bit_num) head[bit_num] = UINT16_MAX;
+#if defined(__clang__)
+    sym = nsyms;
+    while (sym >= 8) {
+        uint64_t group;
+        memcpy(&group, length + sym - 8, sizeof group);
+        if (!group) { sym -= 8; continue; }
+        for (unsigned int i = 0; i < 8; ++i) {
+            --sym;
+            unsigned int len = length[sym];
+            next[sym] = head[len];
+            head[len] = (uint16_t)sym;
+        }
+    }
+    while (sym != 0) {
+        --sym;
+        unsigned int len = length[sym];
+        next[sym] = head[len];
+        head[len] = (uint16_t)sym;
+    }
+#else
     for (sym = nsyms; sym != 0;) {
         --sym;
         unsigned int len = length[sym];
@@ -23,6 +51,7 @@ static inline int rex_lzx_make_decode_table_impl(unsigned int nsyms, unsigned in
             head[len] = (uint16_t)sym;
         }
     }
+#endif
     for (bit_num = 1; bit_num <= nbits; ++bit_num) {
         for (sym = head[bit_num]; sym != UINT16_MAX; sym = next[sym]) {
             leaf = pos;
