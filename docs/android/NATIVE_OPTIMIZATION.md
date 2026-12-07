@@ -2139,3 +2139,40 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_pipeline_memo_lazy_test.cpp \
   -o /tmp/native-pipeline-memo-lazy-test && /tmp/native-pipeline-memo-lazy-test
 ```
+
+
+## Preserve handle allocation order while skipping occupied prefixes
+
+The pursuit callgraph includes ObjectTable lookups and recursive mutex
+activity. The allocation path previously rescanned the same occupied
+slots from its fixed circular anchor on every allocation, using a
+modulo per probe while holding the global guest critical region.
+Retain the exact order (including wrap and slot-zero behavior) with a
+known-occupied prefix; a release rewinds only as far as the freed slot.
+Reset the hint on resize/reset and invalidate it on purge. RestoreHandle
+only occupies slots. A same-size/shrinking restore now uses a valid scan
+anchor instead of leaving it outside the resized table. No changes to
+valid handle values, object ownership, global mutex policy, or lookup
+retention. LookupTable is private and its three callers now all hold
+the global critical region throughout entry use, eliminating its
+redundant recursive lock and the pre-lock pointer lifetime gap in
+RemoveHandle.
+
+Standalone actual-header differential regression: GCC UBSan and Clang
+ASan/UBSan passed. Two million randomized operations across 200 tables
+including arbitrary anchors, releases, occupied insertions, bulk
+invalidation, and full scans. Exactly identical chosen slots and
+exhaustion results; probes 157,555,664 vs 28,044,728 (82.2% fewer).
+Sequential fill of a 16,384-slot table from anchor 1: 134,225,919 vs
+16,383 probes, with identical allocation order. These are synthetic
+operation counts, not device latency or a frame-time claim. The
+integration changes were source-reviewed, not built with the full
+kernel. Android compilation, real handle churn profiling, kernel tests,
+and concurrency stress remain pending.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/include/rex/system/util \
+  glue/rexglue-sdk-main/tests/regression/object_table_free_scan_test.cpp \
+  -o /tmp/object-table-free-scan-test && /tmp/object-table-free-scan-test
+```

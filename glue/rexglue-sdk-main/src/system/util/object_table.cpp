@@ -39,27 +39,18 @@ void ObjectTable::Reset() {
 
   table_capacity_ = 0;
   last_free_entry_ = 0;
+  free_scan_.Reset();
   free(table_);
   table_ = nullptr;
 }
 
 X_STATUS ObjectTable::FindFreeSlot(uint32_t* out_slot) {
-  // Find a free slot.
-  uint32_t slot = last_free_entry_;
-  uint32_t scan_count = 0;
-  while (scan_count < table_capacity_) {
-    ObjectTableEntry& entry = table_[slot];
-    if (!entry.object) {
-      *out_slot = slot;
-      return X_STATUS_SUCCESS;
-    }
-    scan_count++;
-    slot = (slot + 1) % table_capacity_;
-    if (slot == 0) {
-      // Never allow 0 handles.
-      scan_count++;
-      slot++;
-    }
+  // Preserve the original circular allocation order, skipping only a
+  // prefix proved occupied by earlier allocations under the same lock.
+  if (free_scan_.Find(table_capacity_, last_free_entry_,
+                      [this](uint32_t slot) { return table_[slot].object != nullptr; },
+                      out_slot)) {
+    return X_STATUS_SUCCESS;
   }
 
   // Table out of slots, expand.
@@ -69,8 +60,7 @@ X_STATUS ObjectTable::FindFreeSlot(uint32_t* out_slot) {
   }
 
   // Never allow 0 handles.
-  slot = ++last_free_entry_;
-  *out_slot = slot;
+  *out_slot = ++last_free_entry_;
 
   return X_STATUS_SUCCESS;
 }
@@ -88,7 +78,10 @@ bool ObjectTable::Resize(uint32_t new_capacity) {
     std::memset(reinterpret_cast<uint8_t*>(new_table) + old_size, 0, new_size - old_size);
   }
 
-  last_free_entry_ = table_capacity_;
+  // On a same-size or shrinking restore, start at slot 1 rather than
+  // leaving an anchor outside the resized table.
+  last_free_entry_ = table_capacity_ < new_capacity ? table_capacity_ : (new_capacity > 1 ? 1u : 0u);
+  free_scan_.Reset();
   table_capacity_ = new_capacity;
   table_ = new_table;
 
@@ -183,15 +176,16 @@ X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
     return X_STATUS_INVALID_HANDLE;
   }
 
+  auto global_lock = global_critical_region_.Acquire();
   ObjectTableEntry* entry = LookupTable(handle);
   if (!entry) {
     return X_STATUS_INVALID_HANDLE;
   }
 
-  auto global_lock = global_critical_region_.Acquire();
   if (entry->object) {
     auto object = entry->object;
     entry->object = nullptr;
+    free_scan_.Freed(table_capacity_, last_free_entry_, GetHandleSlot(handle));
     assert_zero(entry->handle_ref_count);
     entry->handle_ref_count = 0;
 
@@ -238,6 +232,7 @@ void ObjectTable::PurgeAllObjects() {
       entry.object->Release();
 
       entry.object = nullptr;
+      free_scan_.Freed(table_capacity_, last_free_entry_, slot);
     }
   }
 }
@@ -248,8 +243,7 @@ ObjectTable::ObjectTableEntry* ObjectTable::LookupTable(X_HANDLE handle) {
     return nullptr;
   }
 
-  auto global_lock = global_critical_region_.Acquire();
-
+  // The caller holds the global lock until it finishes using the entry.
   // Lower 2 bits are ignored.
   uint32_t slot = GetHandleSlot(handle);
   if (slot < table_capacity_) {

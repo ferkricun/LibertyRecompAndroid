@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <rex/string/key.h>
+#include <rex/system/util/object_table_free_scan.h>
 #include <rex/system/xobject.h>
 #include <rex/system/xtypes.h>
 #include <rex/thread/mutex.h>
@@ -84,6 +85,7 @@ class ObjectTable {
     XObject* object = nullptr;
   };
 
+  // Caller must hold global_critical_region_ across lookup and use.
   ObjectTableEntry* LookupTable(X_HANDLE handle);
   XObject* LookupObject(X_HANDLE handle, bool already_locked);
   void GetObjectsByType(XObject::Type type, std::vector<object_ref<XObject>>* results);
@@ -100,6 +102,7 @@ class ObjectTable {
   uint32_t table_capacity_ = 0;
   ObjectTableEntry* table_ = nullptr;
   uint32_t last_free_entry_ = 0;
+  ObjectTableFreeScan free_scan_;
   std::unordered_map<string::string_key_case, X_HANDLE> name_table_;
 };
 
