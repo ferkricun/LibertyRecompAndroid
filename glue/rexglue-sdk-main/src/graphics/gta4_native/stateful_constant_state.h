@@ -16,6 +16,7 @@
 #include "dirty_state_delta.h"
 #include "native_snapshot_resource.h"
 #include "native_constant_snapshot_prefix.h"
+#include "native_constant_snapshot_banks.h"
 
 namespace rex::graphics::gta4_native {
 
@@ -199,7 +200,9 @@ class ConstantSnapshotPool {
                                                           size_t copy_bytes = SIZE_MAX) {
     copy_bytes = std::min(copy_bytes, source.size());
     std::vector<uint8_t>* buffer = nullptr;
-    {
+    if (auto* bank = FindNativeConstantSnapshotBank(source.size())) {
+      buffer = bank->Take();
+    } else {
       std::lock_guard lock(mutex());
       auto& list = free_list(source.size());
       if (!list.empty()) {
@@ -219,6 +222,10 @@ class ConstantSnapshotPool {
         buffer,
         [](const std::vector<uint8_t>* bytes) {
           auto* owned = const_cast<std::vector<uint8_t>*>(bytes);
+          if (auto* bank = FindNativeConstantSnapshotBank(owned->size())) {
+            bank->Return(owned);
+            return;
+          }
           std::lock_guard lock(mutex());
           auto& list = free_list(owned->size());
           if (list.size() < 8192) list.push_back(owned);
