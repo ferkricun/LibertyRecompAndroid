@@ -320,6 +320,32 @@ elseif(ANDROID)
     set(GTA4_ANDROID_SOURCES ${GTA4_APP_SOURCES})
     list(REMOVE_ITEM GTA4_ANDROID_SOURCES src/network/community_multiplayer.cpp)
 
+    # Replace only the hot loop of the profiled audio filter. The checked
+    # transform retains the entire original function and falls back to it if
+    # codegen changes. Never edit the tracked/generated guest translation.
+    option(LIBERTY_ANDROID_NATIVE_AUDIO_FILTER "Native sub_829321A0 filter loop" ON)
+    if(LIBERTY_ANDROID_NATIVE_AUDIO_FILTER)
+        find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+        set(_filter_source "${CMAKE_CURRENT_SOURCE_DIR}/generated/gta4_recomp.74.cpp")
+        list(FIND GENERATED_SOURCES "${_filter_source}" _filter_index)
+        if(_filter_index GREATER_EQUAL 0)
+            set(_filter_optimized "${CMAKE_CURRENT_BINARY_DIR}/native_audio_filter/gta4_recomp.74.cpp")
+            set(_filter_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/prepare_native_audio_filter.py")
+            add_custom_command(OUTPUT "${_filter_optimized}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/native_audio_filter"
+                COMMAND "${Python3_EXECUTABLE}" "${_filter_tool}" "${_filter_source}"
+                        --output "${_filter_optimized}"
+                DEPENDS "${_filter_source}" "${_filter_tool}"
+                COMMENT "Preparing guarded native GTA IV audio filter loop"
+                VERBATIM)
+            list(REMOVE_ITEM GENERATED_SOURCES "${_filter_source}")
+            list(APPEND GENERATED_SOURCES "${_filter_optimized}")
+            list(APPEND GTA4_ANDROID_SOURCES src/gta4_audio_filter.cpp)
+        else()
+            message(WARNING "Native audio filter unavailable: generated translation unit moved")
+        endif()
+    endif()
+
     add_library(LibertyRecomp SHARED
         ${GTA4_ANDROID_SOURCES}
         src/android/android_platform_stubs.cpp

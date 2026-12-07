@@ -793,3 +793,62 @@ test of the deduplication algorithm and all 256 VMX control bytes passed
 ASan/UBSan; the integrated regression source and full device build still
 require execution. The profile alone does not distinguish individual callers
 of shared_ptr release or every shuffle; no FPS gain is claimed.
+
+## Native sub_829321A0 audio filter
+
+The driving symbol profile showed 764 self samples in this function
+(5.83% of libmain, 2.43% of the 31,496 process samples), plus separately
+attributed helpers. It implements two independently enabled pairs of
+cascaded filters over 256 in-place samples. Keep the original coefficient
+update, guest calls, history sanitization, epilogue and no-filter path.
+Specialize only its 32 x eight-sample loop. The native kernel retains the
+original first-sample register schedule, subsequent identical instruction
+sequences, double FMA followed by float rounding, scalar FPSCR mode, all
+14 FP scratch results, sample access ordering and the final r10/r11 values.
+Cache private guest stack words locally and write only enabled history slots.
+No change to sampling rate, filter coefficients, audio or graphics quality.
+
+The generated source remains untouched in the repository. CMake produces a
+checked copy of gta4_recomp.74.cpp; the transform checks the complete reviewed
+function's length and FNV-1a fingerprint. A changed translation unit/function
+falls back to the original. Runtime `--gta4_native_audio_filter=false` disables
+the specialization, as does configuring with
+`-DLIBERTY_ANDROID_NATIVE_AUDIO_FILTER=OFF`. Unsafe stack/sample ranges,
+overlap, MMIO, alias boundaries and unexpected loop counts use the unchanged
+guest loop. Existing PGO profiles may need regeneration after source changes.
+
+Validation on x86-64 with Clang: 20,000 blocks (5,120,000 samples) compared
+against the exact unmodified generated loop (extracted from the reviewed
+source, comments removed only), with all four flag combinations, stable
+randomized coefficient/history values, signed zeros, and subnormal values.
+Complete guest memory and 14 scratch FP registers plus loop GPRs matched
+bit-for-bit. ASan/UBSan passed. Separate independent recurrence comparison
+also passed 20,000 blocks. Host-only benchmark with -O3 -march=native,
+100,000 blocks per mode including test state setup; checksums identical:
+
+| Mode | Original ms | Native ms |
+| --- | ---: | ---: |
+| A only | 470.744 | 223.550 |
+| B only | 470.913 | 227.227 |
+| A and B | 525.396 | 504.648 |
+
+These are one synthetic host run, not device measurements; mode distribution
+on the phone and ARM64 timing are unknown. Full runtime integration, unusual
+non-finite FP values/payloads, ARM64 FP control behavior and gameplay still
+require validation. No new FPS claim.
+
+Reproduce the direct comparison from repository root (requires the reviewed
+generated source):
+
+```sh
+mkdir -p /tmp/gta4-filter-test
+python3 glue/rexglue-sdk-main/gta4-recomp/tools/prepare_native_audio_filter.py \
+  glue/rexglue-sdk-main/gta4-recomp/generated/gta4_recomp.74.cpp \
+  --reference /tmp/gta4-filter-test/audio_filter_reference.inc
+clang++ -std=c++20 -O2 -ffp-contract=off -Wall -Wextra -Werror \
+  -fsanitize=address,undefined -I /tmp/gta4-filter-test \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_audio_filter_test.cpp \
+  -o /tmp/gta4-filter-test/test
+/tmp/gta4-filter-test/test
+```
