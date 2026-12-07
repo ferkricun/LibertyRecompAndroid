@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <cstring>
 #include <cstddef>
 #include <memory_resource>
 #include <mutex>
@@ -31,10 +32,32 @@ class NativeSnapshotResource final : public std::pmr::memory_resource {
   static constexpr size_t kAlignment = 16;
   static constexpr size_t kChunksPerBlock = 64;
   static constexpr size_t kMaximumClasses = 8;
+  static_assert(sizeof(void*) <= kAlignment);
+  // Only released chunks contain a link. The caller owns all bytes while
+  // allocated; memcpy avoids alignment, aliasing and object-lifetime issues.
+  struct FreeList {
+    void* head = nullptr;
+    bool empty() const { return head == nullptr; }
+    void push(void* chunk) {
+      std::memcpy(chunk, &head, sizeof(head));
+      head = chunk;
+    }
+    void* pop() {
+      void* chunk = head;
+      std::memcpy(&head, chunk, sizeof(head));
+      return chunk;
+    }
+    void adopt(FreeList& source) {
+      head = source.head;
+      source.head = nullptr;
+    }
+  };
   struct SizeClass {
     size_t size = 0;
-    std::vector<void*> local;     // Allocating thread only.
-    std::vector<void*> returned;  // Under mutex_.
+    FreeList local;     // Allocating thread only.
+    FreeList returned;  // Under mutex_.
+    std::byte* fresh = nullptr;  // Allocating thread only.
+    size_t fresh_count = 0;
   };
 
   static size_t Rounded(size_t bytes) { return (bytes + kAlignment - 1) & ~(kAlignment - 1); }
@@ -58,20 +81,24 @@ class NativeSnapshotResource final : public std::pmr::memory_resource {
       size_class->size = size;
       ++class_count_;  // Published to this thread; other threads look up under mutex_.
     }
-    if (size_class->local.empty()) {
+    if (size_class->local.empty() && !size_class->fresh_count) {
       std::lock_guard lock(mutex_);
-      size_class->local.swap(size_class->returned);
+      size_class->local.adopt(size_class->returned);
       if (size_class->local.empty()) {
+        if (blocks_.size() == blocks_.capacity())
+          blocks_.reserve(blocks_.size() ? blocks_.size() * 2 : 1);
         auto* block = static_cast<std::byte*>(
             ::operator new(size * kChunksPerBlock, std::align_val_t(kAlignment)));
         blocks_.push_back(block);
-        size_class->local.reserve(kChunksPerBlock);
-        for (size_t i = 0; i < kChunksPerBlock; ++i) size_class->local.push_back(block + i * size);
+        // Issue untouched chunks lazily, in the original descending order.
+        // Building links in a new slab would fault in its pages eagerly.
+        size_class->fresh = block;
+        size_class->fresh_count = kChunksPerBlock;
       }
     }
-    void* chunk = size_class->local.back();
-    size_class->local.pop_back();
-    return chunk;
+    if (size_class->fresh_count)
+      return size_class->fresh + --size_class->fresh_count * size;
+    return size_class->local.pop();
   }
 
   void do_deallocate(void* pointer, size_t bytes, size_t alignment) override {
@@ -83,7 +110,7 @@ class NativeSnapshotResource final : public std::pmr::memory_resource {
     std::lock_guard lock(mutex_);
     for (size_t i = 0; i < class_count_; ++i) {
       if (classes_[i].size == size) {
-        classes_[i].returned.push_back(pointer);
+        classes_[i].returned.push(pointer);
         return;
       }
     }

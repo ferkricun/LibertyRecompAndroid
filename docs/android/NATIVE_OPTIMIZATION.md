@@ -2365,3 +2365,36 @@ On native little-endian ARM64, compile the same test without the
 `neon_model` include path, run it, then run with the argument `bench`
 for seven alternating trials of 1,048,576 blocks per format. Do not compare
 shim benchmark timings to real NEON timings.
+
+ 
+## Default snapshot allocator: intrusive returned lists and lazy slab cursor
+
+Keep the original single allocating thread and mutex-protected returns.
+Replace the two pointer vectors per size class with intrusive LIFO lists
+stored only in released chunks. Adoption still happens under the same mutex
+when the private list and fresh slab are exhausted. New slabs are issued
+via a descending cursor, not initialized with links: this avoids touching
+cold pages before the caller needs them. The class limit, chunk size,
+alignment, oversized fallback, allocation order and optional atomic pool
+are unchanged. This removes free-list vector growth and pointer copies,
+not the actual snapshot payload copies in SnapshotCurrentVersion.
+
+Host isolated implementation test: GCC -O3 and Clang ASan/UBSan, each
+2,048,000 allocations, eight pooled classes, extra fallback class,
+overaligned requests, batch reuse and two concurrent deallocation threads.
+The initial linked-slab prototype was revised to avoid eager page touches.
+Seven alternating host trials of 512,000 allocations per mode (including
+test coordination overhead): median 7.579 -> 7.284 ms on the allocating
+thread and 53.590 -> 47.601 ms with two releasing threads. These synthetic
+numbers are not frame-time improvements. The tested local reproduction
+has the same allocator operations; the integrated Android build, truly
+overlapped producer/reclaimer stress, native measurements and game testing
+are still pending.
+
+```sh
+c++ -std=c++20 -O3 -pthread -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_snapshot_resource_test.cpp \
+  -o /tmp/native-snapshot-test && /tmp/native-snapshot-test
+/tmp/native-snapshot-test bench
+```
