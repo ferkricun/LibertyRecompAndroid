@@ -2963,3 +2963,63 @@ must keep the guest mapping stable during synchronous capture, as it
 already must during reads from the original local spans. Full compilation,
 device regression and performance measurement remain pending. No measured
 frame-time improvement is claimed.
+
+
+## Group LZX Huffman length bucketing for Clang
+
+The existing canonical table builder scans the code-length array in
+descending symbol order and branches on every byte. Under Clang, skip
+eight-byte groups of all-zero lengths and bucket every byte in the
+remaining groups, including zero and invalid lengths. The head array
+covers all 256 possible byte values; only buckets 1..16 are consumed.
+Ascending traversal order, direct packed/unpacked entries, indirect
+nodes, incomplete/oversubscribed return codes and table writes are
+unchanged. The additional head storage is 478 bytes. Bounded memcpy
+loads eight bytes only when eight remain. GCC retains the old builder:
+the grouped prototype regressed on dense trees with GCC. Existing
+Android fast-Huffman build switches remain available.
+
+Actual header regression: 16,000 full-table and return-code comparisons
+against the previous builder, including valid balanced/random deep trees,
+shuffled and clustered lengths, packed/unpacked mode, and malformed or
+empty length arrays. Clang 17 and GCC 14 -O3 -Wall -Wextra -Werror,
+and Clang ASan/UBSan with recovery disabled, passed. The actual header
+also compiled to AArch64 Android-target assembly with Clang 17 and
+minimal header declarations, with the hosted compilation emitting a
+64-bit load and zero test rather than a memcpy call. This was not a
+complete NDK build or ARM64 execution.
+
+Host Clang benchmark: 20,480 table builds per trial, median of seven
+alternating trials, identical checksums (milliseconds):
+
+| Alphabet / active symbols | Distribution | Previous / grouped |
+|---|---|---:|
+| 250 / 200 | shuffled | 13.540 / 12.850 |
+| 2576 / 320 | shuffled | 78.157 / 47.268 |
+| 2576 / 650 | shuffled | 143.653 / 58.957 |
+| 2576 / 1800 | shuffled | 218.404 / 106.508 |
+| 2576 / 320 | clustered | 36.217 / 20.553 |
+| 2576 / 2576 | clustered | 140.637 / 136.362 |
+| 2576 / 2 | clustered | 22.784 / 5.683 |
+| 250 / 2 | clustered | 5.351 / 3.499 |
+
+Rejected prototypes included direct-table fill specializations, a
+two-pass contiguous bucket array, per-symbol zero-group probes and
+ungrouped branchless bucketing (the latter regressed on clustered
+sparse trees). No full-decoder speedup, frame-time gain or device
+audio improvement is claimed. Real compressed assets, full Android
+integration and thermal performance remain pending.
+
+```sh
+clang -std=c11 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/system \
+  glue/rexglue-sdk-main/tests/regression/lzx_huffman_grouped_test.c \
+  -o /tmp/lzx-grouped && /tmp/lzx-grouped bench
+```
+
+The audio hotspot sub_82936CE0 was also source-audited: its two
+32-iteration, eight-sample loops perform cascaded scalar filters
+and repeatedly load the gain at object offset 60. Do not hoist this
+gain without a proven alias/lifetime guard or replace its double-FMA
+followed by float rounding with approximate arithmetic. No audio
+DSP change was published in this iteration.
