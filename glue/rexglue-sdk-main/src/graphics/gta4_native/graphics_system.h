@@ -47,6 +47,7 @@
 #include "native_constant_upload.h"
 #include "native_working_set.h"
 #include "native_immutable_bindings.h"
+#include "native_shared_allocation_memo.h"
 #include "native_texture_protection.h"
 #include "native_prepared_bindings.h"
 #include "native_image_reuse.h"
@@ -1442,6 +1443,7 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     // usually share them. Valid until the arena resets (identities restart).
     NativeSharedConstantSemanticKey last_shared_key{};
     uint64_t last_shared_identity = 0;
+    NativeSharedAllocationMemo<NativeUploadAllocation> last_shared_allocation;
   };
 
   enum class NativeUploadKind : uint8_t {

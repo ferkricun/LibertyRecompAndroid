@@ -9590,6 +9590,7 @@ bool Gta4NativeGraphicsSystem::EnsureFrameConstantArenaCapacity() {
     }
     DestroyNativeUploadBuffer(arena.storage);
     arena.storage = replacement;
+    arena.last_shared_allocation.Invalidate();
     arena.uploads.ResetStorage();
     // Reads from write-combined/uncached upload heaps can be very expensive.
     // Preserve full sequential writes if cached memory was unavailable.
@@ -9699,6 +9700,8 @@ bool Gta4NativeGraphicsSystem::ResetFrameConstantArena(uint32_t slot, uint64_t c
       !arena.immutable_bindings.CanReset()) {
     return false;
   }
+  // Drop the view before any reset can partially invalidate reservations.
+  arena.last_shared_allocation.Invalidate();
   const bool index_reset = unsubmitted ? arena.index.ResetUnsubmitted()
                                        : arena.index.ResetAfterCompletion(completed_submission);
   if (!index_reset || !arena.shared_versions.ResetGeneration() ||
@@ -23367,8 +23370,14 @@ bool Gta4NativeGraphicsSystem::BindCommonDrawState(
   if (shared_identity != &remembered_identity) {
     constant_arena.last_shared_key = shared_key;
     constant_arena.last_shared_identity = *shared_identity;
+    constant_arena.last_shared_allocation.Invalidate();
   }
-  if (!FindFrameConstantBuffer(NativeConstantBufferKind::kShared, *shared_identity,
+  // The immutable reservation remains valid until this slot resets. Reuse
+  // the already validated view only on a consecutive semantic-key hit.
+  const bool shared_allocation_hit = shared_identity == &remembered_identity &&
+      constant_arena.last_shared_allocation.TryGet(shared_constants_allocation);
+  if (!shared_allocation_hit &&
+      !FindFrameConstantBuffer(NativeConstantBufferKind::kShared, *shared_identity,
                                shared_constants_allocation)) {
     NativeSharedConstants shared_constants{};
     shared_constants.modern_effects = BuildModernEffectConstants(
@@ -23435,6 +23444,10 @@ bool Gta4NativeGraphicsSystem::BindCommonDrawState(
                                         shared_bytes, false, shared_constants_allocation)) {
       return false;
     }
+  }
+
+  if (!shared_allocation_hit) {
+    constant_arena.last_shared_allocation.Remember(shared_constants_allocation);
   }
 
   static const bool trace_glass_output = [] {

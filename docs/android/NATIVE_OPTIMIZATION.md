@@ -1583,3 +1583,37 @@ Two alternate queue protection hash-table layouts were also evaluated:
 a combined key/count entry layout and a simpler folded hash. Neither
 showed a consistent gain across eight synthetic retain/release workloads;
 the existing protection index is unchanged.
+
+
+## Reuse the last shared constant allocation
+
+BindCommonDrawState was 3.37% of the recorder-filtered CPU sample. Its
+existing semantic-key memo avoids a shared-version map lookup on
+consecutive identical keys, but still calls FindFrameConstantBuffer.
+Keep the last successfully resolved allocation alongside that memo:
+only reuse it on the existing semantic-key hit, otherwise perform the
+original lookup and upload. Invalidate on semantic-key change, successful
+slot reset and backing-storage replacement. Failed allocation/upload
+paths do not populate the memo. The storage is fixed while recording
+and the reservation is immutable until slot retirement. No new resource
+owners, synchronization, shader ABI or graphics quality changes. The
+existing gta4_native_shared_key_memo toggle also disables reuse.
+
+The actual small memo header and a standalone model of the old/new
+binding control flow passed 1,000,000 randomized comparisons with
+Clang ASan/UBSan (no recovery) and GCC. This includes key switches,
+reset with reused identities, memo disabled/re-enabled, failed upload
+and successful retry. In the synthetic repeated-key distribution,
+the index lookup count fell from 1,000,000 to 347,828; both paths
+performed 179,631 uploads and returned equal allocation metadata.
+This is an operation count, not a timing or a device FPS measurement.
+No full Android integration build or Vulkan execution was performed.
+The model uses standard hash maps and does not exercise the production
+arena index. Validate on the device before attributing a speedup.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_shared_allocation_memo_test.cpp \
+  -o /tmp/shared-allocation-memo-test && /tmp/shared-allocation-memo-test
+```
