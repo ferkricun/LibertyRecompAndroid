@@ -2062,3 +2062,41 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread \
 # Optional later A/B build, not the next baseline:
 LIBERTY_ANDROID_ATOMIC_SNAPSHOT_POOL=ON bash os/android/scripts/build_native_bundle.sh 2
 ```
+
+
+## Initialize immutable WMA/XMA VLC tables once
+
+Fresh 60-second 1000-Hz pursuit profile after the MDCT change:
+XMA decoder sin 84 samples (previous 1118), split_radix_permutation
+63 (previous 1106), build_table 850, and ff_mdct_init 24. These are
+separate gameplay captures, not a controlled A/B benchmark. The
+30-second DWARF capture attributes 0.26% inclusive CPU samples to
+PrepareXmaDecoderForStream versus 1.07% in the preceding capture.
+
+The pinned wmaprodec.c reconstructs seven global static VLC tables
+on every decode_init. All seven use fixed codebooks; every other
+reference reads the table during decoding. INIT_VLC_STATIC in vlc.h
+calls ff_init_vlc_sparse unconditionally, and bitstream.c rebuilds
+the static table. Move the exact seven calls into a static callback
+and call pthread_once from their original position. The one-time
+initialization is synchronized across all decoder instances; no
+mutable per-voice state, MDCT, sine table, output or lifecycle
+changes. This also prevents concurrent rebuilds of those tables.
+
+Android-only build-copy transformation, default ON under
+LIBERTY_ANDROID_XMA_VLC_ONCE. Independent of the reachable-MDCT
+option; both chain on the same audited original source blob.
+Fallback preserves the input on source drift or ambiguous anchors.
+No edits to the submodule. Actual transform tested with stubbed
+VLC builder, GCC and Clang UBSan: 80,000 concurrent decoder
+initializations (eight threads), exactly seven table builds,
+unchanged per-instance state and retained arguments; source drift,
+missing/duplicate anchor, unexpected call count and idempotence.
+Exact seven-call block verified against pinned upstream source.
+Full FFmpeg build, PCM equivalence and Android profiling pending.
+Do not claim measured FPS or total CPU savings from this change.
+
+```sh
+python3 glue/rexglue-sdk-main/tests/regression/xma_vlc_once_test.py
+CC=clang python3 glue/rexglue-sdk-main/tests/regression/xma_vlc_once_test.py
+```

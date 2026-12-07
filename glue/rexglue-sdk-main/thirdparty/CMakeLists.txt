@@ -691,18 +691,26 @@ endif()
 # libavcodec - FFmpeg codec library (depends on libavutil)
 set(_wmapro_source "${FFMPEG_DIR}/libavcodec/wmaprodec.c")
 if(ANDROID)
+    set(_wmapro_original "${_wmapro_source}")
     option(LIBERTY_ANDROID_XMA_REACHABLE_MDCT "Initialize only reachable raw XMA MDCT sizes" ON)
+    option(LIBERTY_ANDROID_XMA_VLC_ONCE "Initialize immutable WMA/XMA VLC tables once" ON)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_wmapro_original}")
     if(LIBERTY_ANDROID_XMA_REACHABLE_MDCT)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_wmapro_source}")
         include("${FFMPEG_OVERLAY_SRC_DIR}/prepare_xma_mdct.cmake")
-        liberty_prepare_xma_mdct_source("${_wmapro_source}"
+        liberty_prepare_xma_mdct_source("${_wmapro_original}"
             "${FFMPEG_OVERLAY_BUILD_DIR}/libavcodec/wmaprodec.c"
             "704c0a400aa512ac1bac2ad09aab580b4b86059d" _wmapro_source)
-        if(NOT _wmapro_source STREQUAL "${FFMPEG_DIR}/libavcodec/wmaprodec.c")
-            # The original source's quoted sibling headers must still resolve.
-            set_property(SOURCE "${_wmapro_source}" APPEND PROPERTY COMPILE_OPTIONS
-                "-iquote${FFMPEG_DIR}/libavcodec")
-        endif()
+    endif()
+    if(LIBERTY_ANDROID_XMA_VLC_ONCE)
+        include("${FFMPEG_OVERLAY_SRC_DIR}/prepare_xma_vlc.cmake")
+        liberty_prepare_xma_vlc_source("${_wmapro_original}" "${_wmapro_source}"
+            "${FFMPEG_OVERLAY_BUILD_DIR}/libavcodec/wmaprodec_once.c"
+            "704c0a400aa512ac1bac2ad09aab580b4b86059d" _wmapro_source)
+    endif()
+    if(NOT _wmapro_source STREQUAL _wmapro_original)
+        # The original source's quoted sibling headers must still resolve.
+        set_property(SOURCE "${_wmapro_source}" APPEND PROPERTY COMPILE_OPTIONS
+            "-iquote${FFMPEG_DIR}/libavcodec")
     endif()
 endif()
 add_library(libavcodec STATIC
