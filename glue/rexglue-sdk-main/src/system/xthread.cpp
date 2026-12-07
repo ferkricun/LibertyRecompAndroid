@@ -39,8 +39,10 @@
 #include <rex/vec128.h>
 #if REX_PLATFORM_ANDROID
 #include <android/log.h>
+#include <cerrno>
 #include <sys/resource.h>
 #include <unistd.h>
+#include "android_gta4_mixer_priority.h"
 #endif
 
 REXCVAR_DEFINE_BOOL(ignore_thread_priorities, true, "Kernel",
@@ -48,6 +50,12 @@ REXCVAR_DEFINE_BOOL(ignore_thread_priorities, true, "Kernel",
 
 REXCVAR_DEFINE_BOOL(ignore_thread_affinities, true, "Kernel",
                     "Ignores game-specified thread affinities");
+
+#if REX_PLATFORM_ANDROID
+REXCVAR_DEFINE_BOOL(gta4_android_guest_mixer_priority, false, "Audio",
+                    "Experimental: give the identified GTA IV guest mixer nice -10")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+#endif
 
 namespace rex::system {
 
@@ -118,6 +126,16 @@ XThread::~XThread() {
 thread_local XThread* current_xthread_tls_ = nullptr;
 
 namespace {
+
+#if REX_PLATFORM_ANDROID
+bool BoostGta4GuestMixer(KernelState* kernel, uint32_t entry, bool guest) {
+  if (!guest || entry != kGta4MixerEntry ||
+      REXCVAR_GET(ignore_thread_priorities) ||
+      !REXCVAR_GET(gta4_android_guest_mixer_priority)) return false;
+  const auto module = kernel->GetExecutableModule();
+  return module && IsAndroidGta4Mixer(module->title_id(), entry, guest);
+}
+#endif
 
 XThread* GetBoundCurrentXThread() {
   return current_xthread_tls_;
@@ -590,6 +608,20 @@ void XThread::Execute() {
   int exit_code = 0;
 
 #if REX_PLATFORM_ANDROID
+  // Apply the opt-in host scheduling policy only to the reviewed guest
+  // mixer. Existing host Audio Worker/XMA priorities do not reach it.
+  if (BoostGta4GuestMixer(kernel_state_, creation_params_.start_address, guest_thread_)) {
+    const pid_t tid = gettid();
+    errno = 0;
+    const int old_nice = getpriority(PRIO_PROCESS, tid);
+    const int query_error = errno;
+    const int desired = query_error ? kGta4MixerNice : AndroidGta4MixerNice(old_nice, true);
+    const int result = query_error || old_nice != desired ? setpriority(PRIO_PROCESS, tid, desired) : 0;
+    const int error = result ? errno : 0;
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "audio-priority guest-mixer tid=%d previous=%d query_errno=%d target=%d result=%d errno=%d",
+                        int(tid), old_nice, query_error, desired, result, error);
+  }
   // Identifies guest threads across runs (their names are object addresses):
   // the entry point and the first words of its context, where a title's own
   // thread wrapper keeps the real routine.
@@ -884,7 +916,9 @@ void XThread::SetPriority(int32_t increment) {
   // scheduler and time-critical guest threads (audio) competed equally with
   // the render threads on saturated big cores. Map the raw increment to nice.
   if (!REXCVAR_GET(ignore_thread_priorities) && thread_) {
-    const int nice_value = increment >= 15 ? -10 : increment > 0 ? -4 : increment < 0 ? 4 : 0;
+    const int requested = increment >= 15 ? -10 : increment > 0 ? -4 : increment < 0 ? 4 : 0;
+    const int nice_value = AndroidGta4MixerNice(requested,
+        BoostGta4GuestMixer(kernel_state_, creation_params_.start_address, guest_thread_));
     const pid_t tid = pid_t(thread_->system_id_native());
     const int result = setpriority(PRIO_PROCESS, tid, nice_value);
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "thread-priority %s tid=%d increment=%d nice=%d %s",
@@ -904,7 +938,9 @@ void XThread::SetAbsolutePriority(int32_t priority) {
   // Kernel priorities: 8 is a normal thread, 15 time-critical, 31 the top of
   // the real-time range.
   if (!REXCVAR_GET(ignore_thread_priorities) && thread_) {
-    const int nice_value = priority >= 15 ? -10 : priority > 8 ? -4 : priority < 8 ? 4 : 0;
+    const int requested = priority >= 15 ? -10 : priority > 8 ? -4 : priority < 8 ? 4 : 0;
+    const int nice_value = AndroidGta4MixerNice(requested,
+        BoostGta4GuestMixer(kernel_state_, creation_params_.start_address, guest_thread_));
     const pid_t tid = pid_t(thread_->system_id_native());
     const int result = setpriority(PRIO_PROCESS, tid, nice_value);
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
