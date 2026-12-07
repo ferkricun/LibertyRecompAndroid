@@ -6330,6 +6330,9 @@ void Gta4NativeGraphicsSystem::TraceModernShaderDraw(
 }
 
 void Gta4NativeGraphicsSystem::RenderWorkerMain() {
+#if REX_PLATFORM_ANDROID
+  pthread_setname_np(pthread_self(), "GtaWorker");
+#endif
   std::vector<std::pair<RenderPhase, uint32_t>> render_phase_stack;
   uint64_t startup_texture_lock_count = 0;
   bool startup_present_follows_texture_lock_flush = false;
@@ -7824,10 +7827,12 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
       (!command.shader_constant_delta.booleans_present && !state.booleans.initialized())) {
     return false;
   }
-  ConstantApplyResult vertex_result =
-      state.vertex_constants.Apply(command.shader_constant_delta.vertex_constants, content_hash, consume);
-  ConstantApplyResult pixel_result =
-      state.pixel_constants.Apply(command.shader_constant_delta.pixel_constants, content_hash, consume);
+  // Both banks were validated above before either can be mutated. This
+  // caller only needs status and changed bits, not additional version owners.
+  ConstantApplyOutcome vertex_result =
+      state.vertex_constants.ApplyPrevalidated(command.shader_constant_delta.vertex_constants, content_hash, consume);
+  ConstantApplyOutcome pixel_result =
+      state.pixel_constants.ApplyPrevalidated(command.shader_constant_delta.pixel_constants, content_hash, consume);
   AuthoritativeScalarState<std::array<uint32_t, 2>>::ApplyResult boolean_result{};
   if (command.shader_constant_delta.booleans_present) {
     boolean_result = state.booleans.Apply(command.shader_constant_delta.booleans);
@@ -7882,7 +7887,7 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
         if (!CaptureCompleteConstantSnapshot(snapshot_vertex, fallback)) {
           return false;
         }
-        vertex_result = state.vertex_constants.Apply(fallback, content_hash);
+        vertex_result = state.vertex_constants.ApplyStatusOnly(fallback, content_hash);
         if (!vertex_result) {
           return false;
         }
@@ -7892,7 +7897,7 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
         if (!CaptureCompleteConstantSnapshot(snapshot_pixel, fallback)) {
           return false;
         }
-        pixel_result = state.pixel_constants.Apply(fallback, content_hash);
+        pixel_result = state.pixel_constants.ApplyStatusOnly(fallback, content_hash);
         if (!pixel_result) {
           return false;
         }
@@ -7945,7 +7950,7 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
                                                    : state.pixel_constants.SnapshotCurrentVersion();
     const uint32_t vertex_booleans = state.booleans.value()[0];
     const uint32_t pixel_booleans = state.booleans.value()[1];
-    std::shared_ptr<const NativeShaderState> shader_state = last_shader_snapshot_;
+    const auto& shader_state = last_shader_snapshot_;
     if (!shader_state || shader_state->vertex_constants != vertex_constants ||
         shader_state->pixel_constants != pixel_constants ||
         shader_state->vertex_booleans != vertex_booleans || shader_state->pixel_booleans != pixel_booleans ||
@@ -7957,7 +7962,7 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
       fresh->vertex_booleans = vertex_booleans;
       fresh->pixel_booleans = pixel_booleans;
       fresh->versions = state.versions;
-      last_shader_snapshot_ = shader_state = std::move(fresh);
+      last_shader_snapshot_ = std::move(fresh);
     } else {
       ++shader_snapshot_reuses_;
     }
@@ -7992,7 +7997,7 @@ bool Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, 
           state.booleans.value()[1]);
       return false;
     }
-    command.shader_state = std::move(shader_state);
+    command.shader_state = shader_state;
   }
   return true;
 }

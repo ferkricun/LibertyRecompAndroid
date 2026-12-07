@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -177,6 +178,12 @@ struct ConstantApplyResult {
   explicit operator bool() const { return status == ConstantApplyStatus::kApplied; }
 };
 
+struct ConstantApplyOutcome {
+  ConstantApplyStatus status = ConstantApplyStatus::kApplied;
+  bool changed = false;
+  explicit operator bool() const { return status == ConstantApplyStatus::kApplied; }
+};
+
 // One instance is owned by the render worker for each device and shader
 // stage. Published versions retain only copied deltas. A contiguous host view
 // is reconstructed lazily on first consumer use and then memoized.
@@ -272,11 +279,28 @@ class AuthoritativeConstantState {
   template <typename HashCallback>
   ConstantApplyResult Apply(const ConstantPayloadDelta& delta, HashCallback&& hash_callback,
                             bool consume = false) {
+    const auto outcome = ApplyStatusOnly(delta, std::forward<HashCallback>(hash_callback), consume);
+    return {outcome.status, outcome.changed, current_};
+  }
+
+  template <typename HashCallback>
+  ConstantApplyOutcome ApplyStatusOnly(const ConstantPayloadDelta& delta, HashCallback&& hash_callback,
+                                       bool consume = false) {
     if (!ValidateConstantPayloadDelta(delta, canonical_.size())) {
-      return {ConstantApplyStatus::kInvalidDelta, false, current_};
+      return {ConstantApplyStatus::kInvalidDelta, false};
     }
+    return ApplyPrevalidated(delta, std::forward<HashCallback>(hash_callback), consume);
+  }
+
+  // Caller has validated this exact delta for byte_size(), before applying
+  // either bank. Only the worker owns and mutates the banks and command.
+  // The status-only result avoids retaining a version that the caller ignores.
+  template <typename HashCallback>
+  ConstantApplyOutcome ApplyPrevalidated(const ConstantPayloadDelta& delta, HashCallback&& hash_callback,
+                                         bool consume = false) {
+    assert(ValidateConstantPayloadDelta(delta, canonical_.size()));
     if (!initialized_ && !delta.complete_snapshot) {
-      return {ConstantApplyStatus::kNeedsCompleteSnapshot, false, current_};
+      return {ConstantApplyStatus::kNeedsCompleteSnapshot, false};
     }
     if (consume) {
       if (!CanIncrementStateVersion(version_)) {
@@ -288,7 +312,7 @@ class AuthoritativeConstantState {
                                                range.byte_count) == 0;
         }
         return {unchanged ? ConstantApplyStatus::kApplied : ConstantApplyStatus::kVersionSpaceExhausted,
-                false, current_};
+                false};
       }
       bool changed = !initialized_;
       for (const ConstantDeltaRange& range : delta.ranges) {
@@ -298,7 +322,7 @@ class AuthoritativeConstantState {
         changed = true;
         std::memcpy(destination, source, range.byte_count);
       }
-      if (!changed) return {ConstantApplyStatus::kApplied, false, current_};
+      if (!changed) return {ConstantApplyStatus::kApplied, false};
       IncrementStateVersion(version_);
       initialized_ = true;
       auto next = MakeConstantStateVersion();
@@ -309,7 +333,7 @@ class AuthoritativeConstantState {
       // canonical bank right away (SnapshotCurrentVersion), while it is current.
       next->delta.complete_snapshot = true;
       current_ = std::move(next);
-      return {ConstantApplyStatus::kApplied, true, current_};
+      return {ConstantApplyStatus::kApplied, true};
     }
 
     ConstantPayloadDelta changed_delta;
@@ -328,10 +352,10 @@ class AuthoritativeConstantState {
     }
 
     if (initialized_ && changed_delta.empty()) {
-      return {ConstantApplyStatus::kApplied, false, current_};
+      return {ConstantApplyStatus::kApplied, false};
     }
     if (!CanIncrementStateVersion(version_)) {
-      return {ConstantApplyStatus::kVersionSpaceExhausted, false, current_};
+      return {ConstantApplyStatus::kVersionSpaceExhausted, false};
     }
     for (const ConstantDeltaRange& range : changed_delta.ranges) {
       std::memcpy(canonical_.data() + range.destination_offset,
@@ -355,7 +379,7 @@ class AuthoritativeConstantState {
       changed_delta.complete_snapshot = true;
     } else if (current_ && current_->deferred_ancestor_count >= kMaximumDeferredAncestors) {
       if (!CaptureCompleteConstantSnapshot(canonical_, changed_delta)) {
-        return {ConstantApplyStatus::kInvalidDelta, false, current_};
+        return {ConstantApplyStatus::kInvalidDelta, false};
       }
     }
     next->delta = std::move(changed_delta);
@@ -364,7 +388,7 @@ class AuthoritativeConstantState {
       next->deferred_ancestor_count = current_ ? (current_->materialized ? 1 : current_->deferred_ancestor_count + 1) : 0;
     }
     current_ = std::move(next);
-    return {ConstantApplyStatus::kApplied, true, current_};
+    return {ConstantApplyStatus::kApplied, true};
   }
 
   // The caller must retain the version for the whole use of this view. Draw

@@ -5,6 +5,9 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#if defined(__ANDROID__)
+#include <pthread.h>
+#endif
 
 namespace rex::graphics::gta4_native {
 
@@ -37,6 +40,9 @@ class NativeDeferredReleaser {
 
  private:
   void Run() {
+#if defined(__ANDROID__)
+    pthread_setname_np(pthread_self(), "GtaConstFree");
+#endif
     std::unique_lock lock(mutex_);
     for (;;) {
       condition_.wait(lock, [this] { return stopping_ || !pending_.empty(); });

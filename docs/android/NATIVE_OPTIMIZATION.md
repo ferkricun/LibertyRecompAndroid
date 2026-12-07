@@ -1411,3 +1411,45 @@ passed 100,000 whole-window comparisons with ASan/UBSan but was slower
 on two synthetic short-match distributions on the host (median 133.60
 to 148.51 ms and 129.83 to 147.60 ms). It was not committed. No claim is
 made about ARM64 performance of that rejected variant.
+
+
+## Hot driving and thread-resolved constant application
+
+The supplied hot capture lasted 61.57 s: busiest title thread 78.6%,
+GtaRecorder 53.4%, main title thread 50.8%, busiest SDLThread 40.4%.
+200,216 minor faults (180,206 on the busiest title thread), four major
+faults, no direct reclaim or allocation stalls in the sampled system
+counters. SurfaceFlinger presentation timestamps were unavailable, so
+no hot FPS conclusion is possible. These counters are not a matched
+A/B benchmark or proof of thermal throttling.
+
+The separate SDLThread sample (21,893 samples) aggregates same-named
+threads; release_shared 13.58%, ApplyPendingStateCommands 2.44%,
+ValidateConstantPayloadDelta 1.93%. GtaRecorder (14,893 samples):
+RecordNativeFrame 5.66%, PrepareFrameTextures 4.72%, BindCommonDrawState
+3.37%, vertex-cache reorder 2.82%. Self samples only.
+
+ApplyShaderConstantDelta prevalidates both deltas before either is
+mutated. Previously Apply repeated those validations and returned two
+owning shared_ptrs which the renderer never reads. Keep the existing
+owning Apply API for other callers, expose a status-only path, and use
+the prevalidated path only after the paired validation. Debug assertions
+still check that contract. Preserve version publication, hashes, invalid
+input handling and diagnostics fallback. On a shader snapshot cache miss
+avoid retaining an old snapshot only to replace it immediately. The
+command still receives its own strong reference. No change in GPU
+ownership or draw order.
+
+The exact revised Apply method body was tested in an isolated host
+fixture with reconstructed supporting types and a standard make_shared
+allocator (not the full renderer's snapshot pool). Its length and FNV
+fingerprint were checked against the published source. 100,000
+status/owning API comparisons passed with GCC and Clang ASan/UBSan,
+including no changes, invalid deltas, deferred ancestry and exhausted
+version stamps. Reference counts confirm one fewer returned owner per
+bank. The checked-in test includes the actual header; full-header and
+Android integration builds remain pending. No measured device speedup.
+
+Android names GtaWorker, GtaCmdRetire and GtaConstFree distinguish the
+render worker and background retirement threads from SDLThread. Future
+profiles can filter each name separately. GtaRecorder remains unchanged.

@@ -14,6 +14,9 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#if defined(__ANDROID__)
+#include <pthread.h>
+#endif
 
 namespace rex::graphics::gta4_native {
 // Retain only the bounded allocation; a large allocation stays with the old
@@ -349,6 +352,9 @@ class NativeCommandRetirer {
 
  private:
   void Run() {
+#if defined(__ANDROID__)
+    pthread_setname_np(pthread_self(), "GtaCmdRetire");
+#endif
     std::unique_lock lock(mutex_);
     for (;;) {
       condition_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
