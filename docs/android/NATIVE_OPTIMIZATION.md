@@ -3292,3 +3292,47 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_frame_command_view_test.cpp \
   -o /tmp/native-frame-command-view && /tmp/native-frame-command-view bench
 ```
+
+
+## Sparse publication of renderer diagnostic sites
+
+The Android pipeline report ran on the worker every 120 frames after
+waiting for the recorder and before handing off the next frame. Four
+source-site/reason arrays required 149632 atomic loads per report even
+after the earlier nonzero-exchange optimization. Keep the same counters
+and log formats, but publish a pending bit on each zero-to-one increment.
+The single report consumer scans 2338 bitmap words and exchanges only
+marked counters. The source-site increments retain their relaxed counter
+RMW; first publication uses release and consumption uses acquire. A mark
+racing a report can move a count into the next window, as with the old
+concurrent report, and a stale mark can produce an empty exchange. After
+writers stop, a final drain retains all counts (modulo the original
+32-bit overflow). The bitmap adds 18704 bytes across the four tables.
+No GPU calls, barriers, lock policy or audio scheduling are changed.
+
+Standalone helper validation: 2000 exact differential report windows
+including a partial final word and 1600000 concurrent increments across
+four writers, compared per site. Clang and GCC -O3 -Wall -Wextra -Werror
+and Clang ASan/UBSan passed. Host benchmark: seven alternating trials,
+256 windows with 8192 increments per window (65536 for the dense case),
+65536-slot table, identical checksums, median milliseconds:
+
+| Potential active sites | Clang previous/new | GCC previous/new |
+|---:|---:|---:|
+| 16 | 41.134 / 23.812 | 40.174 / 18.820 |
+| 128 | 32.703 / 20.450 | 31.132 / 17.761 |
+| 4096 | 15.717 / 13.805 | 19.423 / 13.103 |
+| 65536 (dense) | 87.097 / 116.756 | 98.709 / 120.253 |
+
+Dense traffic regresses; the actual source-line arrays only have a small
+number of static increment sites, while split reasons have bounded
+possible values. This measures counter bookkeeping plus drains, not a
+frame or the whole report. Android integration, ARM64 memory ordering
+execution, and any effect on periodic frame drops remain unverified.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_sparse_site_counters_test.cpp \
+  -o /tmp/native-sparse-sites && /tmp/native-sparse-sites bench
+```
