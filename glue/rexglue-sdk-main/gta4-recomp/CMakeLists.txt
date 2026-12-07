@@ -423,6 +423,54 @@ elseif(ANDROID)
         endif()
     endif()
 
+    # Chain the reverb transform after the filter and compressor on TU 74.
+    # The planes transform uses a separate TU. Each can be disabled separately.
+    option(LIBERTY_ANDROID_NATIVE_REVERB "Native sub_82935BD0 hot math" ON)
+    option(LIBERTY_ANDROID_NATIVE_PLANES "Native sub_822A22C0 plane batch" ON)
+    if(LIBERTY_ANDROID_NATIVE_REVERB OR LIBERTY_ANDROID_NATIVE_PLANES)
+        find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+        set(_hot_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/prepare_native_hot_math.py")
+        foreach(_hot_mode IN ITEMS reverb planes)
+            if(_hot_mode STREQUAL "reverb")
+                if(NOT LIBERTY_ANDROID_NATIVE_REVERB)
+                    continue()
+                endif()
+                set(_hot_name "gta4_recomp.74.cpp")
+                set(_hot_source "${CMAKE_CURRENT_SOURCE_DIR}/generated/${_hot_name}")
+                foreach(_previous IN ITEMS _filter_optimized _peak_optimized)
+                    if(DEFINED ${_previous})
+                        list(FIND GENERATED_SOURCES "${${_previous}}" _previous_index)
+                        if(_previous_index GREATER_EQUAL 0)
+                            set(_hot_source "${${_previous}}")
+                        endif()
+                    endif()
+                endforeach()
+            else()
+                if(NOT LIBERTY_ANDROID_NATIVE_PLANES)
+                    continue()
+                endif()
+                set(_hot_name "gta4_recomp.13.cpp")
+                set(_hot_source "${CMAKE_CURRENT_SOURCE_DIR}/generated/${_hot_name}")
+            endif()
+            list(FIND GENERATED_SOURCES "${_hot_source}" _hot_index)
+            if(_hot_index GREATER_EQUAL 0)
+                set(_hot_output "${CMAKE_CURRENT_BINARY_DIR}/native_hot_${_hot_mode}/${_hot_name}")
+                add_custom_command(OUTPUT "${_hot_output}"
+                    COMMAND "${CMAKE_COMMAND}" -E make_directory
+                            "${CMAKE_CURRENT_BINARY_DIR}/native_hot_${_hot_mode}"
+                    COMMAND "${Python3_EXECUTABLE}" "${_hot_tool}" "${_hot_source}"
+                            --output "${_hot_output}" --mode "${_hot_mode}"
+                    DEPENDS "${_hot_source}" "${_hot_tool}"
+                    COMMENT "Preparing guarded native GTA IV ${_hot_mode} loop"
+                    VERBATIM)
+                list(REMOVE_ITEM GENERATED_SOURCES "${_hot_source}")
+                list(APPEND GENERATED_SOURCES "${_hot_output}")
+            else()
+                message(WARNING "Native ${_hot_mode} unavailable: generated TU moved")
+            endif()
+        endforeach()
+    endif()
+
     add_library(LibertyRecomp SHARED
         ${GTA4_ANDROID_SOURCES}
         src/android/android_platform_stubs.cpp

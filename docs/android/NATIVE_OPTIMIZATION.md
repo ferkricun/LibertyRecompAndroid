@@ -1190,3 +1190,56 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_copy_prefix_test.cpp \
   -o /tmp/native-copy-prefix-test && /tmp/native-copy-prefix-test
 ```
+
+## Native reverb and geometry hot math
+
+Older driving PGO counts (not timings): sub_82935BD0 1,241,985,570;
+sub_822A22C0 440,658,532. The reverb inner loop computes four independent
+four-lane dot products and advances circular-buffer indices. The pinned
+SIMDe submodule 71fd833d9666141edcd1d3c109a80e228303d8d7 implements the
+A64 dot as vmulq_f32 and vaddvq_f32. Batch the same four reductions using
+three FADDP vector instructions, preserve all four splatted result
+registers, the sum, subsequent permutes, stores and FP mode. Do not
+change gain, feedback, delay lengths or the original floating point
+multiply/add schedule. A64-only with the same SIMDe backend; otherwise
+use original dot code. The two ring quotients now avoid hardware division
+when the unsigned numerator is below the divisor or wraps once; any
+other quotient uses the original division and zero behavior. The
+original trap, multiplication, subtraction and guest store are retained.
+
+sub_822A22C0 queries planes stored in 256-byte records (224 bytes of plane
+data, 14 maximum before metadata). Batch four consecutive plane tests
+with NEON using the same byte reversal, product mask, pairwise reduction,
+subtraction and ordered comparison. Skip a batch only when none of its
+planes satisfies the original greater-than condition, never skip the
+last plane, and keep the original early-exit loop for all hits and
+ineligible addresses/counts. This reads ahead up to four planes within the
+declared normal virtual RAM record; it assumes the query's plane array
+is stable, as the original query does. It does not reduce plane counts,
+alter thresholds, or remove geometry. Batching can be less beneficial
+if early hits are common.
+
+Both changes operate on generated build copies with checked whole-function
+fingerprints and independently selectable CMake options:
+LIBERTY_ANDROID_NATIVE_REVERB and LIBERTY_ANDROID_NATIVE_PLANES. The reverb
+transformation chains after the existing filter and peak transformations
+of TU 74. The tracked original generated files are not modified.
+
+Actual standalone helper and test compiled and ran on x86-64:
+1,000,000 random unsigned quotient comparisons plus all small offsets
+up to three ring lengths and edge cases; address guard tests; strict
+ASan/UBSan passed. Clang 17 cross-compiled the actual helper for freestanding
+AArch64 and its assembly was inspected: four FMUL, three FADDP for
+FourDot4, and paired loads, endian reversal, FADDP and vector compare for
+FourPlanesAllPass. No UDIV on the two common quotient cases. No ARM64
+execution environment or full Android SDK build was available here.
+The checked-in regression has 100,000 ARM64 differential cases, but
+those have not been run. No measured device speedup is claimed.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/gta4-recomp/src \
+  glue/rexglue-sdk-main/tests/regression/native_hot_math_test.cpp \
+  -o /tmp/native-hot-math-test && /tmp/native-hot-math-test
+```
+On an ARM64 host the same test also executes the NEON comparisons.
