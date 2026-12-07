@@ -9,6 +9,7 @@
 #include "native_pipeline_stats.h"
 #include "native_command_bytes.h"
 #include "native_owned_commands.h"
+#include "native_immutable_snapshot.h"
 #include "native_snapshot_resource.h"
 
 #include <array>
@@ -2195,7 +2196,8 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   uint64_t pipeline_present_wait_ticks_ = 0;
   uint32_t pipeline_report_frames_ = 0;
   std::array<uint32_t, 64> pipeline_sync_type_counts_{};
-  std::unordered_map<uint32_t, EnvironmentalDataV2> recording_environmental_data_by_device_;
+  using EnvironmentalSnapshot = NativeImmutableSnapshot<EnvironmentalDataV2>;
+  std::unordered_map<uint32_t, EnvironmentalSnapshot> recording_environmental_data_by_device_;
   NativeCommandRetirer<NativeCommand> command_retirer_{native_command_pool_};
   NativeDeferredReleaser<ConstantStateVersion> constant_releaser_;
   bool ResetImmutableBindings(NativeFrameConstantArena& arena);
@@ -2206,8 +2208,7 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   std::unordered_set<uint64_t> frame_texture_protection_;
   const NativeCommand* active_worker_command_ = nullptr;
   NativeLightingLineageLedger semantic_light_setup_lineage_;
-  std::unordered_map<uint32_t, EnvironmentalDataV2> environmental_data_by_device_;
-  std::unordered_map<uint32_t, uint64_t> environmental_data_hash_by_device_;
+  std::unordered_map<uint32_t, EnvironmentalSnapshot> environmental_data_by_device_;
   NativeLastDeviceMap<NativeDeviceConstantState> device_constant_states_;
   std::vector<uint8_t> shader_cache_data_;
   std::vector<std::unique_ptr<NativeShader>> shader_resources_;
