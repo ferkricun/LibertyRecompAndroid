@@ -904,3 +904,58 @@ cc -std=c11 -O2 -fsanitize=address,undefined \
   glue/rexglue-sdk-main/tests/regression/lzx_match_copy_test.c \
   -o /tmp/lzx_match_copy_test && /tmp/lzx_match_copy_test
 ```
+
+## Post-PGO: guest spinlock contention and command pool capacity
+
+Device log from the PGO test on the Z Flip 6: the GPU ceiling reached 231 MHz
+and the two faster CPU groups reached 844.8/902.4 MHz; thermal headroom reached
+0.99. The spinlock diagnostics reached 275,744 retry rounds in five seconds
+for the worker starting at 82849940 (context callback 82902728) and the other
+thread starts at 821909D0. These are retry rounds, not CPU time or proof of a
+specific lock owner. SDL reported a peak 906/1879 silence blocks in a reported
+window; this is guest starvation, not a hardware underrun. No presented-frame
+capture or matched baseline establishes the FPS gain from PGO.
+
+The original guest spinlock slow path attempted CAS even after observing a
+held word. Use a read-before-CAS path and batch diagnostic increments every
+64 retries and on successful acquisition. Preserve the owner word, acquire
+CAS, release store, IRQL transitions and initial spin budget. After the
+original spin budget and eight scheduler yields on a held lock, Android
+requests a 25 microsecond host sleep; it can oversleep under scheduling
+pressure. The fallback is bounded in requested duration, not a lock timeout
+or fairness guarantee. Set --kernel_spinlock_backoff_us=0 to disable sleeping
+without removing read-before-CAS. Non-Android defaults to zero. Validate
+missions, streaming, audio, save/load and pause/resume, as well as frametime
+and thermal behavior, before making claims about sustained performance.
+
+Command-pool pointer arrays now reserve capacity for all slots before
+publishing another slab (geometric growth). Either array may become the
+shared retirement array after swap, so this prevents allocation under the
+retirement mutex and avoids publishing a slab before pointer reservation
+succeeds. The memory_resource allocation contract now describes the full
+Slot instead of only T; the prior object-size mismatch was exposed by
+UBSan on a standalone pool test. RecycleInPlace's intended 1024-byte
+per-buffer retention limit now actually drops larger capacities, rather
+than assigning an empty initializer list (which may preserve capacity).
+This can trade reallocation of unusually large buffers for lower retained
+memory. No resource lifetime, graphics settings, simulation or audio format
+changes.
+
+Standalone tests (host, C++20, no Android runtime):
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread \
+  -I glue/rexglue-sdk-main/src/kernel/xboxkrnl \
+  glue/rexglue-sdk-main/tests/regression/guest_spinlock_wait_test.cpp -o /tmp/spin-test
+/tmp/spin-test
+c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_command_pool_capacity_test.cpp -o /tmp/pool-test
+/tmp/pool-test
+```
+The isolated spin helper and a local reconstruction of the relevant pool class
+passed host tests and ASan/UBSan (strict recovery disabled after the allocation
+size fix). Full source-tree builds, actual Android scheduling and device
+benchmarks have not been executed. Re-run both regressions against the
+repository headers. The previous profile identity is tied to the previous
+commit; do not bypass the PGO identity check. Use an ordinary build for the
+next development iteration or record a new matching profile.

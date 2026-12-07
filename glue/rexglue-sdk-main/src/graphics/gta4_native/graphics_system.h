@@ -490,10 +490,7 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     void RecycleInPlace() {
       constexpr size_t kKeptBytes = 1024;
       const auto keep = [](auto& buffer) {
-        auto kept = std::move(buffer);
-        kept.clear();
-        if (kept.capacity() * sizeof(kept[0]) > kKeptBytes) kept = {};
-        return kept;
+        return KeepSmallCommandBuffer(buffer, kKeptBytes);
       };
       auto vertex_ranges = keep(shader_constant_delta.vertex_constants.ranges);
       auto vertex_payload = keep(shader_constant_delta.vertex_constants.payload);

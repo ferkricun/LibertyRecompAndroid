@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <condition_variable>
@@ -15,6 +16,17 @@
 #include <vector>
 
 namespace rex::graphics::gta4_native {
+// Retain only the bounded allocation; a large allocation stays with the old
+// command and is released by its destructor. Vector assignment from {} does
+// not guarantee releasing capacity.
+template <typename Buffer>
+Buffer KeepSmallCommandBuffer(Buffer& buffer, size_t max_bytes) {
+  if (buffer.capacity() > max_bytes / sizeof(typename Buffer::value_type)) return {};
+  Buffer kept = std::move(buffer);
+  kept.clear();
+  return kept;
+}
+
 // Commands keep stable addresses, with only owning handles crossing queues.
 // A fixed-size slab free list avoids libc++'s ad-hoc allocation list: small
 // largest_required_pool_block settings on affected runtimes route command-sized
@@ -36,7 +48,7 @@ class NativeCommandPool {
     void operator()(T* value) const noexcept {
       if (!value) return;
       std::destroy_at(value);
-      resource->deallocate(value, sizeof(T), alignof(T));
+      resource->deallocate(value, sizeof(Slot), alignof(Slot));
     }
   };
   using Owner = std::unique_ptr<T, Deleter>;
@@ -50,7 +62,10 @@ class NativeCommandPool {
 
   template <typename... Args>
   Owner Make(Args&&... args) {
-    void* storage = resource_.allocate(sizeof(T), alignof(T));
+    // The allocation is a whole Slot, including its bookkeeping. Exposing
+    // only sizeof(T) to the memory_resource allocator violates object-size
+    // instrumentation when accessing Slot members after allocation.
+    void* storage = resource_.allocate(sizeof(Slot), alignof(Slot));
     auto* slot = static_cast<Slot*>(storage);
     if (slot->constructed) {
       // Ordered after the retiring thread's writes by the free-list mutex.
@@ -60,10 +75,10 @@ class NativeCommandPool {
       std::destroy_at(recycled);
     }
     try {
-      T* value = std::construct_at(static_cast<T*>(storage), std::forward<Args>(args)...);
+      T* value = std::construct_at(reinterpret_cast<T*>(slot->storage), std::forward<Args>(args)...);
       return Owner(value, Deleter{&resource_});
     } catch (...) {
-      resource_.deallocate(storage, sizeof(T), alignof(T));
+      resource_.deallocate(storage, sizeof(Slot), alignof(Slot));
       throw;
     }
   }
@@ -148,7 +163,7 @@ class NativeCommandPool {
     }
    private:
     void* do_allocate(size_t bytes, size_t alignment) override {
-      if (bytes != sizeof(T) || alignment != alignof(T)) throw std::bad_alloc();
+      if (bytes != sizeof(Slot) || alignment != alignof(Slot)) throw std::bad_alloc();
       // Allocation is single-threaded (the producer holds its capture mutex),
       // while slots return from the retirement thread. The allocator swaps out
       // the whole shared free array under one lock and pops from a private
@@ -158,12 +173,22 @@ class NativeCommandPool {
       if (local_.empty()) {
         std::lock_guard lock(mutex_);
         if (free_.empty()) {
+          // Either pointer array can become the shared retirement array after
+          // swap. Reserve for every slot before publishing the new slab, so
+          // retirement and deallocation cannot grow it under the pool mutex.
+          const size_t required = (slab_count_ + 1) * kSlotsPerSlab;
+          const auto reserve = [required](auto& slots) {
+            if (slots.capacity() < required) {
+              slots.reserve(std::max(required, slots.capacity() + slots.capacity() / 2));
+            }
+          };
+          reserve(local_);
+          reserve(free_);
           // Nothing changes until allocation succeeds. Empty storage is not a T.
           Slab* slab = new Slab;
           slab->next = slabs_;
           slabs_ = slab;
           ++slab_count_;
-          free_.reserve(free_.size() + kSlotsPerSlab);
           for (Slot& slot : slab->slots) free_.push_back(&slot);
         }
         local_.swap(free_);
@@ -180,10 +205,10 @@ class NativeCommandPool {
         for (size_t offset = 0; offset < sizeof(Slot); offset += 64)
           __builtin_prefetch(next + offset, 1);
       }
-      return static_cast<void*>(slot->storage);
+      return static_cast<void*>(slot);
     }
     void do_deallocate(void* value, size_t bytes, size_t alignment) override {
-      assert(bytes == sizeof(T) && alignment == alignof(T));
+      assert(bytes == sizeof(Slot) && alignment == alignof(Slot));
       (void)bytes;
       (void)alignment;
       // storage is the first member; retiring a slot requires no owner search.

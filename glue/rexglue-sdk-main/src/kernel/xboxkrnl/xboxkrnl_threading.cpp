@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(__ANDROID__) || defined(__linux__)
@@ -46,9 +47,20 @@
 #include <rex/thread/atomic.h>
 #include <rex/thread/mutex.h>
 
+#include "guest_spinlock_wait.h"
+
 REXCVAR_DEFINE_UINT32(kernel_spinlock_spins, 64, "Kernel",
                       "Rounds a contended guest spinlock waits on the CPU (watching the lock "
                       "word) before it starts giving up its time slice; 0 yields at once");
+
+#if defined(__ANDROID__)
+constexpr uint32_t kDefaultGuestSpinlockBackoffUs = 25;
+#else
+constexpr uint32_t kDefaultGuestSpinlockBackoffUs = 0;
+#endif
+REXCVAR_DEFINE_UINT32(kernel_spinlock_backoff_us, kDefaultGuestSpinlockBackoffUs, "Kernel",
+                      "Requested host sleep after eight scheduler yields on a still-held guest "
+                      "spinlock; 0 disables sleep, values above 100 are clamped");
 
 namespace rex::kernel::xboxkrnl {
 using namespace rex::system;
@@ -1054,32 +1066,28 @@ uint32_t xeKeKfAcquireSpinLock(PPCContext* ctx, X_KSPINLOCK* lock, bool change_i
   uint32_t old_irql = change_irql ? xeKfRaiseIrql(ctx, IRQL_DISPATCH) : 0;
   uint32_t pcr_addr = static_cast<uint32_t>(ctx->r13.u64);
   const uint32_t self = rex::byte_swap(pcr_addr);
-  assert_true(lock->prcb_of_owner.value != self);  // self-deadlock detection
+  assert_true(__atomic_load_n(&lock->prcb_of_owner.value, __ATOMIC_RELAXED) != self);
   if (rex::thread::atomic_cas(0u, self, &lock->prcb_of_owner.value)) return old_irql;
-  // Guest spinlocks guard a few dozen instructions, and the owner runs on
-  // another core: watching the lock word for a while usually gets it without
-  // a trip through the scheduler (sched_yield costs microseconds and can hand
-  // the core to an unrelated thread). Past the budget the owner was most
-  // likely preempted, so give the core up as before.
+  // Leave short waits and the uncontended path alone. Under contention,
+  // avoid exclusive writes to an occupied word; after the original spin
+  // budget and repeated yields, briefly give Android's owner time to run.
   YieldCounter& counter = CurrentYieldCounter();
-  uint32_t rounds = 0;
   const uint32_t spin_rounds = REXCVAR_GET(kernel_spinlock_spins);
-  do {
-    counter.spins.fetch_add(1, std::memory_order_relaxed);
-    if (rounds < spin_rounds) {
-      ++rounds;
-      for (int i = 0; i < 32 && __atomic_load_n(&lock->prcb_of_owner.value, __ATOMIC_RELAXED);
-           ++i) {
+  const uint32_t backoff_us = std::min<uint32_t>(REXCVAR_GET(kernel_spinlock_backoff_us), 100u);
+  detail::WaitForGuestSpinlock(
+      spin_rounds, backoff_us != 0,
+      [&] { return __atomic_load_n(&lock->prcb_of_owner.value, __ATOMIC_RELAXED) != 0; },
+      [&] { return rex::thread::atomic_cas(0u, self, &lock->prcb_of_owner.value); },
+      [] {
 #if defined(__aarch64__)
         __asm__ __volatile__("yield");
 #elif defined(__x86_64__) || defined(_M_X64)
         __builtin_ia32_pause();
 #endif
-      }
-    } else {
-      rex::thread::MaybeYield();
-    }
-  } while (!rex::thread::atomic_cas(0u, self, &lock->prcb_of_owner.value));
+      },
+      [] { rex::thread::MaybeYield(); },
+      [backoff_us] { std::this_thread::sleep_for(std::chrono::microseconds(backoff_us)); },
+      [&](uint32_t count) { counter.spins.fetch_add(count, std::memory_order_relaxed); });
   return old_irql;
 }
 
