@@ -19,6 +19,7 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include "native_vertex_cache_scratch.h"
 #if defined(__ANDROID__)
 #include <sys/resource.h>
 #endif
@@ -64,34 +65,44 @@ inline float VertexScore(int cache_position, uint32_t remaining) {
 // Returns false (out untouched) when the range is too sparse to index densely.
 template <typename Index>
 bool OptimizeTriangleListForVertexCache(const Index* indices, uint32_t triangle_count,
-                                        Index* out) {
+                                        Index* out, NativeVertexCacheScratch& scratch) {
   using namespace vertex_cache_detail;
+  if (!triangle_count || triangle_count > UINT32_MAX / 3) return false;
   const uint32_t index_count = triangle_count * 3;
-  if (!triangle_count) return false;
   Index minimum = indices[0], maximum = indices[0];
   for (uint32_t i = 1; i < index_count; ++i) {
     minimum = std::min(minimum, indices[i]);
     maximum = std::max(maximum, indices[i]);
   }
-  const uint32_t vertex_count = uint32_t(maximum - minimum) + 1;
-  if (vertex_count > index_count * 4 + 1024) return false;
+  const uint64_t vertex_count_wide = uint64_t(maximum) - uint64_t(minimum) + 1;
+  if (vertex_count_wide >= UINT32_MAX ||
+      vertex_count_wide > uint64_t(index_count) * 4 + 1024) return false;
+  const uint32_t vertex_count = uint32_t(vertex_count_wide);
 
-  std::vector<uint32_t> triangle_offsets(vertex_count + 1, 0);  // CSR adjacency
+  // Reuse private scratch across jobs. Every live element is reset or
+  // overwritten, and the CSR fill cursor can share the remaining-count array.
+  auto& triangle_offsets = scratch.triangle_offsets;
+  triangle_offsets.assign(vertex_count + 1, 0);
   for (uint32_t i = 0; i < index_count; ++i) ++triangle_offsets[indices[i] - minimum + 1];
   for (uint32_t v = 0; v < vertex_count; ++v) triangle_offsets[v + 1] += triangle_offsets[v];
-  std::vector<uint32_t> adjacency(index_count);
-  {
-    std::vector<uint32_t> fill(triangle_offsets.begin(), triangle_offsets.end() - 1);
-    for (uint32_t i = 0; i < index_count; ++i) adjacency[fill[indices[i] - minimum]++] = i / 3;
-  }
-  std::vector<uint32_t> remaining(vertex_count);
+  auto& adjacency = scratch.adjacency;
+  adjacency.resize(index_count);
+  auto& remaining = scratch.remaining;
+  remaining.resize(vertex_count);
+  std::copy_n(triangle_offsets.begin(), vertex_count, remaining.begin());
+  for (uint32_t i = 0; i < index_count; ++i)
+    adjacency[remaining[indices[i] - minimum]++] = i / 3;
   for (uint32_t v = 0; v < vertex_count; ++v)
     remaining[v] = triangle_offsets[v + 1] - triangle_offsets[v];
-  std::vector<int8_t> cache_position(vertex_count, -1);
-  std::vector<float> vertex_score(vertex_count);
+  auto& cache_position = scratch.cache_position;
+  cache_position.assign(vertex_count, -1);
+  auto& vertex_score = scratch.vertex_score;
+  vertex_score.resize(vertex_count);
   for (uint32_t v = 0; v < vertex_count; ++v) vertex_score[v] = VertexScore(-1, remaining[v]);
-  std::vector<float> triangle_score(triangle_count);
-  std::vector<uint8_t> emitted(triangle_count, 0);
+  auto& triangle_score = scratch.triangle_score;
+  triangle_score.resize(triangle_count);
+  auto& emitted = scratch.emitted;
+  emitted.assign(triangle_count, 0);
   for (uint32_t t = 0; t < triangle_count; ++t) {
     triangle_score[t] = vertex_score[indices[t * 3] - minimum] +
                         vertex_score[indices[t * 3 + 1] - minimum] +
@@ -174,6 +185,14 @@ bool OptimizeTriangleListForVertexCache(const Index* indices, uint32_t triangle_
   return true;
 }
 
+// Existing callers without a long-lived scratch owner retain their original API.
+template <typename Index>
+bool OptimizeTriangleListForVertexCache(const Index* indices, uint32_t triangle_count,
+                                        Index* out) {
+  NativeVertexCacheScratch scratch;
+  return OptimizeTriangleListForVertexCache(indices, triangle_count, out, scratch);
+}
+
 // One reordered index range. The recorder reads `indices` only after seeing
 // state kReady (acquire); the optimizer thread writes them before (release).
 struct NativeVertexCacheRange {
@@ -202,9 +221,14 @@ class NativeVertexCacheOptimizer {
     // Reject an already saturated queue before allocating/copying a range.
     // The mutex below remains authoritative if the count changes meanwhile.
     if (pending_count_.load(std::memory_order_relaxed) >= kMaxPending) return false;
-    Job job{std::move(range), {}, index_count, index32};
-    job.source.resize(size_t(index_count) * (index32 ? 4 : 2));
-    std::memcpy(job.source.data(), indices, job.source.size());
+    if (!indices || !index_count || index_count % 3 != 0 ||
+        size_t(index_count) > SIZE_MAX / (index32 ? 4 : 2)) return false;
+    const auto* bytes = static_cast<const uint8_t*>(indices);
+    const size_t byte_count = size_t(index_count) * (index32 ? 4 : 2);
+    // Range construction copies once instead of value-initializing the
+    // whole buffer and then overwriting it with memcpy.
+    Job job{std::move(range), std::vector<uint8_t>(bytes, bytes + byte_count),
+            index_count, index32};
     {
       std::lock_guard lock(mutex_);
       if (jobs_.size() >= kMaxPending) return false;
@@ -232,6 +256,7 @@ class NativeVertexCacheOptimizer {
     // the guest, recorder or audio producer. Failure leaves normal priority.
     (void)setpriority(PRIO_PROCESS, 0, 5);
 #endif
+    NativeVertexCacheScratch scratch;
     for (;;) {
       Job job;
       {
@@ -250,11 +275,14 @@ class NativeVertexCacheOptimizer {
           job.index32
               ? OptimizeTriangleListForVertexCache(
                     reinterpret_cast<const uint32_t*>(job.source.data()), triangles,
-                    reinterpret_cast<uint32_t*>(job.range->indices.data()))
+                    reinterpret_cast<uint32_t*>(job.range->indices.data()), scratch)
               : OptimizeTriangleListForVertexCache(
                     reinterpret_cast<const uint16_t*>(job.source.data()), triangles,
-                    reinterpret_cast<uint16_t*>(job.range->indices.data()));
-      if (!ok) job.range->indices = {};
+                    reinterpret_cast<uint16_t*>(job.range->indices.data()), scratch);
+      if (!ok) std::vector<uint8_t>().swap(job.range->indices);
+      // Bound idle scratch retention; an exceptional large mesh can still
+      // use the same algorithm, but cannot permanently inflate the worker.
+      scratch.TrimIfOversized();
       job.range->state.store(ok ? NativeVertexCacheRange::kReady : NativeVertexCacheRange::kUnusable,
                              std::memory_order_release);
     }

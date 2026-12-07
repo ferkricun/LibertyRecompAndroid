@@ -278,6 +278,12 @@ class NativeOwnedCommands {
     values_.reserve(taken.size());
     return taken;
   }
+  // Exchange the owner array with an empty, previously retired batch.
+  // No command is copied, destroyed or moved individually.
+  void SwapOwners(std::vector<Owner>& replacement) noexcept requires (!Queue) {
+    assert(replacement.empty());
+    values_.swap(replacement);
+  }
   void swap(NativeOwnedCommands& other) noexcept { values_.swap(other.values_); }
   void push_back(Owner value) { assert(value); values_.push_back(std::move(value)); }
   Owner Take(size_t i) { assert(values_[i]); return std::move(values_[i]); }
@@ -318,6 +324,19 @@ class NativeCommandRetirer {
   }
   NativeCommandRetirer(const NativeCommandRetirer&) = delete;
   NativeCommandRetirer& operator=(const NativeCommandRetirer&) = delete;
+  void Retire(NativeOwnedCommands<T>& commands) {
+    if (commands.empty()) return;
+    Batch replacement;
+    {
+      std::lock_guard lock(mutex_);
+      replacement.swap(spare_);
+    }
+    // Keep the old TakeAll capacity guarantee if the retirer is still busy.
+    // The allocation, if needed, happens before touching the command owners.
+    if (replacement.capacity() < commands.size()) replacement.reserve(commands.size());
+    commands.SwapOwners(replacement);
+    Retire(std::move(replacement));
+  }
   void Retire(Batch&& batch) {
     if (batch.empty()) return;
     {
@@ -338,12 +357,16 @@ class NativeCommandRetirer {
       lock.unlock();
       pool_.RetireBatch(batch);
       lock.lock();
+      // Only one empty vector is retained; larger transient arrays are freed.
+      if (batch.capacity() <= 65536 && batch.capacity() > spare_.capacity())
+        spare_.swap(batch);
     }
   }
   NativeCommandPool<T>& pool_;
   std::mutex mutex_;
   std::condition_variable condition_;
   std::deque<Batch> pending_;
+  Batch spare_;
   bool stopping_ = false;
   std::thread thread_;
 };

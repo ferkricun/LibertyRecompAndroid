@@ -20383,7 +20383,7 @@ bool Gta4NativeGraphicsSystem::ResetImmutableBindings(NativeFrameConstantArena& 
 void Gta4NativeGraphicsSystem::ClearNativeFrameCommands() {
   native_command_pool_.SetRecycling(REXCVAR_GET(gta4_native_recycle_commands));
   if (REXCVAR_GET(gta4_native_async_command_retire)) {
-    command_retirer_.Retire(current_frame_.TakeAll());
+    command_retirer_.Retire(current_frame_);
   } else {
     current_frame_.clear(native_command_pool_);
   }

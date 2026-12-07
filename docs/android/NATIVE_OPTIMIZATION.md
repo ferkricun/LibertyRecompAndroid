@@ -1001,3 +1001,55 @@ c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread \
 /tmp/diag-test
 ```
 Android runtime build and on-device performance remain unverified.
+
+## Post-PGO: reuse mesh scratch and asynchronous retirement arrays
+
+The supplied driving PGO has active 16-bit vertex-cache optimization counters
+(the 32-bit specialization has zero counts in this capture). These are
+execution counts, not CPU timings. The background optimizer allocated eight
+temporary vectors per eligible range. Keep seven private vectors in the
+worker across jobs and reuse the remaining-count vector for CSR fill cursors.
+The score calculation, comparison/tie order, emitted triangles, winding,
+duplicate-index treatment and fallback remain the same. All live scratch
+elements are initialized or overwritten on every run. Retain at most 8 MiB
+of scratch capacity between jobs; this is not a limit on an individual job.
+Guard index-count and dense vertex-span arithmetic against overflow. The
+producer now copies source indices directly into a vector rather than
+zero-filling and then copying. Failed reorder output releases its capacity.
+Original indices remain the rendering fallback until the reordered range is
+published. No mesh eligibility, geometry, population or graphics setting
+changes.
+
+The async command retirer used TakeAll() to allocate another owner-vector
+for every frame. Return one empty retired vector (at most 65,536 owner
+slots) to the caller for reuse. Swap only the owner arrays; no per-command
+moves, ownership/order changes or GPU synchronization changes. Reserve a
+replacement before swapping if the retirer has not returned one or it is
+too small. Keep the old batch-based API. The extra spare is bounded; this
+does not impose backpressure on the existing retirement queue.
+
+Local standalone reconstructions: 1,400 differential cases (16/32-bit,
+fresh original fill vector versus reused remaining-count scratch), triangle
+multisets, overflow rejection and memory trim passed with strict ASan/UBSan.
+A reconstructed producer/retirer FIFO test passed 500 varying-size batches
+and strict ASan/UBSan. These are not full-repository build results. The
+checked-in regression tests exercise the actual headers and must also be
+run. No device FPS improvement is claimed.
+
+```sh
+c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_vertex_cache_scratch_test.cpp \
+  -o /tmp/vertex-scratch-test && /tmp/vertex-scratch-test
+c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_command_retirement_reuse_test.cpp \
+  -o /tmp/retirement-reuse-test && /tmp/retirement-reuse-test
+```
+
+The existing ARM64 stereo audio conversion already uses NEON; producer
+starvation is the observed issue, so no mixer math or buffering change.
+Existing command batching and adaptive population/streaming policies are
+left intact. Do not change ADPF targets or thermal quality settings before
+a comparable device run; the earlier reported thermal limits do not isolate
+the benefit of any new power policy.
