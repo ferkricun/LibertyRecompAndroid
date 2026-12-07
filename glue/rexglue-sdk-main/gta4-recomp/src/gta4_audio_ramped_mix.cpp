@@ -2,8 +2,20 @@
 #include "gta4_init.h"
 #include "gta4_audio_ramped_mix.h"
 #include "gta4_audio_ramped_mix_call.h"
-#if defined(GTA4_ANDROID_RAMPED_MIX_NEON) && defined(__aarch64__)
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(__ARM_NEON)
+#include <rex/cvar.h>
 #include "gta4_audio_ramped_mix_neon.h"
+
+#if defined(GTA4_ANDROID_RAMPED_MIX_NEON)
+constexpr bool kRampedMixNeonDefault = true;
+#else
+constexpr bool kRampedMixNeonDefault = false;
+#endif
+REXCVAR_DEFINE_BOOL(gta4_native_audio_ramped_mix_neon, kRampedMixNeonDefault,
+                    "GTA IV/Performance",
+                    "Experimental memory-order NEON ramped mix; restart to compare")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+#define GTA4_HAS_RAMPED_MIX_NEON 1
 #endif
 
 bool gta4::audio::TryNativeRampedMix(PPCContext& ctx, uint8_t* base, uint64_t& saved_r31,
@@ -28,19 +40,22 @@ bool gta4::audio::TryNativeRampedMix(PPCContext& ctx, uint8_t* base, uint64_t& s
   // Retain the leaf's visible scratch-register results and memory output.
   PPCVRegister* vectors[] = {&ctx.v0,&ctx.v1,&ctx.v2,&ctx.v3,&ctx.v4,&ctx.v5,&ctx.v6,
                             &ctx.v7,&ctx.v8,&ctx.v9,&ctx.v10,&ctx.v11,&ctx.v12,&ctx.v13};
-#if defined(GTA4_ANDROID_RAMPED_MIX_NEON) && defined(__aarch64__)
-  const auto result = AccumulateRamped256NativeOrder<NativeRampedMixNeonOps>(
-      REX_RAW_ADDR(destination), REX_RAW_ADDR(source),
-      REX_RAW_ADDR(initial_gain), REX_RAW_ADDR(gain_step));
-  for (size_t i=0;i<14;++i) vst1q_f32(vectors[i]->f32, result.vectors[i]);
-#else
-  const auto result = AccumulateRamped256(
-      REX_RAW_ADDR(destination), REX_RAW_ADDR(source),
-      REX_RAW_ADDR(initial_gain), REX_RAW_ADDR(gain_step));
-  for (size_t i=0;i<result.vectors.size();++i) {
-    simde_mm_store_ps(vectors[i]->f32,result.vectors[i]);
-  }
+#if defined(GTA4_HAS_RAMPED_MIX_NEON)
+  if (REXCVAR_GET(gta4_native_audio_ramped_mix_neon)) {
+    const auto result = AccumulateRamped256NativeOrder<NativeRampedMixNeonOps>(
+        REX_RAW_ADDR(destination), REX_RAW_ADDR(source),
+        REX_RAW_ADDR(initial_gain), REX_RAW_ADDR(gain_step));
+    for (size_t i=0;i<14;++i) vst1q_f32(vectors[i]->f32, result.vectors[i]);
+  } else
 #endif
+  {
+    const auto result = AccumulateRamped256(
+        REX_RAW_ADDR(destination), REX_RAW_ADDR(source),
+        REX_RAW_ADDR(initial_gain), REX_RAW_ADDR(gain_step));
+    for (size_t i=0;i<result.vectors.size();++i) {
+      simde_mm_store_ps(vectors[i]->f32,result.vectors[i]);
+    }
+  }
   ctx.r5.u64 = destination_register - source_register;
   ctx.r10.s64 = static_cast<int64_t>(destination_register) + 1072;
   ctx.r11.s64 = static_cast<int64_t>(source_register) + 1056;
