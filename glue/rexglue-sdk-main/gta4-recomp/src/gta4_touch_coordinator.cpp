@@ -35,7 +35,7 @@
 REXCVAR_DEFINE_BOOL(gta4_touch_trace, false, "GTA IV/Input/Touch",
                     "Trace joined touch pointer, layout, and retail action transactions");
 REXCVAR_DEFINE_DOUBLE(gta4_touch_map_pin_offset_x, gta4::touch::kDefaultMapPinOffsetX, "GTA IV/Input/Touch",
-                     "Optional manual free waypoint X offset; default uses exact touch coordinates");
+                     "Legacy map pin offset (ignored by native point projection)");
 
 namespace {
 
@@ -66,6 +66,16 @@ constexpr uint32_t kMapWaypointHandle = 0x82BF9EFC;
 // Original tile and low-detail map vertex projection return addresses.
 constexpr uint32_t kMapTileProjectionCaller = 0x8233A9B8;
 constexpr uint32_t kMapOverviewProjectionCaller = 0x82254E10;
+// Native point-icon world->screen calls, before queue submission.
+constexpr uint32_t kMapPointProjectionCaller = 0x821484EC;
+constexpr uint32_t kMapAlternatePointProjectionCaller = 0x82148750;
+constexpr uint32_t kMapEntityPointProjectionCaller = 0x82149040;
+// Exact inputs read by sub_82333CD0 and sub_821478F8.
+constexpr uint32_t kMapProjectionMatrix = kMapCamera + 512;
+constexpr uint32_t kMapViewportExtent = 0x82DF0198;
+constexpr uint32_t kMapViewportParameters = 0x82AA0A80;
+constexpr uint32_t kMapPlaneZ = 0x82000A34;
+constexpr uint32_t kMapReciprocalNumerator = 0x820BE8E8;
 // Native point-icon queue callers, after retail visibility/projection
 // filtering. Retail loops through 1500 entries in sub_82149390.
 constexpr uint32_t kMapBlipIconCaller = 0x82148614;
@@ -191,8 +201,20 @@ std::mutex g_map_projection_mutex;
 MapProjectionSnapshot g_map_projection;
 thread_local MapProjectionCapture g_map_projection_capture;
 
+// The camera pan transform and the actual marker projection are different
+// transactions. Never mirror the native point projection to correct pan.
+struct MapPinViewSnapshot {
+  gta4::touch::MapPointProjection projection{};
+  gta4::touch::MapCoordinate camera{};
+  float zoom=0;
+  uint64_t epoch=0, revision=0;
+  bool valid=false;
+};
+MapPinViewSnapshot g_map_native_pin_projection;
+MapPinViewSnapshot g_map_drawn_pin_projection;
+
 struct MapBlipSnapshot {
-  gta4::touch::MapCoordinate world{}, camera{};
+  gta4::touch::MapCoordinate world{}, camera{}, native_screen{};
   uint64_t epoch=0, revision=0;
   float zoom=0;
   uint32_t object=0, generation=0;
@@ -670,6 +692,29 @@ bool FrontendReplayCurrent(uint8_t* base, uint64_t epoch) noexcept {
                                          LoadU32(base, kPauseMenuTransitionAddress)));
 }
 
+// Read the original projected point mapping without calling guest code or
+// mutating the map camera. The matrix is row-major in guest memory, and
+// sub_821478F8 treats the input as a row vector before the perspective divide.
+std::optional<gta4::touch::MapPointProjection> ReadNativeMapPinProjection(uint8_t* base) noexcept {
+  std::array<float,16> matrix;
+  for (uint32_t i=0;i<matrix.size();++i) matrix[i]=LoadFloat(base,kMapProjectionMatrix+4*i);
+  const double extent_x=LoadFloat(base,kMapViewportExtent+4);
+  const double extent_y=LoadFloat(base,kMapViewportExtent);
+  return gta4::touch::MapPointProjection::FromNative(
+      matrix,LoadFloat(base,kMapPlaneZ),LoadFloat(base,kMapReciprocalNumerator),
+      double(LoadFloat(base,kMapViewportParameters+8))*extent_x,
+      double(LoadFloat(base,kMapViewportParameters+12))*extent_y,
+      float(double(LoadFloat(base,kMapViewportParameters+16))*extent_x),
+      float(double(LoadFloat(base,kMapViewportParameters+20))*extent_y));
+}
+bool SameMapPinView(const MapPinViewSnapshot& view, uint64_t epoch, uint64_t revision,
+                    gta4::touch::MapCoordinate camera, float zoom) noexcept {
+  return view.valid && view.revision==revision && view.epoch<=epoch && epoch-view.epoch<=8 &&
+      std::isfinite(zoom) && zoom>0 && std::abs(view.zoom-zoom)<=std::max(0.01f,zoom*0.00001f) &&
+      gta4::touch::BoundedMapWorld(camera) &&
+      std::abs(view.camera.x-camera.x)<=0.01 && std::abs(view.camera.y-camera.y)<=0.01;
+}
+
 std::optional<gta4::touch::MapWorldBounds> ReadMapBounds(uint8_t* base) noexcept {
   const uint32_t style = LoadU32(base, kMapStylePointer);
   if (!style || style > UINT32_MAX - 540u) return std::nullopt;
@@ -683,7 +728,7 @@ std::optional<gta4::touch::MapWorldBounds> ReadMapBounds(uint8_t* base) noexcept
 // Caller holds g_map_projection_mutex. Validate current allocation and
 // native selectability again; a removed or recycled blip cannot be snapped.
 std::optional<uint32_t> FindMapBlip(uint8_t* base, uint64_t epoch,
-    const gta4::touch::MapProjection& projection, gta4::touch::MapCoordinate tap,
+    const gta4::touch::MapPointProjection& projection, gta4::touch::MapCoordinate tap,
     gta4::touch::MapCoordinate camera, float zoom,
     const gta4::touch::MapWorldBounds& bounds) {
   const uint32_t waypoint=LoadU32(base,kMapWaypointHandle);
@@ -703,6 +748,10 @@ std::optional<uint32_t> FindMapBlip(uint8_t* base, uint64_t epoch,
     if (!object || object!=b.object || object>UINT32_MAX-92u ||
         (LoadU32(base,object)>>16)!=b.generation || !LoadU8(base,object+8) ||
         !gta4::touch::RetailSelectableMapBlip(LoadU32(base,object+76))) continue;
+    // The native queue can clamp offscreen blips to the edge. A clamped
+    // icon is not the actual world point at this screen coordinate.
+    const auto raw=projection.WithOutputLayout(1,1,0,0);
+    if (!raw.MatchesNativeSample({b.world,b.native_screen})) continue;
     const auto screen=projection.ScreenAt(b.world);
     if (!screen || screen->x<0 || screen->x>1 ||
         screen->y<gta4::touch::kPauseHeaderHeight ||
@@ -730,9 +779,11 @@ void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
   }
   if (!pan && !g_replay.screen_tap) return;
   MapProjectionSnapshot snapshot;
+  MapPinViewSnapshot pin_view;
   {
     std::lock_guard lock(g_map_projection_mutex);
     snapshot = g_map_projection;
+    pin_view = g_map_drawn_pin_projection;
   }
   const auto bounds = ReadMapBounds(base);
   const float zoom = LoadFloat(base, 0x82BF9D94);
@@ -743,39 +794,35 @@ void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
   if (fresh && pan) {
     const auto delta = snapshot.projection.AlignDisplayedMap().Delta(g_replay.screen_delta);
     if (gta4::touch::BoundedMapWorld(delta)) g_replay.direct_delta = delta;
-  } else if (fresh && g_replay.screen_tap) {
-    // Compare the rendered projection itself, not just camera globals,
-    // which the title may have advanced to the next frame.
-    const gta4::touch::MapCoordinate camera{LoadFloat(base,kMapCenter),LoadFloat(base,kMapCenter+4)};
-    const auto aligned = snapshot.projection.AlignDisplayedMap();
-    const auto calibrated=gta4::touch::CalibrateMapPinTouch(*g_replay.screen_tap,
-        g_replay.tap_aspect, REXCVAR_GET(gta4_touch_map_pin_offset_x));
-    auto point=aligned.WorldAt(calibrated);
-    // A 3% zoom mismatch is tolerable for relative pan, not absolute placement.
-    // In particular it produces a visible position error away from the center.
-    const bool camera_matches=aligned.MatchesCamera(camera,zoom) &&
-        std::abs(snapshot.zoom-zoom)<=std::max(0.01f,zoom*0.00001f);
-    if (camera_matches) {
-      // Use native exact coordinates for a nearby selectable icon, never
-      // the unrelated global cursor-selected blip.
+  } else if (g_replay.screen_tap && bounds) {
+    // The point icon is rendered from the native camera and its actual UI
+    // layout, not the tile-derived, direction-adjusted pan transform.
+    const gta4::touch::MapCoordinate camera{LoadFloat(base,kMapCameraPosition),
+                                           LoadFloat(base,kMapCameraPosition+4)};
+    const float native_zoom=LoadFloat(base,kMapCameraPosition+8);
+    const bool current=SameMapPinView(pin_view,epoch,
+        g_replay.frontend_scope.presentation_revision,camera,native_zoom) &&
+        std::isfinite(zoom) && std::abs(native_zoom-zoom)<=std::max(0.01f,zoom*0.00001f);
+    auto point=current ? pin_view.projection.WorldAt(*g_replay.screen_tap) : std::nullopt;
+    if (point && bounds->Contains(*point)) {
       std::lock_guard lock(g_map_projection_mutex);
-      const auto hit=FindMapBlip(base,epoch,aligned,*g_replay.screen_tap,camera,zoom,*bounds);
+      const auto hit=FindMapBlip(base,epoch,pin_view.projection,*g_replay.screen_tap,
+                                camera,native_zoom,*bounds);
       if (hit) {
         point=g_map_blips[*hit].world;
         g_replay.snapped_blip=hit;
       }
-      if (bounds->Contains(point)) g_replay.direct_waypoint=point;
+      g_replay.direct_waypoint=*point;
     }
     if (REXCVAR_GET(gta4_touch_trace)) {
-      const auto center=aligned.WorldAt({0.5,0.5});
-      REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-calibration touch={},{} camera={},{} projected-center={},{} world={},{} matched={} in-bounds={} basis-x={},{} basis-y={},{}",
-                  epoch,g_replay.screen_tap->x,g_replay.screen_tap->y,camera.x,camera.y,
-                  center.x,center.y,point.x,point.y,camera_matches,bounds->Contains(point),
-                  aligned.along_x.x,aligned.along_x.y,aligned.along_y.x,aligned.along_y.y);
-      REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-target raw={},{} calibrated={},{} aspect={} snapped={} blip={}",
+      const auto roundtrip=point ? pin_view.projection.ScreenAt(*point) : std::nullopt;
+      REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-native touch={},{} world={},{} predicted={},{} current={} snapped={} matrix-epoch={} native-zoom={} ui={},{},{},{}",
                   epoch,g_replay.screen_tap->x,g_replay.screen_tap->y,
-                  calibrated.x,calibrated.y,g_replay.tap_aspect,
-                  bool(g_replay.snapped_blip),g_replay.snapped_blip.value_or(UINT32_MAX));
+                  point?point->x:0,point?point->y:0,
+                  roundtrip?roundtrip->x:0,roundtrip?roundtrip->y:0,
+                  current,bool(g_replay.snapped_blip),pin_view.epoch,native_zoom,
+                  pin_view.projection.scale_x,pin_view.projection.scale_y,
+                  pin_view.projection.offset_x,pin_view.projection.offset_y);
     }
   }
   if (g_replay.direct_delta) {
@@ -1477,25 +1524,58 @@ extern "C" void sub_82332C78(PPCContext& context, uint8_t* base) {
   const uint64_t revision=gta4::input::ContextTouchPresentationRevision();
   const uint32_t generation=LoadU32(base,object)>>16;
   std::lock_guard lock(g_map_projection_mutex);
-  g_map_blips[index]={.world=world,.camera=camera,.epoch=epoch,.revision=revision,
+  g_map_blips[index]={.world=world,.camera=camera,
+                     .native_screen={LoadFloat(base,object+16),LoadFloat(base,object+20)},
+                     .epoch=epoch,.revision=revision,
                      .zoom=zoom,.object=object,.generation=generation,.valid=true};
 }
 
 extern "C" void sub_82333CD0(PPCContext& context, uint8_t* base) {
   const uint32_t caller = context.lr;
   const uint32_t world = context.r3.u32, screen = context.r4.u32;
+  const bool tile_caller=caller==kMapTileProjectionCaller || caller==kMapOverviewProjectionCaller;
+  const bool point_caller=caller==kMapPointProjectionCaller ||
+      caller==kMapAlternatePointProjectionCaller || caller==kMapEntityPointProjectionCaller;
   const bool capture = base && world && screen &&
-      world <= UINT32_MAX-8u && screen <= UINT32_MAX-4u &&
-      context.r5.u32 == kMapCamera &&
-      (caller == kMapTileProjectionCaller || caller == kMapOverviewProjectionCaller) &&
+      world <= UINT32_MAX-16u && screen <= UINT32_MAX-8u &&
+      context.r5.u32 == kMapCamera && (tile_caller || point_caller) &&
       g_touch_pause_screen.load(std::memory_order_acquire) == kMapScreen &&
       LoadU8(base,kPauseMenuVisibleAddress) && LoadU32(base,kCurrentScreenAddress) == kMapScreen;
   gta4::touch::MapCoordinate input{};
-  if (capture) input = {LoadFloat(base,world),LoadFloat(base,world+4)};
+  // The original LVX aligns the source address down to 16 bytes.
+  if (capture) input = {LoadFloat(base,world&~15u),LoadFloat(base,(world&~15u)+4)};
   __imp__sub_82333CD0(context,base);
   if (!capture) return;
 
-  gta4::touch::MapCoordinate output{LoadFloat(base,screen),LoadFloat(base,screen+4)};
+  const gta4::touch::MapCoordinate raw{LoadFloat(base,screen),LoadFloat(base,screen+4)};
+  auto output=raw;
+  const uint64_t epoch = g_poll_epoch.load(std::memory_order_acquire);
+  const uint64_t revision = gta4::input::ContextTouchPresentationRevision();
+  const gta4::touch::MapCoordinate camera{LoadFloat(base,kMapCameraPosition),LoadFloat(base,kMapCameraPosition+4)};
+  const float zoom = LoadFloat(base,kMapCameraPosition+8);
+  if (!gta4::touch::BoundedMapWorld(camera) || !std::isfinite(zoom) || zoom<=0) return;
+
+  // Successful original calls are unclipped. Check the analytic mapping
+  // against the real title output; never publish an unverified inverse.
+  if (context.r3.u8) {
+    const auto native=ReadNativeMapPinProjection(base);
+    const bool verified=native && native->MatchesNativeSample({input,raw});
+    if (verified) {
+      std::lock_guard lock(g_map_projection_mutex);
+      g_map_native_pin_projection={.projection=*native,.camera=camera,.zoom=zoom,
+                                   .epoch=epoch,.revision=revision,.valid=true};
+    } else if (REXCVAR_GET(gta4_touch_trace)) {
+      static thread_local uint64_t last_failure=UINT64_MAX;
+      if (last_failure!=epoch) {
+        last_failure=epoch;
+        const auto predicted=native ? native->ScreenAt(input) : std::nullopt;
+        REXLOG_INFO("gta4-touch: epoch={} owner=map-native-projection-rejected caller={:08X} world={},{} native={},{} predicted={},{}",
+                    epoch,caller,input.x,input.y,raw.x,raw.y,
+                    predicted?predicted->x:0,predicted?predicted->y:0);
+      }
+    }
+  }
+  if (!tile_caller) return;
 #if !defined(GTA4_TOUCH_LEGACY_HOST)
   auto layout = gta4::aspect::CurrentUi(base);
   if (!layout.active) layout = gta4::aspect::MenuBodyUi(base);
@@ -1504,11 +1584,6 @@ extern "C" void sub_82333CD0(PPCContext& context, uint8_t* base) {
     output = {point.x,point.y};
   }
 #endif
-  const uint64_t epoch = g_poll_epoch.load(std::memory_order_acquire);
-  const uint64_t revision = gta4::input::ContextTouchPresentationRevision();
-  const gta4::touch::MapCoordinate camera{LoadFloat(base,kMapCameraPosition),LoadFloat(base,kMapCameraPosition+4)};
-  const float zoom = LoadFloat(base,kMapCameraPosition+8);
-  if (!gta4::touch::BoundedMapWorld(camera) || !std::isfinite(zoom) || zoom<=0) return;
   auto& batch = g_map_projection_capture;
   if (batch.count && (batch.epoch!=epoch || batch.revision!=revision ||
       batch.caller!=caller || batch.camera.x!=camera.x || batch.camera.y!=camera.y ||
@@ -1540,3 +1615,38 @@ extern "C" void sub_82333CD0(PPCContext& context, uint8_t* base) {
                 projection->along_y.x,projection->along_y.y);
   }
 }
+
+
+#if !defined(GTA4_TOUCH_LEGACY_HOST)
+// Retail's actual point-sprite pass calls sub_82336CE8 with object+16
+// (native projected center, caller 0x8233B934). A scope makes the exact same
+// output transform available to both immediate and deferred draw commands.
+extern "C" void sub_8233B330(PPCContext& context, uint8_t* base) {
+  if (!base || g_touch_pause_screen.load(std::memory_order_acquire)!=kMapScreen ||
+      !LoadU8(base,kPauseMenuVisibleAddress) || LoadU32(base,kCurrentScreenAddress)!=kMapScreen) {
+    __imp__sub_8233B330(context,base);
+    return;
+  }
+  auto layout=gta4::aspect::CurrentUi(base);
+  if (!layout.active) layout=gta4::aspect::MenuBodyUi(base);
+  const gta4::aspect::Scope scope(layout);
+  const uint64_t epoch=g_poll_epoch.load(std::memory_order_acquire);
+  const uint64_t revision=gta4::input::ContextTouchPresentationRevision();
+  const gta4::touch::MapCoordinate camera{LoadFloat(base,kMapCameraPosition),
+                                         LoadFloat(base,kMapCameraPosition+4)};
+  const float zoom=LoadFloat(base,kMapCameraPosition+8);
+  {
+    std::lock_guard lock(g_map_projection_mutex);
+    if (layout.active && SameMapPinView(g_map_native_pin_projection,epoch,revision,camera,zoom)) {
+      g_map_drawn_pin_projection=g_map_native_pin_projection;
+      const auto t=layout.transform;
+      g_map_drawn_pin_projection.projection=
+          g_map_native_pin_projection.projection.WithOutputLayout(t.sx,t.sy,t.ox,t.oy);
+      g_map_drawn_pin_projection.epoch=epoch;
+    } else {
+      g_map_drawn_pin_projection.valid=false;
+    }
+  }
+  __imp__sub_8233B330(context,base);
+}
+#endif
