@@ -32,19 +32,23 @@ inline bool GatherRunInRam(uint64_t source, uint64_t step, uint64_t phase) noexc
 // halfword into the low lane of v10/v12 on every iteration. After eight
 // iterations their old contents are dead, so write the final lanes directly.
 // Do not touch state or guest memory until the entire group is validated.
-template <typename Read16>
+template <typename Read16, typename MakeRunReader>
 inline bool TryGatherSamples8(uint64_t source, uint64_t step, uint64_t& phase,
                               uint64_t& last_address, uint16_t* current,
-                              uint16_t* next, Read16 read) {
+                              uint16_t* next, Read16 read, MakeRunReader make_run_reader) {
   if (source & 1u) return false;
   uint64_t cursor = phase;
   uint64_t address = 0;
   if (GatherRunInRam(source, step, phase)) {
+    const uint32_t first = uint32_t(source + uint32_t(uint32_t(phase >> 32) << 1));
+    // The entire run is in one non-wrapping RAM window. A caller may
+    // translate its first address once and use offsets for the same reads.
+    auto run_read = make_run_reader(first);
     for (unsigned i = 0; i < 8; ++i) {
       address = source + uint32_t(uint32_t(cursor >> 32) << 1);
       cursor += step;
-      next[7 - i] = read(uint32_t(address) + 2);
-      current[7 - i] = read(uint32_t(address));
+      next[7 - i] = run_read(uint32_t(address) + 2);
+      current[7 - i] = run_read(uint32_t(address));
     }
     phase = cursor;
     last_address = address;
@@ -65,5 +69,12 @@ inline bool TryGatherSamples8(uint64_t source, uint64_t step, uint64_t& phase,
   phase = cursor;
   last_address = address;
   return true;
+}
+template <typename Read16>
+inline bool TryGatherSamples8(uint64_t source, uint64_t step, uint64_t& phase,
+                              uint64_t& last_address, uint16_t* current,
+                              uint16_t* next, Read16 read) {
+  return TryGatherSamples8(source, step, phase, last_address, current, next,
+                           read, [&](uint32_t) { return read; });
 }
 }  // namespace gta4::audio
