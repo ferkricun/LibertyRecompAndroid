@@ -969,6 +969,13 @@ void OnFootAttackAlwaysAvailable() {
   assert(std::string_view(melee_punch.label.data()) == "PUNCH");
   assert(kick.center_y < melee_punch.center_y && block.center_y < melee_punch.center_y);
   assert(std::string_view(Control(A::kContext).label.data()) == "ENTER");
+  // The separate melee pair stays available for three seconds after combat.
+  static_assert(kMeleeGraceNanoseconds == 3000000000ULL);
+  const auto combat_refresh_before = MonotonicNanoseconds();
+  Poll();
+  const auto combat_refresh_after = MonotonicNanoseconds();
+  assert(g_runtime.melee_until_ns >= combat_refresh_before + kMeleeGraceNanoseconds);
+  assert(g_runtime.melee_until_ns <= combat_refresh_after + kMeleeGraceNanoseconds);
   facts.melee = false; Poll();
   assert(Control(A::kMeleeKick).visible && Control(A::kMeleeBlock).visible);
   Send(110, Phase::kDown, kick); Send(110, Phase::kUp, kick);
