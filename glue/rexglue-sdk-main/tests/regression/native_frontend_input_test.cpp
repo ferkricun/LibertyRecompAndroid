@@ -313,7 +313,21 @@ int main() {
   assert(CalibrateMapPinTouch({0.999,0.5},1.0,0.015).x==1.0);
   assert(CalibrateMapPinTouch({0.4,0.5},2.5,0).x==0.4);
   assert(std::abs(MapPinDistance({0.4,0.5},{0.41,0.5},2.5)-0.025)<1e-9);
-  assert(MapPinDistance({0.4,0.5},{0.41,0.5},2.5)<kMapPinSnapRadius);
+  // Free pins have no default bias, at every aspect and world scale.
+  static_assert(kDefaultMapPinOffsetX==0.0);
+  for (double aspect : {1.0,16.0/9.0,2.5,0.8}) {
+    for (double x : {0.05,0.21,0.5,0.79,0.95}) {
+      for (double y : {0.21,0.43,0.65,0.79}) {
+        const MapCoordinate raw{x,y};
+        const auto unbiased=CalibrateMapPinTouch(raw,aspect,kDefaultMapPinOffsetX);
+        assert(unbiased.x==raw.x && unbiased.y==raw.y);
+        const auto pixel=displayed.ScreenAt(displayed.WorldAt(unbiased));
+        assert(pixel && MapPinDistance(*pixel,raw,aspect)<1e-9);
+      }
+    }
+  }
+  assert(MapPinDistance({0.4,0.5},{0.404,0.5},2.5)<kMapPinSnapRadius);
+  assert(MapPinDistance({0.4,0.5},{0.41,0.5},2.5)>kMapPinSnapRadius);
   assert(MapPinDistance({0.4,0.5},{0.42,0.5},2.5)>kMapPinSnapRadius);
   for (uint32_t mode=0;mode<10;++mode)
     assert(RetailSelectableMapBlip(mode)==(mode==2||mode==3||mode==4||mode==6));
