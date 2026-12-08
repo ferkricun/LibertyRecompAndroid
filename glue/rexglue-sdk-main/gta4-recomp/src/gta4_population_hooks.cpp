@@ -13,24 +13,32 @@
 #if defined(__ANDROID__)
 REXCVAR_DECLARE(double, gta4_draw_distance_dynamic_factor);
 REXCVAR_DECLARE(bool, gta4_dynamic_draw_distance);
-REXCVAR_DEFINE_BOOL(gta4_android_adaptive_population, true, "GTA IV/Performance",
+REXCVAR_DEFINE_BOOL(gta4_android_adaptive_population, false, "GTA IV/Performance",
                     "Reduce new ambient traffic and pedestrians under sustained load; "
                     "retain scenario pedestrians, parked cars and guest suppression");
 #endif
 
-REXCVAR_DEFINE_DOUBLE(gta4_traffic_density_scale, 1.25, "GTA IV/Population",
+namespace {
+#if defined(__ANDROID__)
+constexpr double kDefaultPopulationScale = 1.0;
+#else
+constexpr double kDefaultPopulationScale = 1.25;
+#endif
+}  // namespace
+
+REXCVAR_DEFINE_DOUBLE(gta4_traffic_density_scale, kDefaultPopulationScale, "GTA IV/Population",
                       "Scale GTA IV's requested ambient traffic density")
     .range(0.0, 4.0)
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
-REXCVAR_DEFINE_DOUBLE(gta4_parked_car_density_scale, 1.25, "GTA IV/Population",
+REXCVAR_DEFINE_DOUBLE(gta4_parked_car_density_scale, kDefaultPopulationScale, "GTA IV/Population",
                       "Scale GTA IV's requested parked-car density")
     .range(0.0, 4.0)
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
-REXCVAR_DEFINE_DOUBLE(gta4_ped_density_scale, 1.25, "GTA IV/Population",
+REXCVAR_DEFINE_DOUBLE(gta4_ped_density_scale, kDefaultPopulationScale, "GTA IV/Population",
                       "Scale GTA IV's requested ambient pedestrian density")
     .range(0.0, 4.0)
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
-REXCVAR_DEFINE_DOUBLE(gta4_scenario_ped_density_scale, 1.25, "GTA IV/Population",
+REXCVAR_DEFINE_DOUBLE(gta4_scenario_ped_density_scale, kDefaultPopulationScale, "GTA IV/Population",
                       "Scale GTA IV's requested scenario-pedestrian density")
     .range(0.0, 4.0)
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
@@ -61,13 +69,16 @@ bool PopulationDiagnosticsEnabled() {
 void ScaleGuestMultiplier(uint8_t* base, uint32_t address,
                           double configured_scale,
                           std::string_view source, std::string_view channel) {
+  const bool diagnostics = PopulationDiagnosticsEnabled();
+  // At stock density the original setter already wrote the exact guest value.
+  if (configured_scale == 1.0 && !diagnostics) return;
   const float requested = LoadGuestFloat(base, address);
   const float effective =
       gta4::population::ScaleMultiplier(requested, configured_scale);
   if (std::bit_cast<uint32_t>(effective) != std::bit_cast<uint32_t>(requested)) {
     StoreGuestFloat(base, address, effective);
   }
-  if (PopulationDiagnosticsEnabled()) {
+  if (diagnostics) {
     REXLOG_INFO(
         "gta4-population: source={} channel={} requested={} scale={} effective={}",
         source, channel, requested, configured_scale, effective);
@@ -76,10 +87,10 @@ void ScaleGuestMultiplier(uint8_t* base, uint32_t address,
 
 double AmbientScale(double configured_scale) {
 #if defined(__ANDROID__)
+  if (!REXCVAR_GET(gta4_android_adaptive_population) ||
+      !REXCVAR_GET(gta4_dynamic_draw_distance)) return configured_scale;
   return gta4::population::AndroidAmbientScale(
-      configured_scale, REXCVAR_GET(gta4_draw_distance_dynamic_factor),
-      REXCVAR_GET(gta4_android_adaptive_population) &&
-          REXCVAR_GET(gta4_dynamic_draw_distance));
+      configured_scale, REXCVAR_GET(gta4_draw_distance_dynamic_factor), true);
 #else
   return configured_scale;
 #endif
