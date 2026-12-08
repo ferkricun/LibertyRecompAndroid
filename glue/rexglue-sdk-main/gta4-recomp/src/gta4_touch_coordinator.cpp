@@ -1438,7 +1438,33 @@ extern "C" void sub_82332C78(PPCContext& context, uint8_t* base) {
   __imp__sub_82332C78(context,base);
   if (!admitted) return;
   const uint32_t object=LoadU32(base,kMapBlipTable+index*4);
-  if (!object || object>UINT32_MAX-92u || !LoadU8(base,object+8) ||
+  if (!object || object>UINT32_MAX-92u) return;
+  if (REXCVAR_GET(gta4_touch_trace)) {
+    // The native queue stores the projected icon center at +16/+20.
+    // Report one sample per waypoint handle, not a line for every map frame.
+    static thread_local uint32_t traced_handle=0;
+    const uint32_t handle=LoadU32(base,kMapWaypointHandle);
+    if (handle && handle!=UINT32_MAX && handle!=traced_handle &&
+        (handle&0xffffu)==index && LoadU32(base,object+4)==handle) {
+      gta4::touch::MapCoordinate queued{LoadFloat(base,object+16),LoadFloat(base,object+20)};
+      if (gta4::touch::FiniteMapCoordinate(queued)) {
+        auto mapped=queued;
+#if !defined(GTA4_TOUCH_LEGACY_HOST)
+        auto layout=gta4::aspect::CurrentUi(base);
+        if (!layout.active) layout=gta4::aspect::MenuBodyUi(base);
+        if (layout.active) {
+          const auto point=layout.transform.Map(gta4::aspect::Point{queued.x,queued.y});
+          mapped={point.x,point.y};
+        }
+#endif
+        traced_handle=handle;
+        REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-queued handle={:08X} native={},{} ui-mapped={},{}",
+                    g_poll_epoch.load(std::memory_order_acquire),handle,
+                    queued.x,queued.y,mapped.x,mapped.y);
+      }
+    }
+  }
+  if (!LoadU8(base,object+8) ||
       !gta4::touch::RetailSelectableMapBlip(LoadU32(base,object+76))) return;
   // Active blip position is the same +48 vector used by sub_82147F48
   // and native waypoint snapping in sub_8224F8A8.
