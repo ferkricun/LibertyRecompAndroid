@@ -55,8 +55,8 @@ constexpr uint32_t kParachuteFreefallState = 3;
 constexpr uint32_t kParachuteDeployedState = 5;
 constexpr double kLookUnitsPerPixel = 12.0;  // Script/parachute baseline.
 constexpr double kGameplayLookUnitsPerPixel = 216.0;  // 3x prior gameplay gain.
-// Brief hysteresis prevents flicker without keeping the combat UI for seconds.
-constexpr uint64_t kMeleeGraceNanoseconds = 900000000ULL;
+// Non-modal Kick/Block remain accessible for three seconds after combat.
+constexpr uint64_t kMeleeGraceNanoseconds = 3000000000ULL;
 constexpr double kReferenceFrameSeconds = 1.0 / 60.0;
 constexpr double kPinchUnitsPerPixel = 12.0;
 constexpr double kWeaponWheelHoldSeconds = 0.35;
