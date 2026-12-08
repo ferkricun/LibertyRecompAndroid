@@ -63,6 +63,7 @@ struct TouchContextSnapshot {
   bool cutscene_playing = false;
   bool armed = false;
   bool weapon_known = false;
+  bool weapon_melee = false;  // Native weapon-info fire type, not a combat-task observation.
   bool clip_known = false;
   bool aiming = false;  // Input request, not proof of a lock-on target.
   bool in_cover = false;

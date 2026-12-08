@@ -420,14 +420,19 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       right_stick.script = move.script;
     }
     if (mode == ContextTouchMode::kOnFoot || mode == ContextTouchMode::kPhone) {
-      if (options.melee && mode == ContextTouchMode::kOnFoot && !options.phone_visible) {
-        // Only expose the confirmed native punch. X/A/Y are ordinary
-        // jump/sprint/context buttons, not reliable dedicated melee actions.
-        // Keep these controls at their ordinary unarmed locations.
-        primary(A::kFire, "PUNCH", X_INPUT_GAMEPAD_B, 0, 0, V::kLButton);
+      if (mode == ContextTouchMode::kOnFoot && !options.phone_visible) {
+        // SA-style thumb positions: Run owns the old Attack slot, Attack
+        // owns the old Run slot, and both stay put across weapon changes.
+        primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 0, V::kShift);
         primary(A::kAim, "AIM", 0, 1, 1, V::kRButton);
         primary(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, 2, V::kSpace);
-        primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 3, V::kShift);
+        primary(A::kFire, options.armed ? "FIRE" : (options.melee ? "PUNCH" : "ATTACK"),
+                options.armed ? 0 : X_INPUT_GAMEPAD_B, options.armed ? 2 : 0, 3, V::kLButton);
+        if (options.armed)
+          primary(A::kReload, "RELOAD", X_INPUT_GAMEPAD_B, 0, 5, V::kR);
+        if (options.armed || options.aiming || options.in_cover)
+          primary(A::kCover, options.in_cover ? "EXIT COVER" : "COVER",
+                  X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0, 6, V::kQ);
       } else if (options.armed || options.aiming || options.in_cover) {
         primary(A::kFire, options.armed ? "FIRE" : "ATTACK",
                 (options.armed || options.phone_visible || mode == ContextTouchMode::kPhone) ? 0 : X_INPUT_GAMEPAD_B,

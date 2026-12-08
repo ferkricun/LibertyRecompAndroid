@@ -3430,3 +3430,31 @@ c++ -std=c++20 -O3 -march=native -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_index_conversion_test.cpp \
   -o /tmp/native-index-conversion && /tmp/native-index-conversion bench
 ```
+
+
+## On-foot touch ergonomics and weapon-aware attack
+
+Move Run to the previous unarmed Attack primary slot (0) and Attack/Fire
+to the previous Run slot (3), retaining those positions for firearms and
+melee. Aim, Jump and Enter retain slots 1, 2 and 4; move Reload and Cover
+to unused primary slots 5 and 6. Phone/vehicle/map/script layouts and
+existing user-saved placements are not reset. Increase the gameplay look
+gain from 72 to 216 units per logical pixel (before the native signed
+axis limit), preserving polarity, timestep normalization and explicit
+invert-Y. Script/parachute look gain and scope pinch gain are unchanged.
+The native camera still has a maximum stick-driven speed, so 3x gain is
+not a claim of 3x rotation speed.
+
+Read the equipped weapon's native weapon-info fire type (same bounded
+table used by the inventory-cycle predicate). Fire type 1 is treated
+as melee instead of a firearm; unreadable data retains prior behavior.
+On-foot armed Attack combines the original RT or B attack with LT using
+the existing lock-on threshold logic, for held contacts and short taps.
+Unarmed B is unchanged. Weapon transitions cancel only pending Attack
+contacts/pulses; no stale attack is transferred to a different weapon.
+Aim-only and vehicle controls remain independent. The game still owns
+target selection and animation admission; no physical controller mapping
+or rendering/audio optimization has changed. Regression assertions added
+for stable positions, combined triggers, alternate aim range, weapon
+transition, melee B+LT and cancel. Full host suite and device testing
+remain required; no claim of working melee animations before validation.

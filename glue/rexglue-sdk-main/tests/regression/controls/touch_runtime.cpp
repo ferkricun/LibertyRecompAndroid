@@ -191,6 +191,11 @@ void NativeTapAndOwnership() {
   std::cout << "PASS stale events preserve current owners; presentation changes cancel them\n";
 }
 
+int32_t BoostedCameraUnits(double sensitivity = 1.0, double seconds = 1.0 / 60.0) {
+  rex::input::mnk::MouseAxisQuantizer quantizer;
+  return quantizer.Quantize(kCameraStep, sensitivity, 216.0, seconds, 1.0 / 60.0);
+}
+
 void MovementCameraAndReplay() {
   Reset();
   const auto move = Control(A::kMove);
@@ -210,8 +215,8 @@ void MovementCameraAndReplay() {
   Send(11, Phase::kMove, 1150, 350);
   Send(11, Phase::kMove, 850 + kCameraStep, 350);
   Send(11, Phase::kUp, 850 + kCameraStep, 350);
-  assert(Freeze().right_x == NativeAxis(kCameraUnits) && g_runtime.look_x == kCameraUnits);
-  assert(Freeze().right_x == NativeAxis(kCameraUnits) && g_runtime.look_x == kCameraUnits);
+  assert(Freeze().right_x == NativeAxis(BoostedCameraUnits()) && g_runtime.look_x == BoostedCameraUnits());
+  assert(Freeze().right_x == NativeAxis(BoostedCameraUnits()) && g_runtime.look_x == BoostedCameraUnits());
   PrepareControl(kControlA, 0);
   PrepareControl(kControlB, 0);
   PrepareControl(kControlOther, 1);
@@ -294,7 +299,7 @@ void MovementCameraAndReplay() {
   Send(13, Phase::kDown, 850, 350);
   Send(13, Phase::kUp, 850 + kCameraStep, 350);
   Freeze();
-  assert(g_runtime.look_x == kCameraHalfRateUnits);
+  assert(g_runtime.look_x == BoostedCameraUnits(1.0, 1.0f / 30.0f));
   std::cout << "PASS camera gain uses native timestep at one frozen poll boundary\n";
 
   for (const auto mode : {ContextTouchMode::kOnFoot, ContextTouchMode::kVehicleAutomobile}) {
@@ -303,10 +308,10 @@ void MovementCameraAndReplay() {
       Send(13, Phase::kDown, 850, 350);
       Send(13, Phase::kUp, 850 + sign * kCameraStep, 350 + sign * kCameraStep);
       const auto pad = Freeze();
-      assert(g_runtime.look_x == sign * kCameraUnits &&
-             g_runtime.look_y == sign * kCameraUnits);
-      assert(pad.right_x == NativeAxis(sign * kCameraUnits) &&
-             pad.right_y == NativeAxis(-sign * kCameraUnits));
+      assert(g_runtime.look_x == sign * BoostedCameraUnits() &&
+             g_runtime.look_y == sign * BoostedCameraUnits());
+      assert(pad.right_x == NativeAxis(sign * BoostedCameraUnits()) &&
+             pad.right_y == NativeAxis(-sign * BoostedCameraUnits()));
       Poll();
       assert(Freeze().right_x == 0 && Freeze().right_y == 0);
     }
@@ -318,7 +323,7 @@ void MovementCameraAndReplay() {
   Send(13, Phase::kDown, 850, 350);
   Send(13, Phase::kUp, 850 + kCameraStep, 350 + kCameraStep);
   Freeze();
-  assert(g_runtime.look_x == kCameraUnits && g_runtime.look_y == -kCameraUnits);
+  assert(g_runtime.look_x == BoostedCameraUnits() && g_runtime.look_y == -BoostedCameraUnits());
 
   Reset();
   StoreU32(guest, kGameplayTimeStepAddress, std::bit_cast<uint32_t>(1.0f));
@@ -326,7 +331,7 @@ void MovementCameraAndReplay() {
   Send(13, Phase::kDown, 850, 350);
   Send(13, Phase::kUp, 850 + kCameraStep, 350);
   Freeze();
-  assert(g_runtime.look_x == kCameraUnits);
+  assert(g_runtime.look_x == BoostedCameraUnits());
   std::cout << "PASS original camera direction in both axes and vehicle modes; stale timestep guard and invert-Y preference\n";
 
   Reset(); Arm();
@@ -334,7 +339,7 @@ void MovementCameraAndReplay() {
   Send(15, Phase::kDown, 850, 350);
   Send(15, Phase::kUp, 850 + kCameraStep, 350);
   Freeze();
-  assert(g_runtime.look_x == kAimCameraUnits);
+  assert(g_runtime.look_x == BoostedCameraUnits(0.35f));
   facts.aim_settings_known = true;
   facts.aim_threshold = 128;
   Poll();
@@ -383,9 +388,49 @@ void VehiclePhoneAndComposite() {
   Send(23, Phase::kDown, onfoot_fire);
   Send(23, Phase::kMove, onfoot_fire.center_x + kCameraStep, onfoot_fire.center_y);
   const auto fire_only = Freeze();
-  assert(fire_only.right_trigger == 255 && g_runtime.look_x == 0 &&
+  assert(fire_only.right_trigger == 255 && fire_only.left_trigger == 255 && g_runtime.look_x == 0 &&
          fire_only.right_x == 0 && fire_only.right_y == 0);
   std::cout << "PASS Fire-origin drag retains Fire without acquiring camera\n";
+}
+
+void CombinedAttackAndStableLayout() {
+  Reset();
+  const auto run = Control(A::kRunSprint);
+  const auto attack = Control(A::kFire);
+  assert(run.center_x > attack.center_x && run.center_y > attack.center_y);
+  Arm();
+  auto fire = Control(A::kFire);
+  assert(fire.center_x == attack.center_x && fire.center_y == attack.center_y);
+  assert(Control(A::kRunSprint).center_x == run.center_x &&
+         Control(A::kRunSprint).center_y == run.center_y);
+  Send(201, Phase::kDown, fire); Send(201, Phase::kUp, fire);
+  auto pad = Freeze();
+  assert(pad.left_trigger == 255 && pad.right_trigger == 255);
+  Poll(); pad = Freeze();
+  assert(!pad.left_trigger && !pad.right_trigger);
+  facts.alternate_aim_setting = true; Poll();
+  Send(201, Phase::kDown, fire);
+  pad = Freeze();
+  assert(pad.left_trigger == 128 && pad.right_trigger == 255);
+  // Switch weapons while Fire is still held. The new melee action must
+  // require a fresh Down, while unrelated contacts survive the change.
+  facts.weapon_type = 1;
+  facts.weapon_melee = true;
+  Poll();
+  pad = Freeze();
+  assert(!pad.left_trigger && !pad.right_trigger &&
+         !(pad.buttons & rex::input::X_INPUT_GAMEPAD_B));
+  auto bat = Control(A::kFire);
+  assert(bat.center_x == attack.center_x && bat.center_y == attack.center_y);
+  assert(bat.pad_buttons == rex::input::X_INPUT_GAMEPAD_B && !bat.trigger_side);
+  Send(202, Phase::kDown, bat);
+  Poll(); pad = Freeze();
+  assert(pad.left_trigger == 128 && !pad.right_trigger &&
+         (pad.buttons & rex::input::X_INPUT_GAMEPAD_B));
+  Poll(); Send(202, Phase::kCancel, bat); pad = Freeze();
+  assert(!pad.left_trigger && !pad.right_trigger &&
+         !(pad.buttons & rex::input::X_INPUT_GAMEPAD_B));
+  std::cout << "PASS stable Run/Attack slots, combined aim+fire, alternate aim, weapon transition and melee weapon attack\n";
 }
 
 void ScopePinchAndNativeHook() {
@@ -1035,7 +1080,7 @@ int main() {
       MAP_PRIVATE | MAP_ANON, -1, 0));
   assert(guest != MAP_FAILED);
   NativeTapAndOwnership(); MovementCameraAndReplay(); VehiclePhoneAndComposite();
-  ScopePinchAndNativeHook(); ScriptIdentityAndSticks(); EditorWheelAndProvider();
+  CombinedAttackAndStableLayout(); ScopePinchAndNativeHook(); ScriptIdentityAndSticks(); EditorWheelAndProvider();
   RestrictedNativeAndMissionPrompts(); ParachuteAliases(); OverlayFade(); NativeScreensSuppressOverlay();
   NoninteractiveTransitions();
   OnFootAttackAlwaysAvailable();

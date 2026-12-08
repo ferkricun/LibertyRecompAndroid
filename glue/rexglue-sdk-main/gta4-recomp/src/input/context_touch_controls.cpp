@@ -54,7 +54,7 @@ constexpr uint64_t kScopedObservationExpiryEpochs = 2;
 constexpr uint32_t kParachuteFreefallState = 3;
 constexpr uint32_t kParachuteDeployedState = 5;
 constexpr double kLookUnitsPerPixel = 12.0;  // Script/parachute baseline.
-constexpr double kGameplayLookUnitsPerPixel = 72.0;
+constexpr double kGameplayLookUnitsPerPixel = 216.0;  // 3x prior gameplay gain.
 constexpr uint64_t kMeleeGraceNanoseconds = 3000000000ULL;
 constexpr double kReferenceFrameSeconds = 1.0 / 60.0;
 constexpr double kPinchUnitsPerPixel = 12.0;
@@ -614,7 +614,20 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
   }
   const bool weapon_changed = context.weapon_known && g_runtime.context.weapon_known &&
       context.weapon_type != g_runtime.context.weapon_type;
-  if (weapon_changed) g_runtime.melee_until_ns = 0;
+  if (weapon_changed || context.weapon_melee != g_runtime.context.weapon_melee) {
+    g_runtime.melee_until_ns = 0;
+    // Never carry an old attack (or sub-poll tap) into a different weapon.
+    // Unrelated movement/camera/sprint contacts remain owned.
+    for (auto it = g_runtime.pointers.begin(); it != g_runtime.pointers.end();) {
+      if (!it->second.editing && it->second.control.action == TouchAction::kFire) {
+        CancelOwnerLocked(it->first, it->second);
+        it = g_runtime.pointers.erase(it);
+      } else ++it;
+    }
+    std::erase_if(g_runtime.native_pulses, [](const NativePulse& pulse) {
+      return pulse.control.action == TouchAction::kFire;
+    });
+  }
   g_runtime.context = context;
   g_runtime.preferences = preferences;
   g_runtime.editing = editing;
@@ -690,7 +703,8 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
   ContextTouchLayoutOptions options{
       .contextual = true,
       .phone_visible = context.phone_visible,
-      .armed = editing || (context.weapon_known && context.armed),
+      .armed = editing || (context.weapon_known && context.armed &&
+          (mode != ContextTouchMode::kOnFoot || context.phone_visible || !context.weapon_melee)),
       .aiming = context.aiming,
       .free_aim_available = editing || (context.aim_settings_known &&
           (context.alternate_aim_setting ? context.aim_threshold != 0
@@ -1171,7 +1185,26 @@ uint8_t NativeTriggerValue(const ContextTouchControl& control) {
   return control.trigger_value;
 }
 
+bool FireAddsAimLocked(const ContextTouchControl& control) {
+  if (control.action != TouchAction::kFire ||
+      g_runtime.layout.mode != ContextTouchMode::kOnFoot ||
+      g_runtime.context.phone_visible || !g_runtime.context.weapon_known ||
+      !g_runtime.context.armed) return false;
+  // Firearms use RT; bats/knives use the native B melee attack. Both can
+  // acquire a target without a second finger. Do not alter unarmed punch,
+  // vehicle throttle/fire, phone, scripts, or physical-controller input.
+  return (control.kind == ContextTouchControlKind::kNativeTrigger &&
+          control.trigger_side == 2 && !g_runtime.context.weapon_melee) ||
+         (control.kind == ContextTouchControlKind::kNativeButton &&
+          (control.pad_buttons & rex::input::X_INPUT_GAMEPAD_B) && g_runtime.context.weapon_melee);
+}
+
 void MergeNativeControl(TouchNativePadState& pad, const ContextTouchControl& control) {
+  if (FireAddsAimLocked(control)) {
+    ContextTouchControl aim{};
+    aim.action = TouchAction::kAim;
+    pad.left_trigger = std::max(pad.left_trigger, NativeTriggerValue(aim));
+  }
   if (control.kind == ContextTouchControlKind::kNativeButton) pad.buttons |= control.pad_buttons;
   if (control.kind == ContextTouchControlKind::kNativeTrigger) {
     const uint8_t value = NativeTriggerValue(control);
@@ -1183,7 +1216,8 @@ void MergeNativeControl(TouchNativePadState& pad, const ContextTouchControl& con
 double CameraSensitivityLocked() {
   for (const auto& [id, owner] : g_runtime.pointers) {
     (void)id;
-    if (owner.control.action == TouchAction::kAim || owner.control.action == TouchAction::kFreeAim)
+    if (!owner.editing && (owner.control.action == TouchAction::kAim ||
+        owner.control.action == TouchAction::kFreeAim || FireAddsAimLocked(owner.control)))
       return g_runtime.preferences.aim_sensitivity;
   }
   if (g_runtime.context.aiming || g_runtime.scoped_zoom) return g_runtime.preferences.aim_sensitivity;

@@ -209,6 +209,12 @@ void ReadWeapon(const Reader& read, uint32_t ped, TouchContextSnapshot& out) noe
   // IS_CHAR_ARMED excludes these special/unarmed types. This says nothing
   // about firing permission, clip requirements, target lock or reload legality.
   out.armed = *type != 0 && *type != 46;
+  // The same bounded weapon-info table used by the native cycle predicate
+  // above identifies melee weapons (fire type 1), even before combat starts.
+  if (out.armed && *type < 60) {
+    const auto fire_type = read.U32(0x82CB8AB0, *type * 272 + 12);
+    out.weapon_melee = fire_type && *fire_type == 1;
+  }
   if (uint64_t{*weapon} + 28 > UINT32_MAX) return;
   const auto clip = read.Scalar<uint16_t>(*weapon + 28);
   if (clip) { out.clip_known = true; out.clip_ammo = *clip; }
