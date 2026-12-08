@@ -150,6 +150,7 @@ struct ReplaySnapshot {
   gta4::touch::MapCoordinate screen_delta{};
   std::optional<gta4::touch::MapCoordinate> screen_tap;
   double tap_aspect = 0;
+  double tap_width = 0, tap_height = 0;
   std::optional<uint32_t> snapped_blip;
   std::optional<gta4::touch::MapCoordinate> direct_delta, direct_waypoint;
   bool direct_applied = false;
@@ -215,6 +216,13 @@ struct MapPinViewSnapshot {
 MapPinViewSnapshot g_map_native_pin_projection;
 MapPinViewSnapshot g_map_tile_pin_projection;
 MapPinViewSnapshot g_map_drawn_pin_projection;
+struct MapPinDrawTrace {
+  MapPinViewSnapshot view{};
+  gta4::touch::MapCoordinate touch{};
+  double width=0,height=0;
+  uint32_t handle=0;
+};
+MapPinDrawTrace g_map_pin_draw_trace;
 
 struct MapBlipSnapshot {
   gta4::touch::MapCoordinate world{}, camera{}, native_screen{};
@@ -249,6 +257,7 @@ void ClearDirectMapRequest() noexcept {
   g_replay.screen_delta = {};
   g_replay.screen_tap.reset();
   g_replay.tap_aspect = 0;
+  g_replay.tap_width = g_replay.tap_height = 0;
   g_replay.snapped_blip.reset();
   g_replay.direct_delta.reset();
   g_replay.direct_waypoint.reset();
@@ -469,6 +478,8 @@ void AccumulateMapOutput(const MapGestureOutput& output,
         } else if (!g_replay.clear_waypoint) {
           g_replay.screen_tap = gta4::touch::MapCoordinate{point.x, point.y};
           g_replay.tap_aspect = double(event.output_width)/event.output_height;
+          g_replay.tap_width = event.output_width;
+          g_replay.tap_height = event.output_height;
         }
       }
     }
@@ -1151,6 +1162,11 @@ void GTA4_TouchEnsureMapWidgetActive(PPCContext& context, uint8_t* base, uint64_
     __imp__sub_8224F8A8(nested,base);
     if (REXCVAR_GET(gta4_touch_trace)) {
       const uint32_t handle=LoadU32(base,kMapWaypointHandle);
+      {
+        std::lock_guard lock(g_map_projection_mutex);
+        g_map_pin_draw_trace={.view=g_map_drawn_pin_projection,.touch=*g_replay.screen_tap,
+                              .width=g_replay.tap_width,.height=g_replay.tap_height,.handle=handle};
+      }
       REXLOG_INFO("gta4-touch: epoch={} owner=map-direct-pin touch={},{} world={},{} handle={:08X}->{:08X} snapped={} blip={}",
                   epoch,g_replay.screen_tap->x,g_replay.screen_tap->y,point.x,point.y,
                   before,handle,bool(g_replay.snapped_blip),
@@ -1664,5 +1680,51 @@ extern "C" void sub_8233B330(PPCContext& context, uint8_t* base) {
     }
   }
   __imp__sub_8233B330(context,base);
+}
+
+// Observe the actual normal point-sprite center passed to the retail renderer.
+// Do not infer the visual position solely from the queued projection result.
+extern "C" void sub_82336CE8(PPCContext& context, uint8_t* base) {
+  if (base && context.lr==0x8233B934 && REXCVAR_GET(gta4_touch_trace) &&
+      g_touch_pause_screen.load(std::memory_order_acquire)==kMapScreen &&
+      LoadU8(base,kPauseMenuVisibleAddress) && LoadU32(base,kCurrentScreenAddress)==kMapScreen) {
+    const uint32_t handle=LoadU32(base,kMapWaypointHandle), index=handle&0xffffu;
+    if (handle && handle!=UINT32_MAX && index<kMapBlipCapacity) {
+      const uint32_t object=LoadU32(base,kMapBlipTable+index*4);
+      if (object && object<=UINT32_MAX-92u && LoadU32(base,object+4)==handle &&
+          context.r4.u32==object+16) {
+        MapPinDrawTrace trace;
+        MapPinViewSnapshot drawn;
+        {
+          std::lock_guard lock(g_map_projection_mutex);
+          if (g_map_pin_draw_trace.handle==handle) {
+            trace=g_map_pin_draw_trace;
+            drawn=g_map_drawn_pin_projection;
+            g_map_pin_draw_trace.handle=0;
+          }
+        }
+        if (trace.handle==handle) {
+          const gta4::touch::MapCoordinate raw{LoadFloat(base,object+16),LoadFloat(base,object+20)};
+          const auto layout=gta4::aspect::CurrentUi(base);
+          const auto mapped=layout.transform.Map(gta4::aspect::Point{raw.x,raw.y});
+          const bool same=trace.view.valid && drawn.valid && layout.active &&
+              trace.view.revision==drawn.revision && trace.view.zoom==drawn.zoom &&
+              trace.view.camera.x==drawn.camera.x && trace.view.camera.y==drawn.camera.y &&
+              trace.view.projection.x==drawn.projection.x &&
+              trace.view.projection.y==drawn.projection.y &&
+              trace.view.projection.w==drawn.projection.w &&
+              trace.view.projection.scale_x==drawn.projection.scale_x &&
+              trace.view.projection.scale_y==drawn.projection.scale_y &&
+              trace.view.projection.offset_x==drawn.projection.offset_x &&
+              trace.view.projection.offset_y==drawn.projection.offset_y;
+          REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-sprite handle={:08X} native={},{} anchor={},{} touch={},{} error-px={},{} same-view={}",
+                      g_poll_epoch.load(std::memory_order_acquire),handle,raw.x,raw.y,
+                      mapped.x,mapped.y,trace.touch.x,trace.touch.y,
+                      (mapped.x-trace.touch.x)*trace.width,(mapped.y-trace.touch.y)*trace.height,same);
+        }
+      }
+    }
+  }
+  __imp__sub_82336CE8(context,base);
 }
 #endif
