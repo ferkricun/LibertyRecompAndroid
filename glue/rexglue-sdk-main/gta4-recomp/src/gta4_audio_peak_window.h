@@ -31,23 +31,22 @@ bool BuildPeakWindow(PeakWindow& peaks, ReadHistory history, ReadSample sample) 
   // either one whole block or a suffix of one and a prefix of the next.
   // A fixed scan avoids the deque's data-dependent branches and indices.
   constexpr unsigned window = kPeakHistory + 1;
-  std::array<uint32_t, count> suffix;
+  // Finish each block while its suffix values are hot; the next block's
+  // prefix uses the immutable magnitudes, not a second full-size array.
   for (unsigned base = 0; base < kPeakFastSamples; base += window) {
-    const unsigned last = base + window - 1;
-    uint32_t high = magnitudes[last];
-    suffix[last] = high;
-    for (unsigned i = last; i > base; --i) {
-      high = high > magnitudes[i - 1] ? high : magnitudes[i - 1];
+    std::array<uint32_t, window> suffix;
+    uint32_t high = magnitudes[base + window - 1];
+    suffix[window - 1] = high;
+    for (unsigned i = window - 1; i > 0; --i) {
+      high = high > magnitudes[base + i - 1] ? high : magnitudes[base + i - 1];
       suffix[i - 1] = high;
     }
-  }
-  for (unsigned base = 0; base < kPeakFastSamples; base += window) {
-    peaks[base] = suffix[base];
-    uint32_t high = 0;
+    peaks[base] = suffix[0];
+    high = 0;
     for (unsigned i = 1; i < window && base + i < kPeakFastSamples; ++i) {
       const uint32_t next = magnitudes[base + window + i - 1];
       high = high > next ? high : next;
-      peaks[base + i] = high > suffix[base + i] ? high : suffix[base + i];
+      peaks[base + i] = high > suffix[i] ? high : suffix[i];
     }
   }
   return true;
