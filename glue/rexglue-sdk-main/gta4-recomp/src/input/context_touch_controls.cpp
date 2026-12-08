@@ -55,7 +55,8 @@ constexpr uint32_t kParachuteFreefallState = 3;
 constexpr uint32_t kParachuteDeployedState = 5;
 constexpr double kLookUnitsPerPixel = 12.0;  // Script/parachute baseline.
 constexpr double kGameplayLookUnitsPerPixel = 216.0;  // 3x prior gameplay gain.
-constexpr uint64_t kMeleeGraceNanoseconds = 3000000000ULL;
+// Brief hysteresis prevents flicker without keeping the combat UI for seconds.
+constexpr uint64_t kMeleeGraceNanoseconds = 900000000ULL;
 constexpr double kReferenceFrameSeconds = 1.0 / 60.0;
 constexpr double kPinchUnitsPerPixel = 12.0;
 constexpr double kWeaponWheelHoldSeconds = 0.35;
@@ -703,6 +704,13 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
     g_runtime.melee_until_ns = 0;
   } else if (melee_observed || (held_melee && g_runtime.melee_until_ns != 0)) {
     g_runtime.melee_until_ns = melee_now + kMeleeGraceNanoseconds;
+  } else if (g_runtime.melee_until_ns != 0 &&
+             std::any_of(g_runtime.native_pulses.begin(), g_runtime.native_pulses.end(),
+                 [&](const NativePulse& pulse) {
+                   return pulse.epoch == epoch && IsMeleeAction(pulse.control.action);
+                 })) {
+    // A quick tap at the end of the grace period must survive its LT lead poll.
+    g_runtime.melee_until_ns = melee_now + kMeleeGraceNanoseconds;
   }
   const bool melee_layout = editing ? melee_observed :
       melee_admitted && g_runtime.melee_until_ns > melee_now;
@@ -746,21 +754,14 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
     ApplyContextTouchSavedLayout(next);
     ApplyContextTouchHudReservation(next, options.weapon_hud_bounds);
   }
-  const bool melee_cluster = mode == ContextTouchMode::kOnFoot && options.melee &&
-      !options.armed && !options.phone_visible;
-  const auto replaced_by_melee = [melee_cluster](TouchAction action) {
-    return melee_cluster && (action == TouchAction::kRunSprint || action == TouchAction::kJumpClimb);
-  };
-  std::erase_if(g_runtime.native_pulses, [&](const NativePulse& pulse) {
-    return replaced_by_melee(pulse.control.action);
-  });
+  // The extra combat buttons no longer replace movement or invalidate
+  // an already held run/jump contact when a melee task starts.
   for (auto it = g_runtime.pointers.begin(); it != g_runtime.pointers.end();) {
     auto& owner = it->second;
     size_t match = next.control_count;
     for (size_t index = 0; index < next.control_count; ++index) {
       if (SameControlIdentity(owner.control, next.controls[index]) &&
-          (!(IsMeleeAction(owner.control.action) || replaced_by_melee(owner.control.action)) ||
-           next.controls[index].visible)) {
+          (!IsMeleeAction(owner.control.action) || next.controls[index].visible)) {
         match = index;
         break;
       }

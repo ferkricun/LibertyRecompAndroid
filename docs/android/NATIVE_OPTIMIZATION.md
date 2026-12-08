@@ -3516,3 +3516,20 @@ staging; preserve unrelated art and every existing input binding. Ambiguous
 controls retain a visible text label. Resource staging clears old generated
 PNGs and the APK's lastUpdateTime stamp triggers resource re-extraction.
 Device validation of final visual appearance remains required.
+
+## Playability pass: non-modal melee controls and rendered icon review
+
+Melee adds a compact adjacent Kick/Block pair above the action cluster,
+without replacing Run, Jump, Aim or Punch. Existing native bindings and
+held movement contacts survive entering melee. A collision-aware search
+avoids HUD reservations, ordinary controls and radar, with compact fallback
+for constrained viewports. Reduce the previous 3s grace to 900ms; held or
+queued melee input retains its controls so a short tap survives the LT lead.
+Regression fixtures check stable primary positions, held sprint across
+combat entry, the additional pair, and prior scoped melee admission.
+
+Render all 53 generated glyphs as real PNGs and inspect at 64px over a dark
+background. Refine kick, crouch, pick up, put away, reload, throw, look behind,
+parachute deployment/detach and smoke. Preserve the remaining clear symbols.
+No changes to game rendering or physical-controller mappings. Hardware
+validation is required, especially whether the native task exits promptly.

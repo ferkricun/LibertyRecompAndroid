@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
                           ContextTouchMode::kVehicleDriverUnknown, ContextTouchMode::kPhone,
                           ContextTouchMode::kParachuteFreefall, ContextTouchMode::kParachuteDeployed,
                           ContextTouchMode::kMinigame}) {
-          ContextTouchLayoutOptions options{.contextual=true,.armed=overlay!=1 && overlay!=11,
+          ContextTouchLayoutOptions options{.contextual=true,.armed=overlay!=1 && overlay!=9 && overlay!=11,
               .free_aim_available=true,.can_enter_vehicle=overlay==1};
           options.phone_visible=overlay==2 || overlay==7 || overlay==12;
           options.editing=overlay==3 || overlay==8 || overlay==13 || overlay==15;
@@ -83,13 +83,12 @@ int main(int argc, char** argv) {
             if (!options.phone_visible) {
               for (const auto action : {TouchAction::kAim, TouchAction::kWeaponWheel, TouchAction::kCameraCycle,
                     TouchAction::kLookBehind, TouchAction::kPhone}) require_action(action);
-               if (options.melee && !options.armed) {
-                 require_action(TouchAction::kMeleeKick);
-                 require_action(TouchAction::kMeleeBlock);
-               } else {
-                 require_action(TouchAction::kRunSprint);
-                 require_action(TouchAction::kJumpClimb);
-               }
+              require_action(TouchAction::kRunSprint);
+              require_action(TouchAction::kJumpClimb);
+              if (options.melee && !options.armed) {
+                require_action(TouchAction::kMeleeKick);
+                require_action(TouchAction::kMeleeBlock);
+              }
               require_action(TouchAction::kContext);
               for (size_t i=0;i<layout.control_count;++i) {
                 const auto& c=layout.controls[i];

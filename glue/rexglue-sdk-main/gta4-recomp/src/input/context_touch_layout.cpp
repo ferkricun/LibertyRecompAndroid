@@ -488,14 +488,7 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       right_stick.script = move.script;
     }
     if (mode == ContextTouchMode::kOnFoot || mode == ContextTouchMode::kPhone) {
-      if (mode == ContextTouchMode::kOnFoot && !options.phone_visible &&
-          options.melee && !options.armed) {
-        // Restore the contextual thumb cluster using dedicated melee records.
-        primary(A::kMeleeBlock, "BLOCK", 0, 0, 0);
-        primary(A::kAim, "AIM", 0, 1, 1, V::kRButton);
-        primary(A::kMeleeKick, "KICK", 0, 0, 2);
-        primary(A::kFire, "PUNCH", X_INPUT_GAMEPAD_B, 0, 3, V::kLButton);
-      } else if (mode == ContextTouchMode::kOnFoot && !options.phone_visible) {
+      if (mode == ContextTouchMode::kOnFoot && !options.phone_visible) {
         // SA-style thumb positions: Run owns the old Attack slot, Attack
         // owns the old Run slot, and both stay put across weapon changes.
         primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 0, V::kShift);
@@ -743,15 +736,14 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
     compact(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0,
             !phone,
             K::kNativeButton, V::kF);
-    const bool melee_cluster = mode == ContextTouchMode::kOnFoot && options.melee && !options.armed;
-    compact(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, !phone && !melee_cluster, K::kNativeButton, V::kShift);
-    compact(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, !phone && !melee_cluster, K::kNativeButton, V::kSpace);
+    compact(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, !phone, K::kNativeButton, V::kShift);
+    compact(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, !phone, K::kNativeButton, V::kSpace);
     compact(A::kCover, options.in_cover ? "EXIT COVER" : "COVER", X_INPUT_GAMEPAD_RIGHT_SHOULDER,
             0, !options.melee && !phone, K::kNativeButton, V::kQ);
     compact(A::kReload, "RELOAD", X_INPUT_GAMEPAD_B, 0,
             options.armed && !options.melee && !phone, K::kNativeButton, V::kR);
     compact(A::kAim, "AIM", 0, 1, !phone, K::kNativeTrigger, V::kRButton);
-    compact(A::kCrouch, "CROUCH", X_INPUT_GAMEPAD_LEFT_THUMB, 0, !options.melee && !phone);
+    compact(A::kCrouch, "CROUCH", X_INPUT_GAMEPAD_LEFT_THUMB, 0, !phone);
     compact(A::kWeaponWheel, "WEAPON", 0, 0, !phone && !options.activity.valid, K::kUtility);
     for (size_t i = 0; i < layout.control_count; ++i) {
       auto& selector = layout.controls[i];
@@ -795,6 +787,45 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
     compact(A::kCameraCycle, "CAMERA", X_INPUT_GAMEPAD_BACK, 0, !phone);
     compact(A::kLookBehind, "LOOK BACK", X_INPUT_GAMEPAD_RIGHT_THUMB, 0, !phone);
     compact(A::kPhone, "PHONE", X_INPUT_GAMEPAD_DPAD_UP, 0, !phone);
+  }
+  // Keep movement, entry, punch and the ordinary utility positions intact.
+  // Find a paired row above the attack cluster, near the action-side thumb.
+  // Fall back to the collision-aware compact placement on constrained screens.
+  if (mode == ContextTouchMode::kOnFoot && options.melee && !options.armed && !phone) {
+    const float r = std::min(radius, std::max(utility_radius, radius * 0.80f));
+    const float pair_step = 2.0f * r + gap;
+    const float scan = std::max(1.0f, r * 0.20f);
+    const auto clear = [&](float x, float y) {
+      if (x - r < cx || x + r > right - padding ||
+          y - r < viewport.safe_y + padding || y + r > bottom - padding) return false;
+      const float final_x = options.left_handed ? viewport.safe_x + right - x : x;
+      if (final_x - r < viewport.safe_x + viewport.safe_width * 0.34f &&
+          y - r < viewport.safe_y + viewport.safe_height * 0.40f) return false;
+      if (overlaps_weapon_hud(x, y, r)) return false;
+      for (size_t i = 0; i < layout.control_count; ++i) {
+        const auto& other = layout.controls[i];
+        if (!other.visible || other.kind == K::kLookSurface) continue;
+        if (std::hypot(x - other.center_x, y - other.center_y) <
+            r + other.radius + gap * 0.25f) return false;
+      }
+      return true;
+    };
+    const float attack_y = bottom - padding - radius - step -
+        (activity_sticks ? edge * kStickRadiusRatio * 2.0f + gap : 0.0f);
+    bool paired = false;
+    for (float y = attack_y - radius - gap - r; y - r >= viewport.safe_y + padding && !paired; y -= scan) {
+      for (float x = right - padding - r; x - pair_step - r >= cx; x -= scan) {
+        if (!clear(x, y) || !clear(x - pair_step, y)) continue;
+        add(A::kMeleeKick, "KICK", 0, 0, x - pair_step, y, r);
+        add(A::kMeleeBlock, "BLOCK", 0, 0, x, y, r);
+        paired = true;
+        break;
+      }
+    }
+    if (!paired) {
+      compact(A::kMeleeKick, "KICK", 0, 0);
+      compact(A::kMeleeBlock, "BLOCK", 0, 0);
+    }
   }
   if (mode == ContextTouchMode::kMinigame && !options.activity.valid) {
     // Admitted interactive contexts retain exact observed script prompts.
