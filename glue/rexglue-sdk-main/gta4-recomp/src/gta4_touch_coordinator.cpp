@@ -1106,7 +1106,7 @@ void GTA4_TouchEnsureMapWidgetActive(PPCContext& context, uint8_t* base, uint64_
       const uint32_t index=handle&0xffffu;
       if (handle && handle!=UINT32_MAX && index<kMapBlipCapacity) {
         const uint32_t object=LoadU32(base,kMapBlipTable+index*4);
-        if (object && object<=UINT32_MAX-92u && LoadU32(base,object)==handle) {
+        if (object && object<=UINT32_MAX-92u && LoadU32(base,object+4)==handle) {
           // sub_82147F48 reads +48/+52 for active objects or +32/+36 otherwise.
           const uint32_t pos=object+(LoadU8(base,object+8)?48u:32u);
           const gta4::touch::MapCoordinate stored{LoadFloat(base,pos),LoadFloat(base,pos+4)};
