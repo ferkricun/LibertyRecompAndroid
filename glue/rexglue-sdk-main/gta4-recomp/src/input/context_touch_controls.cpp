@@ -131,6 +131,8 @@ struct NativePulse {
   uint64_t pointer_id = 0;
   uint64_t epoch = 0;
   ContextTouchControl control{};
+  // A short melee tap must survive the initial lock-on-only poll.
+  bool melee_aim_lead = false;
 };
 
 struct RuntimeState {
@@ -616,16 +618,18 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
       context.weapon_type != g_runtime.context.weapon_type;
   if (weapon_changed || context.weapon_melee != g_runtime.context.weapon_melee) {
     g_runtime.melee_until_ns = 0;
-    // Never carry an old attack (or sub-poll tap) into a different weapon.
-    // Unrelated movement/camera/sprint contacts remain owned.
+    // Never carry an old attack (including a deferred melee tap) into a
+    // different weapon. Unrelated movement/camera/sprint contacts survive.
     for (auto it = g_runtime.pointers.begin(); it != g_runtime.pointers.end();) {
-      if (!it->second.editing && it->second.control.action == TouchAction::kFire) {
+      if (!it->second.editing && (it->second.control.action == TouchAction::kFire ||
+                                  IsMeleeAction(it->second.control.action))) {
         CancelOwnerLocked(it->first, it->second);
         it = g_runtime.pointers.erase(it);
       } else ++it;
     }
     std::erase_if(g_runtime.native_pulses, [](const NativePulse& pulse) {
-      return pulse.control.action == TouchAction::kFire;
+      return pulse.control.action == TouchAction::kFire ||
+             IsMeleeAction(pulse.control.action);
     });
   }
   g_runtime.context = context;
@@ -1146,6 +1150,15 @@ void BeginPoll(PPCContext&, uint8_t* base, uint64_t epoch, bool frontend, bool m
       g_runtime.awaiting_gameplay_poll = false;
     g_runtime.frozen_epoch = 0;
     g_runtime.look_x = g_runtime.look_y = g_runtime.zoom = 0;
+    // Carry only taps whose first frozen poll was used to establish LT.
+    // Normal taps remain single-epoch; CancelAll/CancelOwner and weapon
+    // transitions remove deferred melee taps just like other native pulses.
+    for (auto& pulse : g_runtime.native_pulses) {
+      if (pulse.melee_aim_lead && pulse.epoch == g_runtime.epoch) {
+        pulse.epoch = epoch;
+        pulse.melee_aim_lead = false;
+      }
+    }
     std::erase_if(g_runtime.native_pulses, [epoch](const NativePulse& p) { return p.epoch != epoch; });
   }
   g_runtime.frame_seconds = base ? std::bit_cast<float>(LoadU32(base, kGameplayTimeStepAddress))
@@ -1322,9 +1335,31 @@ void FreezeLocked(uint64_t epoch) {
   g_runtime.zoom = g_runtime.scoped_zoom ? g_runtime.zoom_quantizer.Quantize(
       zoom, 1.0, kPinchUnitsPerPixel, g_runtime.frame_seconds, kReferenceFrameSeconds) : 0;
   g_runtime.melee_kick = g_runtime.melee_block = false;
-  const auto freeze_melee = [](const ContextTouchControl& control) {
-    g_runtime.melee_kick |= control.action == TouchAction::kMeleeKick;
-    g_runtime.melee_block |= control.action == TouchAction::kMeleeBlock;
+  // Retail X/A are Kick/Block only with LT lock-on. The dedicated melee
+  // group already delivers their exact records; publishing X/A globally
+  // would also jump/sprint while the target is being acquired. Send LT via
+  // the normal native pad first, then the scoped record on the next poll.
+  ContextTouchControl aim{};
+  aim.action = TouchAction::kAim;
+  const uint8_t melee_aim = NativeTriggerValue(aim);
+  const bool melee_aim_ready = melee_aim != 0 && g_runtime.native_pad.active &&
+      g_runtime.native_pad.left_trigger == melee_aim;
+  const bool melee_allowed = g_runtime.layout.mode == ContextTouchMode::kOnFoot &&
+      !g_runtime.context.phone_visible && !g_runtime.weapon_wheel_open &&
+      (g_runtime.context.gameplay_allowed || g_runtime.context.activity.native_combat);
+  bool melee_requested = false;
+  const auto freeze_melee = [&](const ContextTouchControl& control) {
+    if (!IsMeleeAction(control.action) || !melee_allowed || !melee_aim) return false;
+    const bool visible = std::any_of(g_runtime.layout.controls.begin(),
+        g_runtime.layout.controls.begin() + g_runtime.layout.control_count,
+        [&](const auto& c) { return c.visible && SameControlIdentity(c, control); });
+    if (!visible) return false;
+    melee_requested = true;
+    if (melee_aim_ready) {
+      g_runtime.melee_kick |= control.action == TouchAction::kMeleeKick;
+      g_runtime.melee_block |= control.action == TouchAction::kMeleeBlock;
+    }
+    return !melee_aim_ready;
   };
   TouchNativePadState pad{.epoch = epoch};
   pad.active = !g_runtime.editor_session && g_runtime.context.input_user_known &&
@@ -1341,10 +1376,10 @@ void FreezeLocked(uint64_t epoch) {
       if (g_runtime.scoped_zoom && owner.control.action == TouchAction::kZoomIn) g_runtime.zoom = -255;
       if (g_runtime.scoped_zoom && owner.control.action == TouchAction::kZoomOut) g_runtime.zoom = 255;
     }
-    for (const auto& pulse : g_runtime.native_pulses) {
+    for (auto& pulse : g_runtime.native_pulses) {
       if (pulse.epoch == epoch) {
         MergeNativeControl(pad, pulse.control);
-        freeze_melee(pulse.control);
+        pulse.melee_aim_lead = freeze_melee(pulse.control);
         if (g_runtime.scoped_zoom && pulse.control.action == TouchAction::kZoomIn) g_runtime.zoom = -255;
         if (g_runtime.scoped_zoom && pulse.control.action == TouchAction::kZoomOut) g_runtime.zoom = 255;
       }
@@ -1368,6 +1403,9 @@ void FreezeLocked(uint64_t epoch) {
       pad.right_x = NativeAxis(use_look ? g_runtime.look_x : g_runtime.right_x);
       pad.right_y = NativeAxis(use_look ? -g_runtime.look_y : -g_runtime.right_y);
     }
+    // The explicit melee gesture takes precedence over simultaneous
+    // touch free-aim (important when the alternate trigger range is used).
+    if (melee_requested) pad.left_trigger = melee_aim;
     MergeWeaponSelectionLocked(pad, epoch);
   }
   if (REXCVAR_GET(gta4_touch_trace) && (g_runtime.look_x || g_runtime.look_y)) {

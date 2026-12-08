@@ -3458,3 +3458,20 @@ or rendering/audio optimization has changed. Regression assertions added
 for stable positions, combined triggers, alternate aim range, weapon
 transition, melee B+LT and cancel. Full host suite and device testing
 remain required; no claim of working melee animations before validation.
+
+## Melee lock-on prerequisite (touch Kick/Block)
+
+Rockstar's Xbox 360 manual maps LT to target lock-on, X to kick, and A to
+block/dodge in melee. The prior device trace showed a successful scoped
+native group decode (block=255) but aim=0 and admitted=0 in sub_823C4890.
+Keep the verified group-62/63 route rather than emitting global X/A, which
+would also jump or sprint. A deliberate Kick/Block contact now requests the
+same native LT lock-on range as Aim. If LT was not already present in the
+previous frozen pad, first publish LT alone, carry a short tap over one
+poll, then deliver the melee record while LT remains held. Existing manual
+LT allows immediate delivery. Release/cancel and weapon transitions clear
+requests; do not force target or animation admission. The alternate aim
+range is respected and ordinary jump/run, physical controls, phone/map and
+vehicle input remain unchanged. Regression coverage exercises these paths.
+The lead poll provides an acquisition opportunity, not a guarantee of
+retail target acquisition; verify actual animation and admission on device.

@@ -957,7 +957,11 @@ void OnFootAttackAlwaysAvailable() {
   facts.melee = false; Poll();
   assert(Control(A::kMeleeKick).visible && Control(A::kMeleeBlock).visible);
   Send(110, Phase::kDown, kick); Send(110, Phase::kUp, kick);
-  assert(Freeze().buttons == 0);
+  auto melee_pad = Freeze();
+  assert(melee_pad.buttons == 0 && melee_pad.left_trigger == 255);
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == 0);
+  Poll(); melee_pad = Freeze();
+  assert(melee_pad.buttons == 0 && melee_pad.left_trigger == 255);
   assert(GetTouchMeleeNativeMask(facts.epoch, 0) == kTouchMeleeKickMask);
   assert(GetTouchMeleeNativeMask(facts.epoch, 1) == 0);
   assert(GetTouchMeleeNativeMask(facts.epoch + 1, 0) == 0);
@@ -971,15 +975,23 @@ void OnFootAttackAlwaysAvailable() {
   assert(Current(kControlA, Action::kMeleeKick) == 0);
   assert(Current(kControlA, Action::kMeleeBlock) == 0);
   Poll();
+  assert(Freeze().left_trigger == 0);
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == 0);
+  Poll();
   Send(110, Phase::kDown, block);
-  assert(Freeze().buttons == 0);
+  melee_pad = Freeze();
+  assert(melee_pad.buttons == 0 && melee_pad.left_trigger == 255);
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == 0);
+  Poll(); melee_pad = Freeze();
+  assert(melee_pad.buttons == 0 && melee_pad.left_trigger == 255);
   assert(GetTouchMeleeNativeMask(facts.epoch, 0) == kTouchMeleeBlockMask);
   title_owned = true;
   assert(GetTouchMeleeNativeMask(facts.epoch, 0) == 0);
   title_owned = false;
   Poll(); Freeze();
   assert(GetTouchMeleeNativeMask(facts.epoch, 0) == kTouchMeleeBlockMask);
-  Poll(); Send(110, Phase::kUp, block); Freeze();
+  Poll(); Send(110, Phase::kUp, block);
+  assert(Freeze().left_trigger == 0);
   assert(GetTouchMeleeNativeMask(facts.epoch, 0) == 0);
   Poll(); Send(110, Phase::kDown, kick); Send(110, Phase::kCancel, kick);
   Freeze();
@@ -990,7 +1002,43 @@ void OnFootAttackAlwaysAvailable() {
     const auto& control = g_runtime.layout.controls[i];
     assert(!control.visible || !IsMeleeAction(control.action));
   }
-  std::cout << "PASS melee native group masks, no global pad or late-record aliases, sub-poll tap, held block, cancel, user isolation and expiry\n";
+  std::cout << "PASS melee native group masks, automatic LT lead, no global X/A, short tap, held block, cancel, user isolation and expiry\n";
+
+  // Existing manual LT permits an immediate kick, including alternate
+  // lock-on settings. Releasing the kick must not release manual aim.
+  Reset();
+  facts.melee_known = facts.melee = true;
+  facts.aim_settings_known = true;
+  facts.alternate_aim_setting = true;
+  facts.aim_threshold = 128;
+  Poll();
+  Send(111, Phase::kDown, Control(A::kAim));
+  assert(Freeze().left_trigger == 128);
+  Poll();
+  Send(112, Phase::kDown, Control(A::kMeleeKick));
+  Send(112, Phase::kUp, Control(A::kMeleeKick));
+  melee_pad = Freeze();
+  assert(melee_pad.buttons == 0 && melee_pad.left_trigger == 128);
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == kTouchMeleeKickMask);
+  Poll();
+  assert(Freeze().left_trigger == 128);
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == 0);
+  Poll(); Send(111, Phase::kUp, Control(A::kAim));
+  assert(Freeze().left_trigger == 0);
+
+  // A deferred tap may not cross a weapon transition.
+  facts.weapon_known = true;
+  facts.weapon_type = 0;
+  Poll();
+  Send(113, Phase::kDown, Control(A::kMeleeKick));
+  Send(113, Phase::kUp, Control(A::kMeleeKick));
+  assert(Freeze().left_trigger == 128);
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == 0);
+  facts.weapon_type = 7;
+  facts.armed = true;
+  Poll();
+  assert(Freeze().left_trigger == 0);
+  assert(GetTouchMeleeNativeMask(facts.epoch, 0) == 0);
 
   Reset();
   for (const bool eligible : {false, true, false}) {
