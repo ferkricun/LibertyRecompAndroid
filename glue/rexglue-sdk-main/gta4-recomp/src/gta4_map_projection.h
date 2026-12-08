@@ -142,7 +142,9 @@ struct MapWorldBounds {
   return std::hypot((a.x-b.x)*std::max(1.0,aspect),
                     (a.y-b.y)*std::max(1.0,1.0/aspect));
 }
-inline constexpr double kMapPinSnapRadius=0.035;
+// Select an icon only on a direct hit, not within a wide attraction halo.
+inline constexpr double kMapPinSnapRadius=0.012;
+inline constexpr double kDefaultMapPinOffsetX=0.0;
 
 [[nodiscard]] inline MapCoordinate CalibrateMapPinTouch(
     MapCoordinate touch, double aspect, double horizontal_offset) noexcept {
