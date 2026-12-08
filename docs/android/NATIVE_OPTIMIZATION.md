@@ -3566,3 +3566,38 @@ remain opt-in until individually measured on device.
 The independent Kick/Block pair now retains the original three-second
 combat grace; Run and Jump remain non-modal. The runtime fixture checks
 the deadline. Full controls regression remains pending.
+
+## Unbiased map pin calibration and block-local compressor peak scan
+
+The free waypoint default horizontal correction is now zero (formerly 0.015
+of the short screen side). Existing installations migrate the exact legacy
+offset. Native selectable-icon snapping uses the original touch, not a
+manually corrected coordinate, with a tighter short-side radius of 0.012
+(formerly 0.035). Relative pan retains its previous zoom tolerance; absolute
+waypoint creation also requires the captured zoom to match within
+max(0.01, zoom * 0.00001). The existing mirrored-axis correction and
+native waypoint creation/removal calls are unchanged. A tap while zoom is
+still changing can be rejected rather than place an inaccurate pin.
+
+With touch tracing enabled, map-pin-stored reports the coordinate read
+from the retail waypoint allocation after creation, validated against the
+handle at object +4. map-pin-queued reports one native icon-queue sample
+per handle, including the candidate UI-mapped center. The latter is not
+a measurement of final framebuffer pixels. Four hundred isolated
+projection round trips at five zoom scales and four aspect ratios and
+the snap-radius checks passed GCC and Clang using the exact published
+projection header. The full frontend suite and on-device visual precision
+have not been verified.
+
+The compressor peak-window routine now finishes each 21-sample block
+before moving to the next, reusing a 21-word suffix array in place of the
+275-word array. The magnitude validation, guest read order, fallback on
+exceptional inputs, and each of the 255 peak results remain unchanged.
+The exact published header and regression (verified by blob hashes)
+passed GCC and Clang -O3 and Clang ASan/UBSan: 10,000 blocks, 2,550,000
+reference peak comparisons, and 1,650 exceptional-input positions with
+no partial output and unchanged read order. A separate 50,000-block
+differential fixture passed. Seven alternating synthetic host trials of
+32,768 blocks: median GCC 16.281 -> 15.122 ms; Clang 21.585 -> 15.419 ms.
+These timings are for the isolated scan, not measured Android frame or
+callback improvements. Stock population and graphics settings unchanged.
