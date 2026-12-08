@@ -52,7 +52,7 @@ struct MapProjection {
   // Retail projected X is mirrored relative to the displayed map on Android.
   // Device trace confirms the negative X basis and the reversed drag; Y
   // already follows the finger. Reflect about the output midpoint, not
-  // about a guessed map rectangle. Keep the same transform for pan and tap.
+  // about a guessed map rectangle. This correction is for camera pan only.
   [[nodiscard]] MapProjection AlignDisplayedMap() const noexcept {
     auto aligned = *this;
     if (along_x.x < 0) {
@@ -115,6 +115,71 @@ struct MapProjection {
         return std::nullopt;
     }
     return p;
+  }
+};
+
+// Absolute waypoint projection from the original map camera, independent
+// of the touch-pan direction convention. Coordinates before the UI layout
+// are the point-icon coordinates returned by sub_82333CD0.
+struct MapPointProjection {
+  std::array<double,3> x{}, y{}, w{};
+  double scale_x=1, scale_y=1, offset_x=0, offset_y=0;
+
+  [[nodiscard]] static std::optional<MapPointProjection> FromNative(
+      const std::array<float,16>& m, double plane_z, double reciprocal_numerator,
+      double viewport_origin_x, double viewport_origin_y,
+      double viewport_scale_x, double viewport_scale_y) noexcept {
+    if (!std::isfinite(viewport_scale_x) || !std::isfinite(viewport_scale_y) ||
+        viewport_scale_x==0 || viewport_scale_y==0 ||
+        !std::isfinite(reciprocal_numerator) || reciprocal_numerator==0) return {};
+    MapPointProjection p;
+    p.w={m[3],m[7],double(m[11])*plane_z+m[15]};
+    const std::array<double,3> nx{m[0],m[4],double(m[8])*plane_z+m[12]};
+    const std::array<double,3> ny{m[1],m[5],double(m[9])*plane_z+m[13]};
+    for (size_t i=0;i<3;++i) {
+      p.x[i]=(reciprocal_numerator*nx[i]-viewport_origin_x*p.w[i])/viewport_scale_x;
+      p.y[i]=(reciprocal_numerator*ny[i]-viewport_origin_y*p.w[i])/viewport_scale_y;
+      if (!std::isfinite(p.x[i]) || !std::isfinite(p.y[i]) || !std::isfinite(p.w[i])) return {};
+    }
+    return p;
+  }
+
+  [[nodiscard]] std::optional<MapCoordinate> ScreenAt(MapCoordinate world) const noexcept {
+    if (!BoundedMapWorld(world)) return {};
+    const auto dot=[&](const auto& row) { return row[0]*world.x+row[1]*world.y+row[2]; };
+    const double denominator=dot(w);
+    if (!std::isfinite(denominator) || std::abs(denominator)<1e-12) return {};
+    const MapCoordinate out{scale_x*dot(x)/denominator+offset_x,
+                            scale_y*dot(y)/denominator+offset_y};
+    return FiniteMapCoordinate(out) ? std::optional{out} : std::nullopt;
+  }
+
+  [[nodiscard]] std::optional<MapCoordinate> WorldAt(MapCoordinate screen) const noexcept {
+    if (!FiniteMapCoordinate(screen) || !std::isfinite(scale_x) ||
+        !std::isfinite(scale_y) || scale_x<=0 || scale_y<=0) return {};
+    const double u=(screen.x-offset_x)/scale_x,v=(screen.y-offset_y)/scale_y;
+    const double a=x[0]-u*w[0],b=x[1]-u*w[1],c=u*w[2]-x[2];
+    const double d=y[0]-v*w[0],e=y[1]-v*w[1],f=v*w[2]-y[2];
+    const double det=a*e-b*d;
+    const double norm=std::max(std::abs(a*e),std::abs(b*d));
+    if (!std::isfinite(det) || norm==0 || std::abs(det)<=norm*1e-12) return {};
+    const MapCoordinate world{(c*e-b*f)/det,(a*f-c*d)/det};
+    if (!BoundedMapWorld(world)) return {};
+    const auto check=ScreenAt(world);
+    if (!check || std::hypot(check->x-screen.x,check->y-screen.y)>1e-7) return {};
+    return world;
+  }
+
+  [[nodiscard]] MapPointProjection WithOutputLayout(double sx,double sy,double ox,double oy) const noexcept {
+    auto result=*this;
+    result.scale_x=sx; result.scale_y=sy; result.offset_x=ox; result.offset_y=oy;
+    return result;
+  }
+  [[nodiscard]] bool MatchesNativeSample(const MapProjectionSample& sample,
+                                         double tolerance=0.0001) const noexcept {
+    const auto screen=ScreenAt(sample.world);
+    return screen && FiniteMapCoordinate(sample.screen) &&
+           std::hypot(screen->x-sample.screen.x,screen->y-sample.screen.y)<=tolerance;
   }
 };
 
