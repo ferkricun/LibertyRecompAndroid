@@ -66,9 +66,18 @@ int main() {
     }
     const Result ref = Reference(s, d, p);
     Result r{p};
+    unsigned translations = 0;
     r.ok = TryGatherSamples8(s, d, r.phase, r.last, r.current.data(),
-        r.next.data(), [&](uint32_t a) { return r.Read(a); });
+        r.next.data(), [&](uint32_t a) { return r.Read(a); },
+        [&](uint32_t first) {
+          ++translations;
+          return [&, first](uint32_t a) {
+            assert(a >= first && !(a & 1));
+            return r.Read(first + ((a - first) / 2) * 2);
+          };
+        });
     assert(r == ref);
+    assert(translations == unsigned(!(s & 1) && gta4::audio::GatherRunInRam(s, d, p)));
     if (!(s & 1) && gta4::audio::GatherRunInRam(s, d, p)) {
       assert(ref.ok);
       ++fast;
@@ -76,5 +85,24 @@ int main() {
     accepted += r.ok;
   }
   assert(fast > 400000 && accepted < 2000000 && accepted > fast);
+  // Exercise the actual volatile, big-endian reader with real backing memory.
+  std::array<uint16_t, 2048> words;
+  for (auto& word : words) word = uint16_t(g());
+  for (unsigned i = 0; i < 100000; ++i) {
+    const uint64_t s = 0x10000u + (g() % 512) * 2;
+    const uint64_t d = g() & 0x7FFFFFFFFull, p = g() & 0xFFFFFFFFFFull;
+    auto read = [&](uint32_t a) {
+      return __builtin_bswap16(static_cast<const volatile uint16_t*>(words.data())[(a - 0x10000u) / 2]);
+    };
+    Result a{p}, b{p};
+    a.ok = TryGatherSamples8(s, d, a.phase, a.last, a.current.data(), a.next.data(), read);
+    b.ok = TryGatherSamples8(s, d, b.phase, b.last, b.current.data(), b.next.data(), read,
+        [&](uint32_t first) {
+          const auto* start = static_cast<const volatile uint16_t*>(words.data()) + (first - 0x10000u) / 2;
+          return [start, first](uint32_t address) { return __builtin_bswap16(start[(address - first) / 2]); };
+        });
+    assert(a == b);
+  }
+  std::puts("100000 volatile memory comparisons passed");
   std::printf("2000000 exact comparisons, %u accepted, %u fast-path\n", accepted, fast);
 }
