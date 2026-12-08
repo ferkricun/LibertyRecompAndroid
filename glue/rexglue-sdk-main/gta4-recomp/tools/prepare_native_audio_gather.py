@@ -13,7 +13,13 @@ FINGERPRINT = 0x1b2bb3261af3ff66
 FAST = """\tif (ctx.r7.u32 == 2 &&
 \t    ::gta4::audio::TryGatherSamples8(ctx.r3.u64, ctx.r8.u64, ctx.r11.u64,
 \t        ctx.r9.u64, v10.u16, v12.u16,
-\t        [&](uint32_t address) { return REX_LOAD_U16(address); })) {
+\t        [&](uint32_t address) { return REX_LOAD_U16(address); },
+\t        [&](uint32_t first) {
+\t          const auto* start = reinterpret_cast<const volatile uint16_t*>(REX_RAW_ADDR(first));
+\t          return [start, first](uint32_t address) {
+\t            return __builtin_bswap16(start[(address - first) / 2]);
+\t          };
+\t        })) {
 \t\tctx.r10.s64 = 0;
 \t\tcr6.compare<uint32_t>(0, 0, xer);
 \t\tgoto loc_native_sample_gather_complete;
