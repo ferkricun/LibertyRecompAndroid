@@ -1586,6 +1586,12 @@ extern "C" void sub_82333CD0(PPCContext& context, uint8_t* base) {
       auto& target=point_caller ? g_map_native_pin_projection : g_map_tile_pin_projection;
       target={.projection=*native,.camera=camera,.zoom=zoom,
               .epoch=epoch,.revision=revision,.valid=true};
+#if defined(GTA4_TOUCH_LEGACY_HOST)
+      // The legacy host has no aspect-layout renderer; point coordinates
+      // already are in the output coordinate space.
+      if (point_caller || !SameMapPinView(g_map_native_pin_projection,epoch,revision,camera,zoom))
+        g_map_drawn_pin_projection=target;
+#endif
     } else if (REXCVAR_GET(gta4_touch_trace)) {
       static thread_local uint64_t last_failure=UINT64_MAX;
       if (last_failure!=epoch) {
@@ -1667,7 +1673,12 @@ extern "C" void sub_8233B330(PPCContext& context, uint8_t* base) {
           native->x==view.projection.x && native->y==view.projection.y &&
           native->w==view.projection.w;
     };
-    const auto* view=matches(g_map_native_pin_projection) ? &g_map_native_pin_projection :
+    const bool queued_this_poll=SameMapPinView(g_map_native_pin_projection,epoch,revision,camera,zoom) &&
+        g_map_native_pin_projection.epoch==epoch;
+    // A same-poll point projection belongs to queued icons even if another
+    // drawing phase has temporarily repurposed the camera matrix.
+    const auto* view=(queued_this_poll || matches(g_map_native_pin_projection)) ?
+        &g_map_native_pin_projection :
         matches(g_map_tile_pin_projection) ? &g_map_tile_pin_projection : nullptr;
     if (layout.active && view) {
       g_map_drawn_pin_projection=*view;
