@@ -34,8 +34,8 @@
 
 REXCVAR_DEFINE_BOOL(gta4_touch_trace, false, "GTA IV/Input/Touch",
                     "Trace joined touch pointer, layout, and retail action transactions");
-REXCVAR_DEFINE_DOUBLE(gta4_touch_map_pin_offset_x, 0.015, "GTA IV/Input/Touch",
-                     "Horizontal free waypoint calibration, fraction of shorter output side");
+REXCVAR_DEFINE_DOUBLE(gta4_touch_map_pin_offset_x, gta4::touch::kDefaultMapPinOffsetX, "GTA IV/Input/Touch",
+                     "Optional manual free waypoint X offset; default uses exact touch coordinates");
 
 namespace {
 
@@ -751,12 +751,15 @@ void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
     const auto calibrated=gta4::touch::CalibrateMapPinTouch(*g_replay.screen_tap,
         g_replay.tap_aspect, REXCVAR_GET(gta4_touch_map_pin_offset_x));
     auto point=aligned.WorldAt(calibrated);
-    const bool camera_matches=aligned.MatchesCamera(camera,zoom);
+    // A 3% zoom mismatch is tolerable for relative pan, not absolute placement.
+    // In particular it produces a visible position error away from the center.
+    const bool camera_matches=aligned.MatchesCamera(camera,zoom) &&
+        std::abs(snapshot.zoom-zoom)<=std::max(0.01f,zoom*0.00001f);
     if (camera_matches) {
       // Use native exact coordinates for a nearby selectable icon, never
       // the unrelated global cursor-selected blip.
       std::lock_guard lock(g_map_projection_mutex);
-      const auto hit=FindMapBlip(base,epoch,aligned,calibrated,camera,zoom,*bounds);
+      const auto hit=FindMapBlip(base,epoch,aligned,*g_replay.screen_tap,camera,zoom,*bounds);
       if (hit) {
         point=g_map_blips[*hit].world;
         g_replay.snapped_blip=hit;
@@ -1094,11 +1097,25 @@ void GTA4_TouchEnsureMapWidgetActive(PPCContext& context, uint8_t* base, uint64_
     nested.f1.f64 = point.x;
     nested.f2.f64 = point.y;
     __imp__sub_8224F8A8(nested,base);
-    if (REXCVAR_GET(gta4_touch_trace))
+    if (REXCVAR_GET(gta4_touch_trace)) {
+      const uint32_t handle=LoadU32(base,kMapWaypointHandle);
       REXLOG_INFO("gta4-touch: epoch={} owner=map-direct-pin touch={},{} world={},{} handle={:08X}->{:08X} snapped={} blip={}",
                   epoch,g_replay.screen_tap->x,g_replay.screen_tap->y,point.x,point.y,
-                  before,LoadU32(base,kMapWaypointHandle),bool(g_replay.snapped_blip),
+                  before,handle,bool(g_replay.snapped_blip),
                   g_replay.snapped_blip.value_or(UINT32_MAX));
+      const uint32_t index=handle&0xffffu;
+      if (handle && handle!=UINT32_MAX && index<kMapBlipCapacity) {
+        const uint32_t object=LoadU32(base,kMapBlipTable+index*4);
+        if (object && object<=UINT32_MAX-92u && LoadU32(base,object)==handle) {
+          // sub_82147F48 reads +48/+52 for active objects or +32/+36 otherwise.
+          const uint32_t pos=object+(LoadU8(base,object+8)?48u:32u);
+          const gta4::touch::MapCoordinate stored{LoadFloat(base,pos),LoadFloat(base,pos+4)};
+          if (gta4::touch::BoundedMapWorld(stored))
+            REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-stored world={},{} error-world={},{}",
+                        epoch,stored.x,stored.y,stored.x-point.x,stored.y-point.y);
+        }
+      }
+    }
   }
 }
 
