@@ -122,6 +122,6 @@ cp -r "$REPO/LibertyRecompLib/private/button_prompts/." "$RES/button_prompts/"
 mkdir -p "$RES/touch-icons"
 cp "$REPO/LibertyRecomp/res/touch-icons/"*.png "$RES/touch-icons/"
 # Generate original supplemental PNGs reproducibly; no Pillow or internet needed.
-python "$REPO/tools/generate_touch_pictograms.py" --output "$RES/touch-icons"
+python "$REPO/tools/generate_touch_pictograms.py" --output "$RES/touch-icons" --audit
 du -sh "$RES"
 echo "== done"

@@ -2,6 +2,7 @@
 """Original supplemental touch pictograms. Deterministic, standard library only."""
 import argparse
 import math
+import re
 from pathlib import Path
 import struct
 import zlib
@@ -123,6 +124,7 @@ def render(description):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--output",type=Path,required=True)
+    p.add_argument("--audit",action="store_true",help="Require every static layout icon in the staged resource directory")
     args=p.parse_args()
     args.output.mkdir(parents=True,exist_ok=True)
     for name,description in GLYPHS.items():
@@ -133,6 +135,25 @@ def main():
         data=target.read_bytes()
         if data[:8]!=b"\x89PNG\r\n\x1a\n" or len(data)<33:
             raise ValueError(f"Invalid touch icon: {target}")
+    if args.audit:
+        layout = Path(__file__).resolve().parents[1]/"glue/rexglue-sdk-main/gta4-recomp/src/input/context_touch_layout.cpp"
+        source = layout.read_text(encoding="utf-8")
+        table = re.search(r'const char\* ActionIconId[\s\S]*?constexpr std::array names = \{([\s\S]*?)\};',source)
+        labels = re.search(r'const char\* ContextTouchLabelIcon[\s\S]*?\n\}',source)
+        if not table or not labels:
+            raise RuntimeError("Touch icon catalog not found")
+        ids = set(re.findall(r'"([a-z_]+)"',table.group(1)))
+        ids.update(re.findall(r'return "([a-z_]+)"',labels.group(0)))
+        ids.update(("punch","enter_vehicle","exit_vehicle","joystick_base","joystick_thumb","next"))
+        for name in sorted(ids):
+            path=args.output/(name+".png")
+            data=path.read_bytes()
+            if data[:8]!=b"\x89PNG\r\n\x1a\n" or len(data)<33 or data[12:16]!=b"IHDR":
+                raise ValueError(f"Invalid touch icon: {path}")
+            w,h=struct.unpack(">II",data[16:24])
+            if not (0<w<=1024 and 0<h<=1024):
+                raise ValueError(f"Unsupported touch icon dimensions: {path}: {w}x{h}")
+        print(f"Touch icon audit: {len(ids)} distinct referenced PNGs present")
     print(f"Touch pictograms: {len(GLYPHS)} supplemental PNGs available")
 if __name__=="__main__":
     main()
