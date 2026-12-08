@@ -36,6 +36,8 @@ REXCVAR_DEFINE_BOOL(gta4_touch_trace, false, "GTA IV/Input/Touch",
                     "Trace joined touch pointer, layout, and retail action transactions");
 REXCVAR_DEFINE_DOUBLE(gta4_touch_map_pin_offset_x, gta4::touch::kDefaultMapPinOffsetX, "GTA IV/Input/Touch",
                      "Legacy map pin offset (ignored by native point projection)");
+REXCVAR_DEFINE_BOOL(gta4_touch_map_pin_snap_icons, false, "GTA IV/Input/Touch",
+                    "Opt in to snapping map taps to selectable nearby icons");
 
 namespace {
 
@@ -211,6 +213,7 @@ struct MapPinViewSnapshot {
   bool valid=false;
 };
 MapPinViewSnapshot g_map_native_pin_projection;
+MapPinViewSnapshot g_map_tile_pin_projection;
 MapPinViewSnapshot g_map_drawn_pin_projection;
 
 struct MapBlipSnapshot {
@@ -805,12 +808,14 @@ void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
         std::isfinite(zoom) && std::abs(native_zoom-zoom)<=std::max(0.01f,zoom*0.00001f);
     auto point=current ? pin_view.projection.WorldAt(*g_replay.screen_tap) : std::nullopt;
     if (point && bounds->Contains(*point)) {
-      std::lock_guard lock(g_map_projection_mutex);
-      const auto hit=FindMapBlip(base,epoch,pin_view.projection,*g_replay.screen_tap,
-                                camera,native_zoom,*bounds);
-      if (hit) {
-        point=g_map_blips[*hit].world;
-        g_replay.snapped_blip=hit;
+      if (REXCVAR_GET(gta4_touch_map_pin_snap_icons)) {
+        std::lock_guard lock(g_map_projection_mutex);
+        const auto hit=FindMapBlip(base,epoch,pin_view.projection,*g_replay.screen_tap,
+                                  camera,native_zoom,*bounds);
+        if (hit) {
+          point=g_map_blips[*hit].world;
+          g_replay.snapped_blip=hit;
+        }
       }
       g_replay.direct_waypoint=*point;
     }
@@ -1562,8 +1567,9 @@ extern "C" void sub_82333CD0(PPCContext& context, uint8_t* base) {
     const bool verified=native && native->MatchesNativeSample({input,raw});
     if (verified) {
       std::lock_guard lock(g_map_projection_mutex);
-      g_map_native_pin_projection={.projection=*native,.camera=camera,.zoom=zoom,
-                                   .epoch=epoch,.revision=revision,.valid=true};
+      auto& target=point_caller ? g_map_native_pin_projection : g_map_tile_pin_projection;
+      target={.projection=*native,.camera=camera,.zoom=zoom,
+              .epoch=epoch,.revision=revision,.valid=true};
     } else if (REXCVAR_GET(gta4_touch_trace)) {
       static thread_local uint64_t last_failure=UINT64_MAX;
       if (last_failure!=epoch) {
@@ -1637,8 +1643,18 @@ extern "C" void sub_8233B330(PPCContext& context, uint8_t* base) {
   const float zoom=LoadFloat(base,kMapCameraPosition+8);
   {
     std::lock_guard lock(g_map_projection_mutex);
-    if (layout.active && SameMapPinView(g_map_native_pin_projection,epoch,revision,camera,zoom)) {
-      g_map_drawn_pin_projection=g_map_native_pin_projection;
+    // Prefer a verified point-icon sample. An overview/tile sample is a
+    // fallback only if its full native mapping agrees with the draw-pass camera.
+    const auto native=ReadNativeMapPinProjection(base);
+    const auto matches=[&](const MapPinViewSnapshot& view) {
+      return native && SameMapPinView(view,epoch,revision,camera,zoom) &&
+          native->x==view.projection.x && native->y==view.projection.y &&
+          native->w==view.projection.w;
+    };
+    const auto* view=matches(g_map_native_pin_projection) ? &g_map_native_pin_projection :
+        matches(g_map_tile_pin_projection) ? &g_map_tile_pin_projection : nullptr;
+    if (layout.active && view) {
+      g_map_drawn_pin_projection=*view;
       const auto t=layout.transform;
       g_map_drawn_pin_projection.projection=
           g_map_native_pin_projection.projection.WithOutputLayout(t.sx,t.sy,t.ox,t.oy);
