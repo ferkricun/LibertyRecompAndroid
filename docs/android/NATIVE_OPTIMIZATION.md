@@ -3533,3 +3533,36 @@ background. Refine kick, crouch, pick up, put away, reload, throw, look behind,
 parachute deployment/detach and smoke. Preserve the remaining clear symbols.
 No changes to game rendering or physical-controller mappings. Hardware
 validation is required, especially whether the native task exits promptly.
+
+## Restore stock Android population and reduce resampler address translation
+
+Android launch and internal fallback population defaults are now 1.0 for
+traffic, parked cars, ambient and scenario pedestrians. Adaptive ambient
+population defaults OFF; the explicit option remains available. Desktop
+population defaults remain unchanged. Existing Android args.txt files migrate
+the exact former 0.4 launch values to 1.0 and remove exact persisted legacy
+0.4 config lines. Other explicit custom values remain intact. The original
+guest setters still own population and mission suppression. No draw-distance,
+quality, simulation or script changes are made by this restoration. At
+identity scale with diagnostics disabled, skip reading/scaling/writing the
+already-correct guest value; with diagnostics enabled retain existing logging.
+
+For sub_821B0310's already-validated eight-pair resampler gather, construct
+one run-specific volatile big-endian halfword reader using REX_RAW_ADDR on
+the first address. The existing window, phase-wrap and offset-wrap guards
+prove that all selected halfwords share the same linear RAM mapping. Keep
+all sixteen reads, their order, last address, final phase and lanes. The
+old per-pair reader remains the fallback for non-contiguous valid runs;
+the original generated function remains the fingerprint-drift fallback.
+No audio arithmetic, queue or DSP quality change. Local standalone fixture:
+2,000,000 independent address/read-sequence comparisons (1,341,200 accepted,
+802,401 translated runs) and 100,000 actual volatile-memory comparisons
+passed Clang/GCC -O3 and Clang ASan/UBSan. No measured Android speedup or
+full Android build is claimed. Actual generated TU integration, migration
+on an installed APK and full-density pursuit performance require device
+validation. The prior mixer-priority and memory-order NEON experiments
+remain opt-in until individually measured on device.
+
+The independent Kick/Block pair now retains the original three-second
+combat grace; Run and Jump remain non-modal. The runtime fixture checks
+the deadline. Full controls regression remains pending.
