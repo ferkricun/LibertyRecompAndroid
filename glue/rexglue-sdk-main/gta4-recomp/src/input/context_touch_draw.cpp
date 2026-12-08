@@ -192,6 +192,8 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
         (control.action >= A::kEditDone && control.action <= A::kEditAimSpeed) ||
         control.action == A::kEditVehicleSpeed || control.action == A::kEditFlightSpeed ||
         control.action == A::kEditInvertY ||
+        control.action == A::kFreeAim || control.action == A::kHeliAction ||
+        (control.action == A::kHeadlights && std::string_view(control.label.data()) != "LIGHTS") ||
         std::string_view(control.icon_id.data()) == "action";
     const ImVec2 icon_center(center.x, center.y - (captioned ? radius * .14f : 0.0f));
     if (control.icon_id[0] &&

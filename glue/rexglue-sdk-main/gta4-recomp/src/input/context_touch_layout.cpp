@@ -166,7 +166,8 @@ void AddButtonGrid(ContextTouchLayout& layout, std::span<const ButtonDescription
 const char* ContextTouchLabelIcon(std::string_view label) noexcept {
   // Keep labels for script/utility actions even when sharing a pictogram.
   // Unknown prompts use a neutral interaction glyph, not a misleading button.
-  if (label == "PICK UP" || label == "PLACE" || label == "PLACE BALL") return "pick_up";
+  if (label == "PICK UP") return "pick_up";
+  if (label == "PLACE" || label == "PLACE BALL") return "place_ball";
   if (label == "PUT AWAY") return "put_away";
   if (label == "KICK") return "melee_kick";
   if (label == "BLOCK") return "melee_block";
@@ -175,8 +176,15 @@ const char* ContextTouchLabelIcon(std::string_view label) noexcept {
   if (label == "AIM" || label == "FOCUS" || label == "PRECISE" || label == "STEADY" || label == "FAST AIM") return "aim";
   if (label == "UP" || label == "MOVE UP" || label == "LOOK UP" || label == "RIGHT UP" || label == "VEHICLE UP" || label == "GUN UP" || label == "ASCEND") return "up";
   if (label == "DOWN" || label == "MOVE DOWN" || label == "LOOK DOWN" || label == "RIGHT DOWN" || label == "VEHICLE DOWN" || label == "GUN DOWN" || label == "DESCEND" || label == "DROP") return "down";
-  if (label == "LEFT" || label == "MOVE LEFT" || label == "LOOK LEFT" || label == "RIGHT LEFT" || label == "STEER LEFT" || label == "GUN LEFT" || label == "YAW LEFT" || label == "TARGET LEFT" || label == "ROTATE LEFT" || label == "HOTWIRE LEFT") return "left";
-  if (label == "RIGHT" || label == "MOVE RIGHT" || label == "LOOK RIGHT" || label == "RIGHT RIGHT" || label == "STEER RIGHT" || label == "GUN RIGHT" || label == "YAW RIGHT" || label == "TARGET RIGHT" || label == "ROTATE RIGHT" || label == "HOTWIRE RIGHT") return "right";
+  if (label == "LEFT" || label == "MOVE LEFT" || label == "LOOK LEFT" || label == "RIGHT LEFT" || label == "STEER LEFT" || label == "GUN LEFT" || label == "YAW LEFT" || label == "TARGET LEFT" || label == "HOTWIRE LEFT") return "left";
+  if (label == "RIGHT" || label == "MOVE RIGHT" || label == "LOOK RIGHT" || label == "RIGHT RIGHT" || label == "STEER RIGHT" || label == "GUN RIGHT" || label == "YAW RIGHT" || label == "TARGET RIGHT" || label == "HOTWIRE RIGHT") return "right";
+  if (label == "ROTATE LEFT") return "rotate_left";
+  if (label == "ROTATE RIGHT") return "rotate_right";
+  if (label == "HORIZONTAL" || label == "RIGHT HORIZONTAL") return "horizontal";
+  if (label == "VERTICAL" || label == "RIGHT VERTICAL") return "vertical";
+  if (label.starts_with("POWER ")) return "power";
+  if (label.starts_with("OPPONENT ")) return "opponent";
+  if (label == "DANCE" || label == "BEAT") return "dance";
   if (label == "CONFIRM" || label == "ACCEPT" || label == "SELECT" || label == "READY" || label == "PLAY" || label == "CONTINUE" || label == "DONE" || label == "A") return "confirm";
   if (label == "BACK" || label == "REPOSITION" || label == "AIM AGAIN" || label == "B") return "back";
   if (label == "CANCEL") return "cancel";
@@ -184,7 +192,8 @@ const char* ContextTouchLabelIcon(std::string_view label) noexcept {
   if (label == "ENTER") return "enter_vehicle";
   if (label == "PAUSE" || label == "START") return "pause";
   if (label == "SKIP" || label == "SKIP SHOT" || label == "SKIP TRIP") return "next";
-  if (label == "NEXT WEAPON" || label == "HURRY") return "next";
+  if (label == "NEXT WEAPON") return "next";
+  if (label == "HURRY") return "speed";
   if (label == "PREV WEAPON") return "previous";
   if (label == "NEXT RADIO") return "radio_next";
   if (label == "PREV RADIO") return "radio_previous";
@@ -207,8 +216,10 @@ const char* ContextTouchLabelIcon(std::string_view label) noexcept {
   if (label == "DELETE") return "delete";
   if (label == "SCORE") return "score";
   if (label == "INSTRUCTIONS") return "help";
-  if (label == "DRINK" || label == "POP CORK") return "drink";
-  if (label == "THROW" || label == "SWING") return "throw";
+  if (label == "DRINK") return "drink";
+  if (label == "POP CORK") return "pop_cork";
+  if (label == "THROW") return "throw";
+  if (label == "SWING") return "golf_swing";
   if (label == "HIGHER") return "up";
   if (label == "LOWER") return "down";
   if (label == "DEPLOY") return "deploy";
