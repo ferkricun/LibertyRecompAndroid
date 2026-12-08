@@ -520,6 +520,8 @@ public class LibertyActivity extends SDLActivity {
             {"--gta4_parked_car_density_scale=0.4", "--gta4_parked_car_density_scale=1.0"},
             {"--gta4_ped_density_scale=0.4", "--gta4_ped_density_scale=1.0"},
             {"--gta4_scenario_ped_density_scale=0.4", "--gta4_scenario_ped_density_scale=1.0"},
+            // Previous guessed map-pin offset is no longer the default.
+            {"--gta4_touch_map_pin_offset_x=0.015", null},
     };
 
     /**
@@ -533,6 +535,7 @@ public class LibertyActivity extends SDLActivity {
             "gta4_parked_car_density_scale = 0.4",
             "gta4_ped_density_scale = 0.4",
             "gta4_scenario_ped_density_scale = 0.4",
+            "gta4_touch_map_pin_offset_x = 0.015",
     };
 
     /**
