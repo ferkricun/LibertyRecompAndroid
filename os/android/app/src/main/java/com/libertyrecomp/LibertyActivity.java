@@ -515,6 +515,11 @@ public class LibertyActivity extends SDLActivity {
             {"# 30 FPS with VSync: 30 divides the 60 Hz panel evenly.", null},
             {"--gta4_present_mode=vsync", null},
             {"--gta4_fsr1_quality=quality", null},
+            // Restore retail population for installs carrying the old Android defaults.
+            {"--gta4_traffic_density_scale=0.4", "--gta4_traffic_density_scale=1.0"},
+            {"--gta4_parked_car_density_scale=0.4", "--gta4_parked_car_density_scale=1.0"},
+            {"--gta4_ped_density_scale=0.4", "--gta4_ped_density_scale=1.0"},
+            {"--gta4_scenario_ped_density_scale=0.4", "--gta4_scenario_ped_density_scale=1.0"},
     };
 
     /**
@@ -524,6 +529,10 @@ public class LibertyActivity extends SDLActivity {
      */
     private static final String[] CONFIG_LINE_REMOVALS = {
             "gta4_output_height_cap = 720",
+            "gta4_traffic_density_scale = 0.4",
+            "gta4_parked_car_density_scale = 0.4",
+            "gta4_ped_density_scale = 0.4",
+            "gta4_scenario_ped_density_scale = 0.4",
     };
 
     /**
