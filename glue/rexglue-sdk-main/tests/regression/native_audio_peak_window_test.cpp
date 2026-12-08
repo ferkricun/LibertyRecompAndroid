@@ -38,10 +38,18 @@ int main() {
     for (unsigned i = 0; i < peaks.size(); ++i) assert(peaks[i] == Reference(input, i));
   }
   for (uint32_t bad : {1u, 0x80000001u, 0x0FFFFFFFu, 0x7F800000u, 0x7FC00000u, 0xFF800000u}) {
-    input.fill(0); input[274] = bad;
-    peaks.fill(0x12345678u);
-    assert(!build());
-    assert(std::all_of(peaks.begin(), peaks.end(), [](uint32_t v) {return v == 0x12345678u;}));
+    // Reject every possible input position, including the partial final
+    // block, before publishing any output or reading later sample words.
+    for (unsigned at = 0; at < kPeakHistory + kPeakFastSamples; ++at) {
+      input.fill(0); input[at] = bad;
+      peaks.fill(0x12345678u);
+      unsigned reads = 0;
+      const bool ok = BuildPeakWindow(peaks,
+          [&](unsigned i) { assert(reads++ == i); return input[i]; },
+          [&](unsigned i) { assert(reads++ == kPeakHistory + i); return input[kPeakHistory+i]; });
+      assert(!ok && reads == at+1);
+      assert(std::all_of(peaks.begin(), peaks.end(), [](uint32_t v) {return v == 0x12345678u;}));
+    }
   }
   assert(PeakAddressDomain(0x100000, 0x10000C, 0x200000, 0x831CC480, 0));
   assert(PeakAddressDomain(0x100000, 0x10019C, 0x200000, 0x831CC480, 100));
