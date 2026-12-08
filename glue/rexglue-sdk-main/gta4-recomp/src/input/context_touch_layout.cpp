@@ -29,25 +29,25 @@ void SetLabel(ContextTouchControl& control, const char* label) {
 
 const char* ActionIconId(TouchAction action) {
   constexpr std::array names = {
-      "none", "move", "camera", "fire", "aim", "free_aim",
-      "run_sprint", "jump_climb", "context", "reload", "cover", "crouch",
-      "weapon_next", "weapon_previous", "weapon_wheel", "phone", "pause", "more",
-      "settings", "accelerate", "brake", "handbrake", "vehicle_fire", "vehicle_alt_fire",
+      "action", "joystick_base", "camera", "fire", "aim", "free_aim",
+      "run_sprint", "jump_climb", "action", "reload", "cover", "crouch",
+      "next", "previous", "weapon_wheel", "phone", "pause", "more",
+      "settings", "accelerate", "brake", "handbrake", "vehicle_fire", "vehicle_fire",
       "horn", "headlights", "radio_previous", "radio_next", "camera_cycle", "look_behind",
-      "heli_yaw_left", "heli_yaw_right", "heli_ascend", "heli_descend", "heli_action", "phone_up",
-      "phone_down", "phone_left", "phone_right", "phone_accept", "phone_back", "deploy",
-      "parachute_brake_left", "parachute_brake_right", "detach", "smoke", "native_a", "native_b",
-      "native_x", "native_y", "native_up", "native_down", "native_left", "native_right",
-      "native_start", "native_back", "native_left_shoulder", "native_right_shoulder", "native_left_thumb", "native_right_thumb",
-      "native_left_trigger", "native_right_trigger", "native_left_stick", "native_right_stick", "script", "zoom_in",
-      "zoom_out", "edit_done", "edit_reset", "edit_smaller", "edit_larger", "edit_opacity",
-      "edit_handedness", "edit_floating", "edit_camera_speed", "edit_aim_speed", "weapon_select", "activity_right_stick",
-      "edit_vehicle_speed", "edit_flight_speed", "edit_invert_y",
-      "activity_primary", "activity_secondary", "melee_kick", "melee_block",
+      "heli_yaw_left", "heli_yaw_right", "heli_ascend", "heli_descend", "action", "up",
+      "down", "left", "right", "confirm", "back", "deploy",
+      "parachute_brake_left", "parachute_brake_right", "detach", "smoke", "confirm", "back",
+      "action", "action", "up", "down", "left", "right",
+      "pause", "back", "action", "action", "joystick_base", "joystick_base",
+      "action", "action", "joystick_base", "joystick_base", "action", "zoom_in",
+      "zoom_out", "confirm", "reset", "minus", "plus", "opacity",
+      "handedness", "joystick_base", "speed", "speed", "weapon_select", "joystick_base",
+      "speed", "speed", "invert",
+      "action", "action", "melee_kick", "melee_block",
   };
   static_assert(names.size() == static_cast<size_t>(TouchAction::kCount));
   const auto index = static_cast<size_t>(action);
-  return index < names.size() ? names[index] : "none";
+  return index < names.size() ? names[index] : "action";
 }
 
 const char* ScriptLabel(TouchScriptControl control) {
@@ -123,6 +123,7 @@ void AddCircle(ContextTouchLayout& layout, ContextTouchControlKind kind, rex::ui
       .maximum_y = y + radius,
   };
   SetLabel(control, label);
+  std::snprintf(control.icon_id.data(), control.icon_id.size(), "%s", ContextTouchLabelIcon(label));
   AddControl(layout, control);
 }
 
@@ -161,6 +162,62 @@ void AddButtonGrid(ContextTouchLayout& layout, std::span<const ButtonDescription
 }
 
 }  // namespace
+
+const char* ContextTouchLabelIcon(std::string_view label) noexcept {
+  // Keep labels for script/utility actions even when sharing a pictogram.
+  // Unknown prompts use a neutral interaction glyph, not a misleading button.
+  if (label == "PICK UP" || label == "PLACE" || label == "PLACE BALL") return "pick_up";
+  if (label == "PUT AWAY") return "put_away";
+  if (label == "KICK") return "melee_kick";
+  if (label == "BLOCK") return "melee_block";
+  if (label == "PUNCH") return "punch";
+  if (label == "ATTACK" || label == "FIRE") return "fire";
+  if (label == "AIM" || label == "FOCUS" || label == "PRECISE" || label == "STEADY" || label == "FAST AIM") return "aim";
+  if (label == "UP" || label == "MOVE UP" || label == "LOOK UP" || label == "RIGHT UP" || label == "VEHICLE UP" || label == "GUN UP" || label == "ASCEND") return "up";
+  if (label == "DOWN" || label == "MOVE DOWN" || label == "LOOK DOWN" || label == "RIGHT DOWN" || label == "VEHICLE DOWN" || label == "GUN DOWN" || label == "DESCEND" || label == "DROP") return "down";
+  if (label == "LEFT" || label == "MOVE LEFT" || label == "LOOK LEFT" || label == "RIGHT LEFT" || label == "STEER LEFT" || label == "GUN LEFT" || label == "YAW LEFT" || label == "TARGET LEFT" || label == "ROTATE LEFT" || label == "HOTWIRE LEFT") return "left";
+  if (label == "RIGHT" || label == "MOVE RIGHT" || label == "LOOK RIGHT" || label == "RIGHT RIGHT" || label == "STEER RIGHT" || label == "GUN RIGHT" || label == "YAW RIGHT" || label == "TARGET RIGHT" || label == "ROTATE RIGHT" || label == "HOTWIRE RIGHT") return "right";
+  if (label == "CONFIRM" || label == "ACCEPT" || label == "SELECT" || label == "READY" || label == "PLAY" || label == "CONTINUE" || label == "DONE" || label == "A") return "confirm";
+  if (label == "BACK" || label == "REPOSITION" || label == "AIM AGAIN" || label == "B") return "back";
+  if (label == "CANCEL") return "cancel";
+  if (label == "EXIT" || label == "LEAVE" || label == "EXIT TAXI") return "exit";
+  if (label == "ENTER") return "enter_vehicle";
+  if (label == "PAUSE" || label == "START") return "pause";
+  if (label == "SKIP" || label == "SKIP SHOT" || label == "SKIP TRIP") return "next";
+  if (label == "NEXT WEAPON" || label == "HURRY") return "next";
+  if (label == "PREV WEAPON") return "previous";
+  if (label == "NEXT RADIO") return "radio_next";
+  if (label == "PREV RADIO") return "radio_previous";
+  if (label == "PHONE") return "phone";
+  if (label == "ZOOM IN" || label == "ZOOM +") return "zoom_in";
+  if (label == "ZOOM OUT" || label == "ZOOM -") return "zoom_out";
+  if (label == "COVER" || label == "EXIT COVER") return "cover";
+  if (label == "DUCK" || label == "CROUCH") return "crouch";
+  if (label == "RELOAD") return "reload";
+  if (label == "SPRINT" || label == "RUN") return "run_sprint";
+  if (label == "JUMP") return "jump_climb";
+  if (label == "ACCELERATE" || label == "THROTTLE UP" || label == "THROTTLE") return "accelerate";
+  if (label == "BRAKE" || label == "THROTTLE DOWN") return "brake";
+  if (label == "HANDBRAKE") return "handbrake";
+  if (label == "LIGHTS") return "headlights";
+  if (label == "HORN") return "horn";
+  if (label == "CAMERA") return "camera_cycle";
+  if (label == "LOOK BACK") return "look_behind";
+  if (label == "VIEW") return "view";
+  if (label == "DELETE") return "delete";
+  if (label == "SCORE") return "score";
+  if (label == "INSTRUCTIONS") return "help";
+  if (label == "DRINK" || label == "POP CORK") return "drink";
+  if (label == "THROW" || label == "SWING") return "throw";
+  if (label == "HIGHER") return "up";
+  if (label == "LOWER") return "down";
+  if (label == "DEPLOY") return "deploy";
+  if (label == "L BRAKE") return "parachute_brake_left";
+  if (label == "R BRAKE") return "parachute_brake_right";
+  if (label == "DETACH") return "detach";
+  if (label == "SMOKE") return "smoke";
+  return "action";
+}
 
 ContextTouchLayout BuildContextTouchLayout(
     ContextTouchMode mode, const ContextTouchViewport& viewport,
@@ -377,7 +434,7 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
     SetLabel(c, label);
     std::snprintf(c.accessible_name.data(), c.accessible_name.size(), "%s", label);
     // Stable filenames can be supplied later without changing input ownership.
-    const char* icon_id = ActionIconId(action);
+    const char* icon_id = action == A::kScript ? ContextTouchLabelIcon(label) : ActionIconId(action);
     // Shared action identities must not imply shared visual meanings.
     if (action == A::kFire && (std::strcmp(label, "PUNCH") == 0 ||
                               std::strcmp(label, "ATTACK") == 0)) icon_id = "punch";
@@ -693,8 +750,9 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
         SetLabel(selector, name.data());
         std::snprintf(selector.accessible_name.data(), selector.accessible_name.size(),
                       "%s: tap or swipe to cycle; hold to select", name.data());
-        std::snprintf(selector.icon_id.data(), selector.icon_id.size(), "weapon_%u",
-                      options.weapon_types[options.current_weapon_slot]);
+        // No per-weapon PNGs are shipped; keep the wheel pictogram and
+        // weapon name rather than negatively caching nonexistent IDs.
+        std::snprintf(selector.icon_id.data(), selector.icon_id.size(), "weapon_wheel");
       }
     }
     compact(A::kFreeAim, "FREE AIM", 0, 1,
@@ -1007,6 +1065,7 @@ ContextTouchLayout BuildCutsceneSkipLayout(const ContextTouchViewport& viewport)
   b.minimum_x = b.center_x - b.radius; b.maximum_x = b.center_x + b.radius;
   b.minimum_y = b.center_y - b.radius; b.maximum_y = b.center_y + b.radius;
   b.label = {'S', 'K', 'I', 'P', '\0'};
+  std::snprintf(b.icon_id.data(), b.icon_id.size(), "next");
   return layout;
 }
 

@@ -184,9 +184,29 @@ void DrawContextTouchLayer(ImDrawList* draw, ImFont* font, float font_size,
         draw->AddCircleFilled(thumb, radius * 0.34f, color(255,255,255,210.0f), 32);
       continue; // Keep the moving thumb unobstructed by a static icon or label.
     }
+    using A = TouchAction;
+    // A contextual script label carries information a generic pictogram
+    // cannot express (e.g. Power X vs Power Y, or a mission-specific action).
+    const bool captioned = control.kind == ContextTouchControlKind::kScriptButton ||
+        control.action == A::kWeaponSelect || control.action == A::kWeaponWheel ||
+        (control.action >= A::kEditDone && control.action <= A::kEditAimSpeed) ||
+        control.action == A::kEditVehicleSpeed || control.action == A::kEditFlightSpeed ||
+        control.action == A::kEditInvertY ||
+        std::string_view(control.icon_id.data()) == "action";
+    const ImVec2 icon_center(center.x, center.y - (captioned ? radius * .14f : 0.0f));
     if (control.icon_id[0] &&
-        draw_texture(control.icon_id.data(), center, radius, active ? 255.0f : 210.0f)) {
-      using A = TouchAction;
+        draw_texture(control.icon_id.data(), icon_center, radius * (captioned ? .82f : 1.0f),
+                     active ? 255.0f : 210.0f)) {
+      if (captioned && control.label[0]) {
+        const float natural_size = std::min(font_size, radius * .43f);
+        const auto natural = font->CalcTextSizeA(natural_size, FLT_MAX, 0.0f, control.label.data());
+        const float size = natural.x > 0.0f ? std::min(natural_size, natural_size * radius * 1.9f / natural.x) : natural_size;
+        const auto extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, control.label.data());
+        const ImVec2 pos(center.x - extent.x * .5f, center.y + radius * .59f - extent.y * .5f);
+        draw->AddRectFilled(ImVec2(pos.x-2, pos.y-1), ImVec2(pos.x+extent.x+2, pos.y+extent.y+1),
+                            color(0,0,0,220.0f), 3.0f);
+        draw->AddText(font, size, pos, color(255,255,255,255.0f), control.label.data());
+      }
       if (control.action == A::kRadioPrevious || control.action == A::kRadioNext) {
         const char* sign = control.action == A::kRadioPrevious ? "-" : "+";
         const float size = radius * 0.48f;

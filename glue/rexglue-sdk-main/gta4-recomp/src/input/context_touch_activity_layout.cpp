@@ -131,6 +131,7 @@ ContextTouchLayout BuildTouchActivityLayout(const ContextTouchViewport& v,
     c.minimum_x = x - radius; c.maximum_x = x + radius;
     c.minimum_y = y - radius; c.maximum_y = y + radius;
     Text(c.label, name); Text(c.accessible_name, name);
+    Text(c.icon_id, ContextTouchLabelIcon(name));
     append(c);
   };
   const auto raw = [&](uint32_t id, std::string_view name) { button(query(Q::kRawButton, id, 0), name); };
@@ -286,6 +287,7 @@ ContextTouchLayout BuildTouchActivityLayout(const ContextTouchViewport& v,
   pause.center_x = v.safe_x + padding + pause.radius;
   pause.center_y = v.safe_y + padding + pause.radius;
   Text(pause.label, "PAUSE"); Text(pause.accessible_name, "Pause");
+  Text(pause.icon_id, "pause");
   append(pause);
   if (options.left_handed) {
     for (size_t i = 0; i < layout.control_count; ++i) {

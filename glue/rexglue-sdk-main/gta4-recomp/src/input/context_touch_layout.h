@@ -6,6 +6,7 @@
 #include "input/context_touch_activity_types.h"
 #include <optional>
 #include <span>
+#include <string_view>
 
 #include <rex/ui/virtual_key.h>
 
@@ -199,6 +200,9 @@ class ContextTouchKeyLatch {
   std::array<uint16_t, 256> refcounts_{};
   std::array<uint64_t, 256> pressed_epoch_{};
 };
+
+// Semantic pictograms for original help prompts and activity-specific labels.
+const char* ContextTouchLabelIcon(std::string_view label) noexcept;
 
 ContextTouchLayout BuildContextTouchLayout(
     ContextTouchMode mode, const ContextTouchViewport& viewport,
