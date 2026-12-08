@@ -951,8 +951,11 @@ void OnFootAttackAlwaysAvailable() {
   const auto kick = Control(A::kMeleeKick);
   const auto block = Control(A::kMeleeBlock);
   assert(kick.pad_buttons == 0 && block.pad_buttons == 0);
-  assert(std::string_view(Control(A::kJumpClimb).label.data()) == "JUMP");
-  assert(std::string_view(Control(A::kRunSprint).label.data()) == "RUN");
+  assert(!Control(A::kJumpClimb, false).visible);
+  assert(!Control(A::kRunSprint, false).visible);
+  const auto melee_punch = Control(A::kFire);
+  assert(std::string_view(melee_punch.label.data()) == "PUNCH");
+  assert(kick.center_y == melee_punch.center_y && block.center_y > melee_punch.center_y);
   assert(std::string_view(Control(A::kContext).label.data()) == "ENTER");
   facts.melee = false; Poll();
   assert(Control(A::kMeleeKick).visible && Control(A::kMeleeBlock).visible);

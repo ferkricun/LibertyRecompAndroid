@@ -53,6 +53,32 @@ std::string_view ExtraLabel(TouchScriptControl binding) {
 }
 }  // namespace
 
+uint16_t TouchMenuPadButton(TouchScriptControl binding) noexcept {
+  using namespace rex::input;
+  binding = CanonicalTouchScriptControl(binding);
+  if (binding.kind == Q::kRawButton) {
+    switch (binding.action) {
+      case 8: return X_INPUT_GAMEPAD_DPAD_UP;
+      case 9: return X_INPUT_GAMEPAD_DPAD_DOWN;
+      case 10: return X_INPUT_GAMEPAD_DPAD_LEFT;
+      case 11: return X_INPUT_GAMEPAD_DPAD_RIGHT;
+      case 16: return X_INPUT_GAMEPAD_A;
+      case 17: return X_INPUT_GAMEPAD_B;
+      default: return 0;
+    }
+  }
+  if (binding.kind != Q::kControlHeld) return 0;
+  switch (binding.action) {
+    case 64: return X_INPUT_GAMEPAD_DPAD_DOWN;
+    case 65: return X_INPUT_GAMEPAD_DPAD_UP;
+    case 66: return X_INPUT_GAMEPAD_DPAD_LEFT;
+    case 67: return X_INPUT_GAMEPAD_DPAD_RIGHT;
+    case 77: return X_INPUT_GAMEPAD_A;
+    case 78: return X_INPUT_GAMEPAD_B;
+    default: return 0;
+  }
+}
+
 ContextTouchLayout BuildTouchActivityLayout(const ContextTouchViewport& v,
     const TouchActivitySnapshot& activity, uint64_t generation,
     std::span<const TouchScriptControl> observed, const ContextTouchLayoutOptions& options) {
@@ -75,7 +101,7 @@ ContextTouchLayout BuildTouchActivityLayout(const ContextTouchViewport& v,
   const auto append = [&](ContextTouchControl c) {
     if (layout.control_count < layout.controls.size()) layout.controls[layout.control_count++] = c;
   };
-  const auto button = [&](TouchScriptControl binding, std::string_view name) {
+  const auto button = [&](TouchScriptControl binding, std::string_view name, uint16_t menu_pad = 0) {
     binding = CanonicalTouchScriptControl(binding);
     for (size_t i = 0; i < layout.control_count; ++i)
       if (layout.controls[i].kind == C::kScriptButton && SameBinding(layout.controls[i].script, binding)) return;
@@ -100,6 +126,7 @@ ContextTouchLayout BuildTouchActivityLayout(const ContextTouchViewport& v,
     }
     ContextTouchControl c;
     c.kind = C::kScriptButton; c.action = A::kScript; c.script = binding;
+    c.pad_buttons = menu_pad;
     c.center_x = x; c.center_y = y; c.radius = radius;
     c.minimum_x = x - radius; c.maximum_x = x + radius;
     c.minimum_y = y - radius; c.maximum_y = y + radius;
@@ -126,9 +153,17 @@ ContextTouchLayout BuildTouchActivityLayout(const ContextTouchViewport& v,
     Text(c.label, name); Text(c.accessible_name, name);
     append(c);
   };
+  const auto menu_button = [&](Q kind, uint32_t id, uint32_t group, std::string_view name) {
+    auto binding = query(kind, id, group);
+    button(binding, name, TouchMenuPadButton(binding));
+  };
   const auto menu = [&] {
-    raw(8, "UP"); raw(9, "DOWN"); raw(10, "LEFT"); raw(11, "RIGHT");
-    action(77, "CONFIRM"); action(78, "BACK");
+    menu_button(Q::kRawButton, 8, 0, "UP");
+    menu_button(Q::kRawButton, 9, 0, "DOWN");
+    menu_button(Q::kRawButton, 10, 0, "LEFT");
+    menu_button(Q::kRawButton, 11, 0, "RIGHT");
+    menu_button(Q::kControlHeld, 77, 2, "CONFIRM");
+    menu_button(Q::kControlHeld, 78, 2, "BACK");
   };
   const auto stage = activity.phase;
   switch (activity.kind) {
@@ -217,9 +252,9 @@ ContextTouchLayout BuildTouchActivityLayout(const ContextTouchViewport& v,
       break;
     case K::kTaxi:
       surface(G::kHoldLeft, "DESTINATION"); surface(G::kHoldRight, "LOOK", true);
-      action(77, stage == P::kTravel ? "SKIP TRIP" : "SELECT");
+      menu_button(Q::kControlHeld, 77, 2, stage == P::kTravel ? "SKIP TRIP" : "SELECT");
       if (stage == P::kTravel) raw(14, "HURRY");
-      action(78, "BACK"); action(43, "EXIT TAXI");
+      menu_button(Q::kControlHeld, 78, 2, "BACK"); action(43, "EXIT TAXI");
       break;
     case K::kPoliceComputer:
       menu();
@@ -236,6 +271,11 @@ ContextTouchLayout BuildTouchActivityLayout(const ContextTouchViewport& v,
     if (c.script_thread != activity.script_thread || c.generation != generation ||
         c.kind == Q::kAnalogueSticks || (c.kind == Q::kRawButton && c.action == 12) ||
         (c.kind != Q::kRawButton && c.action == 76)) continue;
+    const uint16_t equivalent = TouchMenuPadButton(c);
+    if (equivalent && std::any_of(layout.controls.begin(),
+        layout.controls.begin() + layout.control_count, [&](const auto& existing) {
+          return existing.kind == C::kScriptButton && existing.pad_buttons == equivalent;
+        })) continue;
     button(c, ExtraLabel(c));
   }
   // Native Pause stays reachable even when a minigame hides the radar.

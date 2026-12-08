@@ -81,9 +81,15 @@ int main(int argc, char** argv) {
           if (mode == ContextTouchMode::kOnFoot) {
             require_action(TouchAction::kFire);
             if (!options.phone_visible) {
-              for (const auto action : {TouchAction::kRunSprint, TouchAction::kJumpClimb,
-                   TouchAction::kAim, TouchAction::kWeaponWheel, TouchAction::kCameraCycle,
-                   TouchAction::kLookBehind, TouchAction::kPhone}) require_action(action);
+              for (const auto action : {TouchAction::kAim, TouchAction::kWeaponWheel, TouchAction::kCameraCycle,
+                    TouchAction::kLookBehind, TouchAction::kPhone}) require_action(action);
+               if (options.melee && !options.armed) {
+                 require_action(TouchAction::kMeleeKick);
+                 require_action(TouchAction::kMeleeBlock);
+               } else {
+                 require_action(TouchAction::kRunSprint);
+                 require_action(TouchAction::kJumpClimb);
+               }
               require_action(TouchAction::kContext);
               for (size_t i=0;i<layout.control_count;++i) {
                 const auto& c=layout.controls[i];

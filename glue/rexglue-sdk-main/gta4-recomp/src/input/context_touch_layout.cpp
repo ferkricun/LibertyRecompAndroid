@@ -420,7 +420,14 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
       right_stick.script = move.script;
     }
     if (mode == ContextTouchMode::kOnFoot || mode == ContextTouchMode::kPhone) {
-      if (mode == ContextTouchMode::kOnFoot && !options.phone_visible) {
+      if (mode == ContextTouchMode::kOnFoot && !options.phone_visible &&
+          options.melee && !options.armed) {
+        // Restore the contextual thumb cluster using dedicated melee records.
+        primary(A::kMeleeBlock, "BLOCK", 0, 0, 0);
+        primary(A::kAim, "AIM", 0, 1, 1, V::kRButton);
+        primary(A::kMeleeKick, "KICK", 0, 0, 2);
+        primary(A::kFire, "PUNCH", X_INPUT_GAMEPAD_B, 0, 3, V::kLButton);
+      } else if (mode == ContextTouchMode::kOnFoot && !options.phone_visible) {
         // SA-style thumb positions: Run owns the old Attack slot, Attack
         // owns the old Run slot, and both stay put across weapon changes.
         primary(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, 0, V::kShift);
@@ -668,8 +675,9 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
     compact(A::kContext, "ENTER", X_INPUT_GAMEPAD_Y, 0,
             !phone,
             K::kNativeButton, V::kF);
-    compact(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, !phone, K::kNativeButton, V::kShift);
-    compact(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, !phone, K::kNativeButton, V::kSpace);
+    const bool melee_cluster = mode == ContextTouchMode::kOnFoot && options.melee && !options.armed;
+    compact(A::kRunSprint, "RUN", X_INPUT_GAMEPAD_A, 0, !phone && !melee_cluster, K::kNativeButton, V::kShift);
+    compact(A::kJumpClimb, "JUMP", X_INPUT_GAMEPAD_X, 0, !phone && !melee_cluster, K::kNativeButton, V::kSpace);
     compact(A::kCover, options.in_cover ? "EXIT COVER" : "COVER", X_INPUT_GAMEPAD_RIGHT_SHOULDER,
             0, !options.melee && !phone, K::kNativeButton, V::kQ);
     compact(A::kReload, "RELOAD", X_INPUT_GAMEPAD_B, 0,
@@ -719,11 +727,16 @@ ContextTouchLayout BuildSemanticLayout(ContextTouchMode mode, const ContextTouch
     compact(A::kLookBehind, "LOOK BACK", X_INPUT_GAMEPAD_RIGHT_THUMB, 0, !phone);
     compact(A::kPhone, "PHONE", X_INPUT_GAMEPAD_DPAD_UP, 0, !phone);
   }
-  if (mode == ContextTouchMode::kOnFoot && options.melee && !phone) {
-    // Distinct semantic IDs, no XInput or keyboard aliases. The touch
-    // replay merges only retail action records 62 and 63.
-    compact(A::kMeleeKick, "KICK", 0, 0);
-    compact(A::kMeleeBlock, "BLOCK", 0, 0);
+  if (mode == ContextTouchMode::kMinigame && !options.activity.valid) {
+    // Admitted interactive contexts retain exact observed script prompts.
+    // Add native navigation/escape without guessing unknown script IDs.
+    compact(A::kNativeA, "SELECT", X_INPUT_GAMEPAD_A, 0);
+    compact(A::kNativeB, "BACK", X_INPUT_GAMEPAD_B, 0);
+    compact(A::kNativeUp, "UP", X_INPUT_GAMEPAD_DPAD_UP, 0);
+    compact(A::kNativeDown, "DOWN", X_INPUT_GAMEPAD_DPAD_DOWN, 0);
+    compact(A::kNativeLeft, "LEFT", X_INPUT_GAMEPAD_DPAD_LEFT, 0);
+    compact(A::kNativeRight, "RIGHT", X_INPUT_GAMEPAD_DPAD_RIGHT, 0);
+    compact(A::kPause, "PAUSE", X_INPUT_GAMEPAD_START, 0);
   }
 
   if (options.weapon_wheel_open) {

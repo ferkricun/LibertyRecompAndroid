@@ -32,6 +32,9 @@ TouchActivitySnapshot ReadTouchActivityFacts(const TouchContextMemory& memory,
 bool TouchActivityQueryMatches(const TouchContextMemory& memory,
                                const TouchActivitySnapshot& expected) noexcept;
 
+// Physical equivalents for explicit menu navigation only.
+uint16_t TouchMenuPadButton(TouchScriptControl binding) noexcept;
+
 std::string_view TouchActivityName(TouchActivityKind kind) noexcept;
 std::string_view TouchActivityPhaseName(TouchActivityPhase phase) noexcept;
 ContextTouchLayout BuildTouchActivityLayout(const ContextTouchViewport& viewport,

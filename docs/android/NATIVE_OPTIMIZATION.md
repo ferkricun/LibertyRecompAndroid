@@ -3475,3 +3475,17 @@ range is respected and ordinary jump/run, physical controls, phone/map and
 vehicle input remain unchanged. Regression coverage exercises these paths.
 The lead poll provides an acquisition opportunity, not a guarantee of
 retail target acquisition; verify actual animation and admission on device.
+
+## Contextual melee cluster and modal menu navigation
+
+Restore the primary melee cluster: Punch stays in the new Attack slot,
+Kick and Block replace Jump and Run, and Aim remains available. Keep scoped
+melee records and automatic LT; cancel displaced movement contacts/pulses.
+The police computer profile previously bound directions to raw group 0 and
+confirm/back to semantic group 2 only. Explicit menu buttons now also emit
+the matching native pad and resolve equivalent raw/semantic queries only in
+the verified active script. Shared menu phases and taxi selection/back use
+the same route. Unknown admitted interactive contexts get native A/B,
+D-pad and Pause while retaining exact prompt controls. Do not force generic
+script queries or relax cutscene/loading/disabled-gameplay admission.
+Regression cases added; actual device validation is required.

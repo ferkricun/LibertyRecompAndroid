@@ -278,7 +278,8 @@ uint16_t WeaponCycleButton(ContextTouchMode mode) {
 
 bool IsNative(const ContextTouchControl& control) {
   return control.kind == ContextTouchControlKind::kNativeButton ||
-         control.kind == ContextTouchControlKind::kNativeTrigger;
+         control.kind == ContextTouchControlKind::kNativeTrigger ||
+         (control.kind == ContextTouchControlKind::kScriptButton && control.pad_buttons != 0);
 }
 
 bool IsMeleeAction(TouchAction action) {
@@ -693,6 +694,7 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
   const bool melee_observed = (context.melee_known && context.melee) ||
       context.activity.native_combat;
   const bool melee_admitted = mode == ContextTouchMode::kOnFoot && !context.phone_visible &&
+      (!context.weapon_known || !context.armed || context.weapon_melee) &&
       !frontend && !map && !editing && !g_runtime.weapon_wheel_open &&
       (context.gameplay_allowed || context.activity.native_combat);
   const bool held_melee = std::any_of(g_runtime.pointers.begin(), g_runtime.pointers.end(),
@@ -744,12 +746,21 @@ void RefreshLayoutLocked(uint64_t epoch, bool frontend, bool map) {
     ApplyContextTouchSavedLayout(next);
     ApplyContextTouchHudReservation(next, options.weapon_hud_bounds);
   }
+  const bool melee_cluster = mode == ContextTouchMode::kOnFoot && options.melee &&
+      !options.armed && !options.phone_visible;
+  const auto replaced_by_melee = [melee_cluster](TouchAction action) {
+    return melee_cluster && (action == TouchAction::kRunSprint || action == TouchAction::kJumpClimb);
+  };
+  std::erase_if(g_runtime.native_pulses, [&](const NativePulse& pulse) {
+    return replaced_by_melee(pulse.control.action);
+  });
   for (auto it = g_runtime.pointers.begin(); it != g_runtime.pointers.end();) {
     auto& owner = it->second;
     size_t match = next.control_count;
     for (size_t index = 0; index < next.control_count; ++index) {
       if (SameControlIdentity(owner.control, next.controls[index]) &&
-          (!IsMeleeAction(owner.control.action) || next.controls[index].visible)) {
+          (!(IsMeleeAction(owner.control.action) || replaced_by_melee(owner.control.action)) ||
+           next.controls[index].visible)) {
         match = index;
         break;
       }
@@ -1218,7 +1229,11 @@ void MergeNativeControl(TouchNativePadState& pad, const ContextTouchControl& con
     aim.action = TouchAction::kAim;
     pad.left_trigger = std::max(pad.left_trigger, NativeTriggerValue(aim));
   }
-  if (control.kind == ContextTouchControlKind::kNativeButton) pad.buttons |= control.pad_buttons;
+  if (control.kind == ContextTouchControlKind::kNativeButton ||
+      (control.kind == ContextTouchControlKind::kScriptButton &&
+       g_runtime.layout.mode == ContextTouchMode::kMinigame &&
+       g_runtime.context.activity.valid && !g_runtime.context.activity.native_combat))
+    pad.buttons |= control.pad_buttons;
   if (control.kind == ContextTouchControlKind::kNativeTrigger) {
     const uint8_t value = NativeTriggerValue(control);
     if (control.trigger_side == 1) pad.left_trigger = std::max(pad.left_trigger, value);
@@ -1935,13 +1950,33 @@ uint32_t GetTouchScriptQueryValue(TouchScriptQueryKind kind, uint32_t action,
   const uint32_t parachute = ParachuteQueryValueLocked(kind, action, epoch, script_thread);
   if (parachute) return parachute;
   const auto key = CanonicalScriptKey({kind, action, input_group, script_thread, generation});
-  const auto pressed = g_runtime.script_pressed_epoch.find(key);
-  const bool edge = epoch && pressed != g_runtime.script_pressed_epoch.end() && pressed->second == epoch;
-  if (kind == TouchScriptQueryKind::kControlPressed || kind == TouchScriptQueryKind::kRawButtonPressed)
-    return edge ? 1 : 0;
-  const auto held = g_runtime.script_refcounts.find(key);
-  if (!edge && (held == g_runtime.script_refcounts.end() || !held->second)) return 0;
-  return kind == TouchScriptQueryKind::kControlAnalog ? 255 : 1;
+  const bool edge_only = kind == TouchScriptQueryKind::kControlPressed ||
+                         kind == TouchScriptQueryKind::kRawButtonPressed;
+  const auto requested = [&](const ScriptKey& binding) {
+    const auto pressed = g_runtime.script_pressed_epoch.find(binding);
+    const bool edge = epoch && pressed != g_runtime.script_pressed_epoch.end() && pressed->second == epoch;
+    if (edge_only || edge) return edge;
+    const auto held = g_runtime.script_refcounts.find(binding);
+    return held != g_runtime.script_refcounts.end() && held->second != 0;
+  };
+  bool active = requested(key);
+  // Only explicitly dual-routed menu buttons in the verified active script
+  // may answer equivalent raw and semantic menu queries.
+  if (!active && g_runtime.context.activity.valid && !g_runtime.context.activity.native_combat) {
+    const uint16_t equivalent = TouchMenuPadButton(ScriptControl(key));
+    if (equivalent) {
+      for (size_t i = 0; i < g_runtime.layout.control_count; ++i) {
+        const auto& button = g_runtime.layout.controls[i];
+        if (button.visible && button.kind == ContextTouchControlKind::kScriptButton &&
+            button.pad_buttons == equivalent && button.script.script_thread == script_thread &&
+            button.script.generation == generation && requested(CanonicalScriptKey(button.script))) {
+          active = true;
+          break;
+        }
+      }
+    }
+  }
+  return active ? (kind == TouchScriptQueryKind::kControlAnalog ? 255 : 1) : 0;
 }
 
 bool GetTouchScriptAnalogueSticks(uint64_t epoch, std::array<int32_t, 4>* axes,

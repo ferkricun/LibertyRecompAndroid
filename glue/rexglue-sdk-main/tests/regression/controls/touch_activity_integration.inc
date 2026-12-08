@@ -55,6 +55,41 @@ void ActivityTransactions() {
   SetActivity(K::kBowling,{4,18}); Freeze(); assert(g_runtime.pointers.empty() && ActivityAxes()==other);
   assert(!OnPointerEvent(Event(802,Phase::kUp,stroke.center_x,stroke.center_y),ppc,guest,facts.epoch));
   std::cout << "PASS phase transition discards queued strokes and cannot transfer an old finger into aftertouch\n";
+  SetActivity(K::kPoliceComputer,{2,2});
+  const auto menu_control = [&](uint16_t button) {
+    for (size_t i=0;i<g_runtime.layout.control_count;++i) {
+      const auto& c=g_runtime.layout.controls[i];
+      if (c.visible && c.kind==ContextTouchControlKind::kScriptButton && c.pad_buttons==button)
+        return c;
+    }
+    assert(false); return ContextTouchControl{};
+  };
+  for (const auto button : {rex::input::X_INPUT_GAMEPAD_A, rex::input::X_INPUT_GAMEPAD_B}) {
+    Poll();
+    const auto c=menu_control(button);
+    Send(820,Phase::kDown,c); Send(820,Phase::kUp,c);
+    assert(Freeze().buttons==button);
+    const uint32_t raw=button==rex::input::X_INPUT_GAMEPAD_A?16:17;
+    const uint32_t semantic=button==rex::input::X_INPUT_GAMEPAD_A?77:78;
+    assert(GetTouchScriptQueryValue(Q::kRawButtonPressed,raw,facts.epoch,0,71,facts.generation)==1);
+    assert(GetTouchScriptQueryValue(Q::kControlPressed,semantic,facts.epoch,0,71,facts.generation)==1);
+    assert(GetTouchScriptQueryValue(Q::kControlHeld,semantic,facts.epoch,2,72,facts.generation)==0);
+    Poll(); assert(Freeze().buttons==0);
+    assert(GetTouchScriptQueryValue(Q::kRawButtonPressed,raw,facts.epoch,0,71,facts.generation)==0);
+  }
+  Poll();
+  const auto up=menu_control(rex::input::X_INPUT_GAMEPAD_DPAD_UP);
+  Send(821,Phase::kDown,up); Send(821,Phase::kUp,up);
+  assert(Freeze().buttons==rex::input::X_INPUT_GAMEPAD_DPAD_UP);
+  assert(GetTouchScriptQueryValue(Q::kControlHeld,65,facts.epoch,2,71,facts.generation)==1);
+  Reset(); facts.minigame_active=true; facts.gameplay_allowed=false; Poll();
+  const auto back=Control(A::kNativeB);
+  Send(822,Phase::kDown,back); Send(822,Phase::kUp,back);
+  assert(Freeze().buttons==rex::input::X_INPUT_GAMEPAD_B);
+  assert(GetTouchScriptQueryValue(Q::kRawButtonPressed,17,facts.epoch,0,71,facts.generation)==0);
+  facts.minigame_active=false; facts.gameplay_allowed=true; Poll();
+  assert(Freeze().buttons==0);
+  std::cout << "PASS police native A/B/D-pad, scoped menu equivalents and generic escape\n";
   SetActivity(K::kHiLo,{4,5},1);
   const auto layout=GetContextTouchOverlaySnapshot().layout;
   const ContextTouchControl* choice=nullptr;
