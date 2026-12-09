@@ -5061,8 +5061,10 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
       if (!vertex_data) {
         return reject(header.type, "up-payload-translation");
       }
-      native_command.payload.resize(draw.vertex_data_size);
-      std::memcpy(native_command.payload.data(), vertex_data, draw.vertex_data_size);
+      // Construct the captured bytes directly instead of zero-filling a fresh
+      // vector and immediately overwriting it. Guest RAM and host storage
+      // are disjoint; validation and the byte range are unchanged.
+      native_command.payload.assign(vertex_data, vertex_data + draw.vertex_data_size);
     }
   } else if (header.type == CommandType::kDrawPrimitive ||
              header.type == CommandType::kDrawIndexedPrimitive) {
