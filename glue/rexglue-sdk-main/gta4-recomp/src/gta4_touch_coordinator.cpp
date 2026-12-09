@@ -38,6 +38,8 @@ REXCVAR_DEFINE_DOUBLE(gta4_touch_map_pin_offset_x, gta4::touch::kDefaultMapPinOf
                      "Legacy map pin offset (ignored by native point projection)");
 REXCVAR_DEFINE_BOOL(gta4_touch_map_pin_snap_icons, false, "GTA IV/Input/Touch",
                     "Opt in to snapping map taps to selectable nearby icons");
+REXCVAR_DEFINE_BOOL(gta4_touch_map_full_width, true, "GTA IV/Input/Touch",
+                    "Use native full-output map geometry for Android pause-map points and gestures");
 
 namespace {
 
@@ -204,8 +206,8 @@ std::mutex g_map_projection_mutex;
 MapProjectionSnapshot g_map_projection;
 thread_local MapProjectionCapture g_map_projection_capture;
 
-// The camera pan transform and the actual marker projection are different
-// transactions. Never mirror the native point projection to correct pan.
+// Pan and point placement are separate transactions, but their displayed
+// coordinates must use the same map canvas and horizontal orientation.
 struct MapPinViewSnapshot {
   gta4::touch::MapPointProjection projection{};
   gta4::touch::MapCoordinate camera{};
@@ -735,6 +737,21 @@ bool MapPinOutputMirrored(const gta4::touch::MapPointProjection& projection) noe
 #endif
 }
 
+#if !defined(GTA4_TOUCH_LEGACY_HOST)
+// The pause map is already projected into the full native output. Unlike
+// menu text and fixed artwork, its point centers must share that geometry
+// with the road tiles and GPS path. Applying the generic 16:9 UI layout
+// moves point centers toward the screen midpoint on ultrawide Android.
+gta4::aspect::UiContext MapCanvasUi(uint8_t* base) {
+  auto layout=gta4::aspect::CurrentUi(base);
+  if (!layout.active) layout=gta4::aspect::MenuBodyUi(base);
+#if defined(__ANDROID__)
+  if (REXCVAR_GET(gta4_touch_map_full_width)) layout.transform={};
+#endif
+  return layout;
+}
+#endif
+
 // Reflection is its own inverse. Share the conversion between input,
 // icon hit tests and modeled display-space diagnostics.
 gta4::touch::MapCoordinate MapPinDisplayPoint(gta4::touch::MapCoordinate point,
@@ -869,6 +886,20 @@ void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
                   pin_view.projection.scale_x,pin_view.projection.scale_y,
                   pin_view.projection.offset_x,pin_view.projection.offset_y,
                    mirrored,native_tap.x,native_tap.y);
+      // Separate, independently fitted tile samples provide a world-space
+      // reference; the point projection round trip alone cannot detect a
+      // mismatch between the street geometry and the point-sprite pass.
+      if (point && current && fresh &&
+          std::hypot(snapshot.camera.x-camera.x,snapshot.camera.y-camera.y)<=0.01 &&
+          std::abs(snapshot.zoom-native_zoom)<=std::max(0.01f,native_zoom*0.00001f)) {
+        const auto tile=snapshot.projection.AlignDisplayedMap().ScreenAt(*point);
+        if (tile) {
+          REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-map-reference tile={},{} touch={},{} delta-px={},{} tile-epoch={}",
+                      epoch,tile->x,tile->y,g_replay.screen_tap->x,g_replay.screen_tap->y,
+                      (tile->x-g_replay.screen_tap->x)*g_replay.tap_width,
+                      (tile->y-g_replay.screen_tap->y)*g_replay.tap_height,snapshot.epoch);
+        }
+      }
     }
   }
   if (g_replay.direct_delta) {
@@ -1548,8 +1579,7 @@ extern "C" void sub_82332C78(PPCContext& context, uint8_t* base) {
       if (gta4::touch::FiniteMapCoordinate(queued)) {
         auto mapped=queued;
 #if !defined(GTA4_TOUCH_LEGACY_HOST)
-        auto layout=gta4::aspect::CurrentUi(base);
-        if (!layout.active) layout=gta4::aspect::MenuBodyUi(base);
+        const auto layout=MapCanvasUi(base);
         if (layout.active) {
           const auto point=layout.transform.Map(gta4::aspect::Point{queued.x,queued.y});
           mapped={point.x,point.y};
@@ -1635,8 +1665,7 @@ extern "C" void sub_82333CD0(PPCContext& context, uint8_t* base) {
   }
   if (!tile_caller) return;
 #if !defined(GTA4_TOUCH_LEGACY_HOST)
-  auto layout = gta4::aspect::CurrentUi(base);
-  if (!layout.active) layout = gta4::aspect::MenuBodyUi(base);
+  const auto layout=MapCanvasUi(base);
   if (layout.active) {
     const auto point = layout.transform.Map(gta4::aspect::Point{output.x,output.y});
     output = {point.x,point.y};
@@ -1685,8 +1714,7 @@ extern "C" void sub_8233B330(PPCContext& context, uint8_t* base) {
     __imp__sub_8233B330(context,base);
     return;
   }
-  auto layout=gta4::aspect::CurrentUi(base);
-  if (!layout.active) layout=gta4::aspect::MenuBodyUi(base);
+  const auto layout=MapCanvasUi(base);
   const gta4::aspect::Scope scope(layout);
   const uint64_t epoch=g_poll_epoch.load(std::memory_order_acquire);
   const uint64_t revision=gta4::input::ContextTouchPresentationRevision();
@@ -1748,8 +1776,8 @@ extern "C" void sub_82336CE8(PPCContext& context, uint8_t* base) {
           const gta4::touch::MapCoordinate raw{LoadFloat(base,object+16),LoadFloat(base,object+20)};
           const auto layout=gta4::aspect::CurrentUi(base);
           const auto mapped=layout.transform.Map(gta4::aspect::Point{raw.x,raw.y});
-           const bool mirrored=trace.view.valid && MapPinOutputMirrored(trace.view.projection);
-           const auto modeled=MapPinDisplayPoint({mapped.x,mapped.y},mirrored);
+          const bool mirrored=trace.view.valid && MapPinOutputMirrored(trace.view.projection);
+          const auto modeled=MapPinDisplayPoint({mapped.x,mapped.y},mirrored);
           const bool same=trace.view.valid && drawn.valid && layout.active &&
               trace.view.revision==drawn.revision && trace.view.zoom==drawn.zoom &&
               trace.view.camera.x==drawn.camera.x && trace.view.camera.y==drawn.camera.y &&
@@ -1762,7 +1790,7 @@ extern "C" void sub_82336CE8(PPCContext& context, uint8_t* base) {
               trace.view.projection.offset_y==drawn.projection.offset_y;
           // This sprite argument precedes final GPU presentation: report a
            // modeled display-space residual, not a measured pixel.
-           REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-sprite handle={:08X} native={},{} ui-anchor={},{} modeled-anchor={},{} touch={},{} model-error-px={},{} same-view={} reflected-x={}",
+          REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-sprite handle={:08X} native={},{} ui-anchor={},{} modeled-anchor={},{} touch={},{} model-error-px={},{} same-view={} reflected-x={}",
                       g_poll_epoch.load(std::memory_order_acquire),handle,raw.x,raw.y,
                       mapped.x,mapped.y,modeled.x,modeled.y,trace.touch.x,trace.touch.y,
                       (modeled.x-trace.touch.x)*trace.width,(modeled.y-trace.touch.y)*trace.height,same,mirrored);
