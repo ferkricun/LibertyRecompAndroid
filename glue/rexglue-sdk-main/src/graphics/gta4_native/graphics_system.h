@@ -12,6 +12,7 @@
 #include "native_frame_command_view.h"
 #include "native_immutable_snapshot.h"
 #include "native_snapshot_resource.h"
+#include "native_capture_payload_pool.h"
 
 #include <array>
 #include <chrono>
@@ -347,6 +348,13 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     mutable std::atomic<uint32_t> last_used_frame{0};
     mutable std::atomic<size_t> shadow_validation_offset{0};
     std::vector<uint8_t> payload;
+    // Set only on capture when the recycling option is enabled. This pool
+    // retains no resource owners; returning storage is safe only at final
+    // strong-owner destruction, before the vector itself is destroyed.
+    NativeCapturePayloadPool* payload_pool = nullptr;
+    ~NativeBufferResource() {
+      if (payload_pool) payload_pool->Return(payload);
+    }
     // Built only by the single render worker. Keeping conversions with the
     // immutable source generation makes their lifetime follow the guest
     // resource and avoids repeating format/endian conversion every frame.
