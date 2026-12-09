@@ -3486,8 +3486,7 @@ size_t Gta4NativeGraphicsSystem::NativePersistentBufferKeyHash::operator()(
 
 size_t Gta4NativeGraphicsSystem::NativeSharedConstantSemanticKeyHash::operator()(
     const NativeSharedConstantSemanticKey& key) const noexcept {
-  const auto words = NativeSharedKeyWords(key);
-  return size_t(XXH3_64bits(words.data(), sizeof(words)));
+  return size_t(HashNativeSharedKey(key));
 }
 
 Gta4NativeGraphicsSystem::Gta4NativeGraphicsSystem() = default;
