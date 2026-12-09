@@ -305,6 +305,8 @@ REXCVAR_DEFINE_BOOL(gta4_native_buffer_validation_per_frame, true, "GTA IV/Graph
                     "frame, not on every draw that uses it");
 REXCVAR_DEFINE_BOOL(gta4_native_recycle_capture_payload, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
                     "Recycle bounded CPU-side vertex/index capture payload storage after final release");
+REXCVAR_DEFINE_BOOL(gta4_native_recycle_texture_payload, false, "GTA IV/Graphics/Native Renderer",
+                    "Experimental: recycle bounded single-subresource CPU/raw texture capture storage");
 REXCVAR_DEFINE_UINT32(gta4_native_mutex_spin_attempts, 512, "GTA IV/Performance",
                       "Renderer mutex try-lock attempts before blocking (0 disables spinning; max 512)");
 REXCVAR_DEFINE_BOOL(gta4_native_buffer_exact_front_cache, true, "GTA IV/Graphics/Native Renderer",
@@ -6011,6 +6013,15 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
   const uint32_t array_layer_count = info.dimension == xenos::DataDimension::kCube ? 6
                                      : info.is_stacked                             ? info.depth + 1
                                                                                    : 1;
+  // For one subresource the first allocation is also the final size. Mip
+  // chains would need a layout prepass or risk wasting a pooled allocation
+  // on vector growth. Exclude vector fonts and GPU comparison captures.
+  auto* texture_payload_pool =
+      REXCVAR_GET(gta4_native_recycle_texture_payload) &&
+      info.mip_min_level == info.mip_max_level && array_layer_count == 1 &&
+      !vector_font_candidate && !(gpu_detile && cpu_convert)
+          ? &TextureCapturePayloadPool() : nullptr;
+  ScopedTextureCapturePayloads capture_payloads(texture_payload_pool, payload, raw_payload);
   const texture_util::TextureGuestLayout guest_layout = texture_util::GetGuestTextureLayout(
       info.dimension, info.pitch >> 5, info.width + 1, info.height + 1, info.depth + 1,
       info.is_tiled, info.format, info.has_packed_mips, info.memory.base_address != 0,
@@ -6127,6 +6138,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
           job.packed_y = packed_offset_y;
           job.destination_pitch = host_extent.block_pitch_h;
           job.destination_slice = host_extent.block_height * host_extent.block_pitch_h;
+          capture_payloads.TakeInitial(raw_payload, size_t(span));
           AppendNativeRawTextureSpan(raw_payload, job.raw_offset, layer_source, size_t(span));
           detile_jobs.push_back(job);
         }
@@ -6134,6 +6146,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
       if (!cpu_convert) {
         // The GPU produces this subresource; only its description is kept.
       } else {
+      capture_payloads.TakeInitial(payload, converted_size);
       payload.resize(payload_offset + static_cast<size_t>(subresource_payload_size), uint8_t{});
       uint8_t* destination = payload.data() + payload_offset;
       const uint32_t swap_unit = info.endianness == xenos::Endian::k8in16 ? 2u
@@ -6379,6 +6392,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
         resource->payload.size(), replacement_hash);
   } else {
     resource->payload = std::move(payload);
+    resource->payload_pool = capture_payloads.pool();
     resource->detile_jobs = std::move(detile_jobs);
     resource->converted_payload_size = converted_size;
     resource->detile_reference = std::move(detile_reference);
