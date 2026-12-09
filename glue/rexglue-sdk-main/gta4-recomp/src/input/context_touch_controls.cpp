@@ -1896,7 +1896,8 @@ TouchCameraBoostSample GetTouchCameraBoost(uint32_t input_user) noexcept {
   const auto scene = GetTouchContextSnapshot();
   const auto sample = g_runtime.camera_boost;
   if (!sample.epoch || (!sample.x && !sample.y) || sample.epoch != g_runtime.epoch ||
-      sample.epoch != g_runtime.frozen_epoch || !g_runtime.native_pad.active ||
+      sample.epoch != g_runtime.frozen_epoch || scene.epoch != sample.epoch ||
+      !g_runtime.native_pad.active ||
       !scene.input_user_known || scene.input_user != input_user ||
       scene.generation != g_runtime.context.generation || !scene.gameplay_allowed ||
       scene.frontend || scene.map || scene.phone_visible || g_runtime.scoped_zoom ||
