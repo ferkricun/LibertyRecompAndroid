@@ -290,6 +290,17 @@ def main():
         "pid": pid, "layer": layer,
         "thermal_interval_seconds": args.thermal_interval,
     }
+    # Record the requested launch flags, not a claim about effective runtime state.
+    raw_args = optional("shell", "cat", "/sdcard/Android/data/" + args.package + "/files/args.txt")
+    tracked = ("--android_perf_hint", "--android_thermal_guard",
+               "--gta4_native_mutex_spin_attempts", "--gta4_thread_pinning",
+               "--gta4_native_dedupe_index_bindings", "--gta4_native_recycle_texture_payload",
+               "--gta4_native_audio_ramped_mix_neon", "--gta4_android_guest_mixer_priority",
+               "--gta4_native_frame_timeline", "--gta4_android_adaptive",
+               "--gta4_fps_guard", "--gta4_draw_distance")
+    meta["requested_experiment_flags"] = (
+        None if raw_args.startswith("UNAVAILABLE:") else
+        [line for line in raw_args.splitlines() if line.strip().startswith(tracked)])
     (args.out / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n")
     snapshot("before")
     audio_start = optional("shell", "date", "+%s").strip()
@@ -329,15 +340,21 @@ def main():
             "echo GPU_MAX_CLOCK_HZ; cat /sys/class/kgsl/kgsl-3d0/max_gpuclk 2>&1; "
             "echo BATTERY; dumpsys battery"
         )
+        previous_time, previous_cpu = cpu_start, cpu_before
         with (args.out / "thermal-series.jsonl").open("w") as series:
             while not stop_thermal.is_set():
                 begin = time.monotonic()
                 raw = optional("shell", script)
+                cpu_time, cpu = process_cpu_snapshot()
                 sample = {
                     "host_elapsed_start_s": round(begin - start, 3),
                     "host_elapsed_end_s": round(time.monotonic() - start, 3),
                     "raw": raw,
+                    "process_cpu_elapsed_s": round(cpu_time - start, 3),
+                    "process_cpu_since_previous": summarize_process_cpu(
+                        previous_cpu, cpu, cpu_time - previous_time, tick_hz),
                 }
+                previous_time, previous_cpu = cpu_time, cpu
                 series.write(json.dumps(sample) + "\n")
                 series.flush()
                 if stop_thermal.wait(args.thermal_interval):
@@ -378,6 +395,18 @@ def main():
                 audio_raw, int(audio_start), int(audio_end) + 1)
             (args.out / "audio-health.txt").write_text("\n".join(audio_lines) + "\n")
             summary["engine"] = summarize_engine(audio_raw, int(audio_start), int(audio_end) + 1)
+            # Keep the hint session and gate status alongside temperature samples.
+            power_lines = []
+            for line in audio_raw.splitlines():
+                if "power:" not in line and "thermal-guard:" not in line and "thread-pinning:" not in line:
+                    continue
+                try:
+                    stamp = float(line.split(maxsplit=1)[0])
+                except (IndexError, ValueError):
+                    continue
+                if int(audio_start) <= stamp <= int(audio_end) + 1:
+                    power_lines.append(line)
+            (args.out / "power-policy.txt").write_text("\n".join(power_lines) + "\n")
             (args.out / "engine-timeline.txt").write_text("\n".join(
                 line for line in audio_raw.splitlines() if "frame-timeline:" in line) + "\n")
         else:
