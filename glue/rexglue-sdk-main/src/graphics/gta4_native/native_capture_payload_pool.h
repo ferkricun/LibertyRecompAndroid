@@ -26,17 +26,27 @@ class NativeCapturePayloadPool {
     if (bin == kBinCount) return {};
     std::unique_lock lock(mutex_, std::try_to_lock);
     if (!lock.owns_lock()) return {};
-    auto& bucket = bins_[bin];
-    // Actual capacities need not be powers of two. Never take an undersized
-    // allocation: the caller would have to allocate again to fill it. Limit
-    // slack on live resources to 25% and 16 KiB (whichever is smaller).
-    for (size_t i = bucket.count; i != 0; --i) {
-      const size_t capacity = bucket.slots[i - 1].capacity();
-      if (capacity < size || capacity - size > std::min(size / 4, size_t{16384})) continue;
+    const size_t max_slack = std::min(size / 4, size_t{16384});
+    // The permitted slack can cross a power-of-two boundary. Search only
+    // bins that can contain eligible capacities, preferring the smallest
+    // fitting allocation. Never increase the retained or live slack budget.
+    const size_t last_bin = Bin(std::min(kMaximumCapacity, size + max_slack));
+    for (size_t candidate = bin; candidate <= last_bin; ++candidate) {
+      auto& bucket = bins_[candidate];
+      size_t best = bucket.count;
+      size_t best_capacity = kMaximumCapacity + 1;
+      for (size_t i = bucket.count; i != 0; --i) {
+        const size_t capacity = bucket.slots[i - 1].capacity();
+        if (capacity < size || capacity - size > max_slack || capacity >= best_capacity) continue;
+        best = i - 1;
+        best_capacity = capacity;
+        if (capacity == size) break;
+      }
+      if (best == bucket.count) continue;
       Buffer result;
-      result.swap(bucket.slots[i - 1]);
+      result.swap(bucket.slots[best]);
       --bucket.count;
-      if (i - 1 != bucket.count) bucket.slots[i - 1].swap(bucket.slots[bucket.count]);
+      if (best != bucket.count) bucket.slots[best].swap(bucket.slots[bucket.count]);
       return result;
     }
     return {};
