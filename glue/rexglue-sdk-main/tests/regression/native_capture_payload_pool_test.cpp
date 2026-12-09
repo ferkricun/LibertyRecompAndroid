@@ -31,6 +31,8 @@ void Bounds(){
   }
   assert(retained<=NativeCapturePayloadPool::kMaximumRetainedBytes);
   Buffer small(5000);pool.Return(small);assert(pool.Take(7000).capacity()==0);auto b=pool.Take(4999);assert(b.capacity()>=4999&&b.empty());
+  Buffer oversized(8192);pool.Return(oversized);assert(pool.Take(4500).capacity()==0);assert(pool.Take(8192).capacity()>=8192);
+  Buffer large(262144);pool.Return(large);assert(pool.Take(220000).capacity()==0);assert(pool.Take(250000).capacity()>=250000);
 }
 void Concurrent(){
   NativeCapturePayloadPool pool;std::mutex m;std::condition_variable cv;
