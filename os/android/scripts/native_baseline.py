@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import statistics
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -175,11 +176,15 @@ def main():
     parser.add_argument("--no-surface", action="store_true",
                         help="Collect audio, CPU, thermal and optional engine timeline without SurfaceFlinger")
     parser.add_argument("--seconds", type=int, default=60)
+    parser.add_argument("--thermal-interval", type=int, default=0,
+                        help="Optional thermal/clock sampling interval in seconds (0 disables)")
     parser.add_argument("--scene", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if not 5 <= args.seconds <= 3600:
         parser.error("--seconds must be between 5 and 3600")
+    if args.thermal_interval and not 10 <= args.thermal_interval <= 300:
+        parser.error("--thermal-interval must be 0 or 10-300")
     command = [args.adb] + (["-s", args.serial] if args.serial else [])
 
     def adb(*argv):
@@ -246,6 +251,7 @@ def main():
         "device": optional("shell", "getprop", "ro.product.model").strip(),
         "android": optional("shell", "getprop", "ro.build.version.release").strip(),
         "pid": pid, "layer": layer,
+        "thermal_interval_seconds": args.thermal_interval,
     }
     (args.out / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n")
     snapshot("before")
@@ -259,17 +265,56 @@ def main():
     start = time.monotonic()
     last_poll = start
     max_gap = 0.0
-    with (args.out / "surface-latency.txt").open("w") as log:
-        while time.monotonic() - start < args.seconds:
-            time.sleep(min(.5, max(0.0, args.seconds - (time.monotonic() - start))))
-            raw = latency() if layer else ""
-            now = time.monotonic()
-            max_gap = max(max_gap, now - last_poll)
-            last_poll = now
-            if layer:
-                log.write("# elapsed_s %.3f\n%s\n" % (now - start, raw))
-                frames.update(t for t in parse_latency(raw) if t > boundary)
-    audio_end = optional("shell", "date", "+%s").strip()
+    stop_thermal = threading.Event()
+
+    def sample_thermal():
+        # Separate from the display poll so dumpsys cannot directly extend
+        # the surface polling interval. Raw errors are retained, not zeroed.
+        script = (
+            "echo DEVICE_EPOCH; date +%s; "
+            "echo THERMAL; dumpsys thermalservice; "
+            "echo CPU_CLOCKS_KHZ; "
+            "for p in /sys/devices/system/cpu/cpufreq/policy*; do "
+            "echo \"$p\"; for f in scaling_cur_freq scaling_max_freq cpuinfo_max_freq; do "
+            "printf '%s ' \"$f\"; cat \"$p/$f\" 2>&1; done; done; "
+            "echo GPU_CLOCK_HZ; cat /sys/class/kgsl/kgsl-3d0/gpuclk 2>&1; "
+            "echo GPU_MAX_CLOCK_HZ; cat /sys/class/kgsl/kgsl-3d0/max_gpuclk 2>&1; "
+            "echo BATTERY; dumpsys battery"
+        )
+        with (args.out / "thermal-series.jsonl").open("w") as series:
+            while not stop_thermal.is_set():
+                begin = time.monotonic()
+                raw = optional("shell", script)
+                sample = {
+                    "host_elapsed_start_s": round(begin - start, 3),
+                    "host_elapsed_end_s": round(time.monotonic() - start, 3),
+                    "raw": raw,
+                }
+                series.write(json.dumps(sample) + "\n")
+                series.flush()
+                if stop_thermal.wait(args.thermal_interval):
+                    break
+
+    thermal_thread = None
+    if args.thermal_interval:
+        thermal_thread = threading.Thread(target=sample_thermal, name="thermal-sampler")
+        thermal_thread.start()
+    try:
+        with (args.out / "surface-latency.txt").open("w") as log:
+            while time.monotonic() - start < args.seconds:
+                time.sleep(min(.5, max(0.0, args.seconds - (time.monotonic() - start))))
+                raw = latency() if layer else ""
+                now = time.monotonic()
+                max_gap = max(max_gap, now - last_poll)
+                last_poll = now
+                if layer:
+                    log.write("# elapsed_s %.3f\n%s\n" % (now - start, raw))
+                    frames.update(t for t in parse_latency(raw) if t > boundary)
+        audio_end = optional("shell", "date", "+%s").strip()
+    finally:
+        stop_thermal.set()
+        if thermal_thread is not None:
+            thermal_thread.join()
     snapshot("after")
     final_pid = adb("shell", "pidof", process).strip()
     if final_pid != pid:
