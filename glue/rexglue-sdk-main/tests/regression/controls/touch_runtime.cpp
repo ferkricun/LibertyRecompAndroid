@@ -296,6 +296,19 @@ void MovementCameraAndReplay() {
   std::cout << "PASS camera Cancel discards pending relative delta without later replay\n";
 
   Reset();
+  Send(120, Phase::kDown, 850, 350);
+  Send(120, Phase::kUp, 950, 400);
+  assert(Freeze().right_x == NativeAxis(255));
+  auto boost = GetTouchCameraBoost(facts.input_user);
+  assert(boost.epoch == facts.epoch && boost.x > 90 && boost.y > 40);
+  assert(!GetTouchCameraBoost(facts.input_user + 1).epoch);
+  title_owned = true;
+  assert(!GetTouchCameraBoost(facts.input_user).epoch);
+  title_owned = false;
+  Poll(); Freeze();
+  assert(!GetTouchCameraBoost(facts.input_user).epoch);
+
+  Reset();
   StoreU32(guest, kGameplayTimeStepAddress, std::bit_cast<uint32_t>(1.0f / 30.0f));
   Poll();
   Send(13, Phase::kDown, 850, 350);
