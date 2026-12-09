@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 #include "native_retire_enqueue.h"
+#include "native_snapshot_resource.h"
 #if defined(__ANDROID__)
 #include <pthread.h>
 #endif
@@ -316,7 +317,10 @@ template <typename T>
 class NativeCommandRetirer {
  public:
   using Batch = std::vector<typename NativeCommandPool<T>::Owner>;
-  explicit NativeCommandRetirer(NativeCommandPool<T>& pool) : pool_(pool) {
+  explicit NativeCommandRetirer(NativeCommandPool<T>& pool,
+                                 NativeSnapshotResource* snapshots = nullptr,
+                                 NativeSnapshotResource* constants = nullptr)
+      : pool_(pool), snapshots_(snapshots), constants_(constants) {
     thread_ = std::thread([this] { Run(); });
   }
   ~NativeCommandRetirer() {
@@ -354,7 +358,10 @@ class NativeCommandRetirer {
       Batch batch = std::move(pending_.front());
       pending_.pop_front();
       lock.unlock();
-      pool_.RetireBatch(batch);
+      {
+        [[maybe_unused]] NativeSnapshotReturnBatch returns(snapshots_, constants_);
+        pool_.RetireBatch(batch);
+      }
       lock.lock();
       // Only one empty vector is retained; larger transient arrays are freed.
       if (batch.capacity() <= 65536 && batch.capacity() > spare_.capacity())
@@ -362,6 +369,9 @@ class NativeCommandRetirer {
     }
   }
   NativeCommandPool<T>& pool_;
+  // Both resources must outlive the retirement thread (including its final drain).
+  NativeSnapshotResource* snapshots_;
+  NativeSnapshotResource* constants_;
   std::mutex mutex_;
   std::condition_variable condition_;
   std::deque<Batch> pending_;
