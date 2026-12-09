@@ -334,6 +334,10 @@ REXCVAR_DEFINE_BOOL(gta4_native_recycle_commands, true, "GTA IV/Graphics/Native 
                     "instead of destroying them and constructing new ones on the title thread");
 REXCVAR_DEFINE_BOOL(gta4_native_dedupe_vertex_bindings, true, "GTA IV/Graphics/Native Renderer",
                     "Skip vkCmdBindVertexBuffers when the binding already holds that buffer and offset");
+REXCVAR_DEFINE_BOOL(gta4_native_elide_render_state_commands, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
+                    "Avoid queueing validated asynchronous render-state commands already captured by draws");
+REXCVAR_DEFINE_BOOL(gta4_native_shader_snapshot_constants_only, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
+                    "Reuse shader snapshots across unrelated texture, sampler and fixed-state updates");
 REXCVAR_DEFINE_BOOL(gta4_native_coalesce_state_commands, true, "GTA IV/Graphics/Native Renderer",
                     "Carry title state commands (textures, streams, shaders, targets) to the worker "
                     "inside the next queued command instead of queueing each as its own command");
@@ -7704,6 +7708,26 @@ bool Gta4NativeGraphicsSystem::CoalesceStateCommand(const void* command, size_t 
   if (command_size < sizeof(CommandHeader)) return false;
   CommandHeader header;
   std::memcpy(&header, command, sizeof(header));
+  // ApplyStateCommandBytes(kSetRenderState) has no worker-side effect:
+  // authoritative fixed/dynamic state is captured from guest memory at
+  // each draw/clear. Do not allocate, protect, enqueue and retire a 3 KB
+  // command for a no-op. Invalid input and diagnostic captures still use
+  // the complete original path. This entry is asynchronous only.
+  if (header.type == CommandType::kSetRenderState) {
+    if (!REXCVAR_GET(gta4_native_elide_render_state_commands) ||
+        CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeTrace) ||
+        CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeProbes) ||
+        CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeProfiler) ||
+        CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeTranslucency) ||
+        CachedDiagnosticsEnabled(rex::diagnostics::Category::kTransition) ||
+        REXCVAR_GET(gta4_validate_native_hot_caches) ||
+        REXCVAR_GET(gta4_validate_native_dirty_snapshots)) {
+      return false;
+    }
+    return command_size == sizeof(SetRenderStateCommand) &&
+           header.size == sizeof(SetRenderStateCommand) &&
+           CommandDevice(header.type, command) != 0;
+  }
   switch (header.type) {
     case CommandType::kSetPixelShader:
     case CommandType::kSetVertexShader:
@@ -8021,10 +8045,23 @@ Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, uint3
     const uint32_t vertex_booleans = state.booleans.value()[0];
     const uint32_t pixel_booleans = state.booleans.value()[1];
     const auto& shader_state = last_shader_snapshot_;
+    // Only the constant-bank versions belong to a shader snapshot. The two
+    // immutable version owners carry the vertex/pixel stamps themselves;
+    // the recorder consumes the boolean stamp separately. The remaining
+    // dirty components describe draw/pipeline state, not these bank bytes.
+    // Keep the old full-vector comparison for diagnostics and A/B testing.
+    const bool constant_only = REXCVAR_GET(gta4_native_shader_snapshot_constants_only) &&
+        !eager_hash && !REXCVAR_GET(gta4_validate_native_hot_caches) &&
+        !REXCVAR_GET(gta4_validate_native_dirty_snapshots) &&
+        !CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeTrace) &&
+        !CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeProbes);
     if (!shader_state || shader_state->vertex_constants != vertex_constants ||
         shader_state->pixel_constants != pixel_constants ||
         shader_state->vertex_booleans != vertex_booleans || shader_state->pixel_booleans != pixel_booleans ||
-        shader_state->versions.components != state.versions.components) {
+        (constant_only
+            ? shader_state->versions.Get(DirtyStateComponent::kBooleanConstants) !=
+                  state.versions.Get(DirtyStateComponent::kBooleanConstants)
+            : shader_state->versions.components != state.versions.components)) {
       auto fresh = std::allocate_shared<NativeShaderState>(
           std::pmr::polymorphic_allocator<NativeShaderState>(&snapshot_pool_));
       fresh->vertex_constants = vertex_constants;
@@ -31547,8 +31584,12 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         queued_command.pipeline_state->vertex_shader_resource &&
         queued_command.pipeline_state->pixel_shader_resource &&
         queued_command.pipeline_state->pixel_shader_resource->hash == kDeferredLightingPs9Hash;
+    const bool legacy_ps9_bypass = REXCVAR_GET(gta4_native_light_ps9_stencil_bypass);
     uint64_t ps9_probe_instance = 0;
-    if (ps9_accumulation_draw && queued_command.shader_state &&
+    // The instance identity below is consumed only by this optional probe.
+    // Normal gameplay must not materialize or scan a constant bank for it.
+    if ((legacy_ps9_bypass || ps9_stencil_probe != "original") &&
+        ps9_accumulation_draw && queued_command.shader_state &&
         queued_command.shader_state->vertex_constants) {
       const std::shared_ptr<const std::vector<uint8_t>> vertex_constants =
           profile::CpuCall(profile::CpuOp::kConstantMaterialize, [&] { return AuthoritativeConstantState::Materialize(queued_command.shader_state->vertex_constants); });
@@ -31558,7 +31599,6 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         ps9_probe_instance = StableDeferredLocalLightInstanceId(*vertex_constants, *constant_base);
       }
     }
-    const bool legacy_ps9_bypass = REXCVAR_GET(gta4_native_light_ps9_stencil_bypass);
     const bool targeted_ps9_probe =
         ps9_probe_instance == kApartmentBulbX890Instance && ps9_stencil_probe != "original";
     if (ps9_accumulation_draw && (legacy_ps9_bypass || targeted_ps9_probe)) {
