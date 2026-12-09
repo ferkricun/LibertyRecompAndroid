@@ -4506,3 +4506,40 @@ include anchor gate it. The vendored decoder remains unmodified.
 Full CMake/NDK integration, real asset decoding and device A/B
 remain pending. Keep OFF until those checks succeed. No change to
 default renderer, graphics, audio, population, or thermal settings.
+
+
+## Sparse prepared texture equality fallback
+
+The exact prepared-binding comparison used when a draw lacks a worker
+signature now visits set bits only for sparse masks. Dense masks
+(popcount >= 12) retain the previous linear walk. All admission checks,
+stage order, out-of-range bit behavior, resource identity comparisons
+and byte-exact fetch comparisons are unchanged. The signature fast path
+is untouched. Threshold 12 is a host-tested heuristic, not a measured
+Android optimum. This is a fallback optimization, not a reduction in
+draw count or proof of a game-frame improvement.
+
+Actual header 5cc21007a617a95e8f0a9dbacfe0f45f24ef1be2 and fixture
+b08b08d95d6b4539bfea6e756fc4700333e907b1 passed GCC and Clang -O3
+-Wall -Wextra -Werror, and Clang ASan/UBSan (no recovery), 500000
+randomized comparisons against the original semantic checks.
+Synthetic x86-64 benchmark: 1048576 comparisons per trial, seven
+alternating trials, median ms (one/three/eight random bit draws
+with replacement, then all 16 bits):
+
+| Mask | Clang old/new | GCC old/new |
+|---|---:|---:|
+| One | 16.667 / 6.294 | 9.365 / 5.784 |
+| Three | 20.873 / 9.618 | 39.748 / 11.459 |
+| Eight | 62.634 / 18.036 | 68.125 / 20.562 |
+| All | 28.117 / 26.261 | 31.670 / 29.521 |
+
+The benchmark uses synthetic 16-stage arrays and raw resource pointers,
+not the production command layout or an ARM64 workload. Pure bit-walk
+regressed the dense case, hence the hybrid. Several texture protection
+index candidates were rejected: moving growth after probing, checking
+existing keys before rehash at threshold, and early-empty/count-only
+scans. Some synthetic patterns improved but others regressed with
+Clang; no production changes to that index or queue lock. New device
+profiles are needed before selecting another structural hotspot.
+No full NDK build, game FPS or thermal gain established.
