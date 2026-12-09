@@ -5258,6 +5258,8 @@ Gta4NativeGraphicsSystem::CreateResolvedTextureResource(const ResolveCommand& co
   resource->origin = NativeTextureOrigin::kResolveOutput;
   resource->virtual_lifetime = virtual_lifetime;
   resource->gpu_produced = true;
+  // Preserve the old owner until the registry lock has been released.
+  std::shared_ptr<const NativeTextureResource> superseded_resource;
   std::lock_guard lock(texture_resource_mutex_);
   resource->generation = next_texture_generation_++;
   const auto superseded = texture_resources_.find(command.destination_texture);
@@ -5267,7 +5269,12 @@ Gta4NativeGraphicsSystem::CreateResolvedTextureResource(const ResolveCommand& co
     superseded_texture_release_generations_.insert(superseded->second->generation);
   }
   const bool replacing = superseded != texture_resources_.end() && superseded->second;
-  texture_resources_[command.destination_texture] = resource;
+  if (superseded != texture_resources_.end()) {
+    superseded_resource = std::move(superseded->second);
+    superseded->second = resource;
+  } else {
+    texture_resources_.emplace(command.destination_texture, resource);
+  }
   dirty_texture_handles_.erase(command.destination_texture);
   virtual_resource_registry_.PublishHostWrite(command.destination_texture);
   if (virtual_lifetime) {
@@ -5493,20 +5500,27 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
   // that might have been modified since the copy.
   payload.assign(data, data + data_size);
   const uint64_t content_hash = XXH3_64bits(payload.data(), payload.size());
-  std::lock_guard lock(buffer_resource_mutex_);
+  // A replaced capture may own a large payload. Keep the old registry owner
+  // until the lock is gone; destruction can recycle or free that storage.
+  std::shared_ptr<const NativeBufferResource> superseded_resource;
+  std::unique_lock lock(buffer_resource_mutex_);
   auto existing = buffer_resources_.find(handle);
   if (existing != buffer_resources_.end()) {
     const auto& resource = existing->second;
     if (resource && resource->flags == flags && resource->guest_address == data_address &&
         resource->guest_size == data_size && resource->content_hash == content_hash &&
         resource->payload == payload) {
-      if (payload_pool) payload_pool->Return(payload);
       dirty_buffer_handles_.erase(handle);
       resource->last_used_frame.store(
           g_native_memory_profile_event_frame.load(std::memory_order_relaxed),
           std::memory_order_relaxed);
       remember(resource);
-      return resource;
+      // Do not retain a reference to a map entry across unlock. The recorder
+      // may reclaim registry entries; the copied owner preserves this capture.
+      auto reused = resource;
+      lock.unlock();
+      if (payload_pool) payload_pool->Return(payload);
+      return reused;
     }
   }
 
@@ -5522,8 +5536,12 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
   resource->payload = std::move(payload);
   resource->payload_pool = payload_pool;
   const bool replacing = existing != buffer_resources_.end() && existing->second;
-  if (existing != buffer_resources_.end()) existing->second = resource;
-  else buffer_resources_.emplace(handle, resource);
+  if (existing != buffer_resources_.end()) {
+    superseded_resource = std::move(existing->second);
+    existing->second = resource;
+  } else {
+    buffer_resources_.emplace(handle, resource);
+  }
   dirty_buffer_handles_.erase(handle);
   RecordNativeMemoryLifecycle(
       memory::ResourceKind::kBuffer,
@@ -6260,6 +6278,9 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
     }
   }
   const bool wants_vector_font = vector_font != nullptr;
+  // Destruction of the old texture (including mip and detile storage) must
+  // happen after the registry lock, not during publication of its replacement.
+  std::shared_ptr<const NativeTextureResource> superseded_resource;
   std::lock_guard lock(texture_resource_mutex_);
   auto existing = texture_resources_.find(handle);
   if (existing != texture_resources_.end()) {
@@ -6349,7 +6370,12 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
     superseded_texture_release_generations_.insert(existing->second->generation);
   }
   const bool replacing = existing != texture_resources_.end() && existing->second;
-  texture_resources_[handle] = resource;
+  if (existing != texture_resources_.end()) {
+    superseded_resource = std::move(existing->second);
+    existing->second = resource;
+  } else {
+    texture_resources_.emplace(handle, resource);
+  }
   dirty_texture_handles_.erase(handle);
   RecordNativeMemoryLifecycle(
       memory::ResourceKind::kTextureResource,
