@@ -13,6 +13,7 @@
 #include "native_immutable_snapshot.h"
 #include "native_snapshot_resource.h"
 #include "native_capture_payload_pool.h"
+#include "native_constant_capture_payload_pool.h"
 
 #include <array>
 #include <chrono>
@@ -515,6 +516,13 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
       const auto keep = [](auto& buffer) {
         return KeepSmallCommandBuffer(buffer, kKeptBytes);
       };
+#if defined(__ANDROID__)
+      // Full shader-bank captures exceed the per-command retention limit.
+      // Share only exact-size empty allocations once this command retires.
+      auto& bank_pool = ConstantCapturePayloadPool();
+      bank_pool.Return(shader_constant_delta.vertex_constants.payload);
+      bank_pool.Return(shader_constant_delta.pixel_constants.payload);
+#endif
       auto vertex_ranges = keep(shader_constant_delta.vertex_constants.ranges);
       auto vertex_payload = keep(shader_constant_delta.vertex_constants.payload);
       auto pixel_ranges = keep(shader_constant_delta.pixel_constants.ranges);
