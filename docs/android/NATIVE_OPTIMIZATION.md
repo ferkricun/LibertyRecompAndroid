@@ -4090,3 +4090,76 @@ Production integration source-reviewed; full NDK build and device
 validation remain pending. No reduction of population, visuals or
 audio quality. Keep existing ring synchronization pending stronger
 lifetime proof.
+
+
+## Full-density follow-up: shorten command and resource registry critical sections
+
+The supplied dense-city capture (538cf552, 250321 CPU samples) still
+contains 2333 self samples in command RetireBatch, 2081 in the command
+destructor, 1552 in CaptureBufferResource, and 1329 producer weak-count
+lock samples. These are exclusive CPU samples, not a measurement of
+mutex wait duration. The profile predates all subsequent optimizations.
+
+**Command slab growth.** The producer's capture mutex already serializes
+both NativeCommandPool::Make call sites. When its local slot cache and
+shared free list are empty, allocate and initialize a candidate 64-slot
+slab outside the shared free-list mutex. Recheck after reacquiring that
+mutex: if retirement published enough free slots to satisfy the request,
+use those and discard the candidate outside the lock. Otherwise reserve
+both pointer arrays before publishing the candidate, as previously.
+The lock still serializes all free-list publication, statistics and
+capacity changes. Slot layout, stable addresses, recycled command
+initialization, retirement order and GPU ownership are unchanged.
+Transient cost: one unused candidate slab may be allocated and freed
+when returns arrive during growth. No claimed reduction in steady-state
+allocation cost or memory high-water.
+
+The exact helper and test blobs are
+315b053deb4c32dc907595cef92a8f165582f5b0 and
+9b3e2e5ff39e71813b6924e418dab4ad29a6a4b9.
+GCC -O3 and Clang ASan/UBSan (no recovery) each passed 100000 growth/reuse
+iterations, a deterministic competing retirement during slab construction,
+allocation failure and publication/reserve failure. The isolated test
+uses the actual production helper and a synthetic slab; it is not a
+complete NativeCommandPool integration or renderer test. The deliberate
+constructor pause proves the other thread can acquire the lock during
+growth; it is not a latency benchmark.
+
+**Resource registry release.** On guest resource release, transfer the
+registry's shared owner out of the map, erase via its already-found
+iterator, perform the existing cache invalidation and registry updates,
+then drop the owner outside the corresponding resource mutex.
+The producer still holds command_capture_mutex_. No strong owner is
+discarded prematurely. The recorder's bounded unused-buffer sweep also
+moves up to 64 evicted owners into a fixed local array and drops them
+in order after releasing buffer_resource_mutex_. Registry generation,
+use_count eligibility, byte budget, epoch publication and retirement
+watch remain unchanged. The array contains only owners already
+removed from the registry; their storage can remain alive until the end
+of this bounded sweep, or longer if another valid owner exists.
+The sampled front-cache path now checks the epoch again before accepting
+a hit, including the already-validated-this-frame shortcut; the exact
+validation path already did so. A changed epoch takes the slow lookup
+path. This avoids accepting a cache hit that observes a published
+registry invalidation during its validation. No change to guest byte
+validation or quarantine policy. Replacement in the capture map also
+reuses the existing iterator rather than repeating the hash lookup.
+These changes shorten critical sections; they do not eliminate the
+actual resource destructor work. The resource integration was
+source-reviewed only, not exercised by the standalone slab fixture.
+
+```sh
+root=glue/rexglue-sdk-main
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
+  -I "$root/src/graphics/gta4_native" \
+  "$root/tests/regression/native_command_slab_growth_test.cpp" \
+  -o /tmp/native-command-slab-growth
+/tmp/native-command-slab-growth
+```
+
+Full NDK build, runtime controls suite, Vulkan correctness and measured
+ARM64 performance remain pending. The next representative device build
+should include the accumulated capture recycling, constant-bank return
+batching, per-version prefix hashes, camera boost and these lock changes.
+Preserve the full-density settings. No change to population, quality,
+audio or map behavior in this follow-up.
