@@ -167,6 +167,43 @@ def select_layer(candidates, read_latency, sleep=time.sleep):
     return active[0]
 
 
+def parse_process_cpu_stat(raw, expected_pid):
+    """Read process-wide counters; don't assume a command name has no spaces."""
+    try:
+        left, right = raw.index("("), raw.rindex(")")
+        if int(raw[:left].strip()) != expected_pid or right <= left:
+            return None
+        fields = raw[right + 1:].split()
+        # Field 3 starts after comm; starttime is field 22.
+        return (int(fields[19]), int(fields[11]) + int(fields[12]),
+                int(fields[7]), int(fields[9]))
+    except (IndexError, ValueError):
+        return None
+
+
+def summarize_process_cpu(before, after, elapsed, tick_hz, guest_fps=None):
+    if before is None or after is None or elapsed <= 0 or before[0] != after[0]:
+        return {"note": "Process counters unavailable or process identity changed"}
+    ticks, minor, major = (after[i] - before[i] for i in range(1, 4))
+    if min(ticks, minor, major) < 0:
+        return {"note": "Process counters moved backwards"}
+    result = {"window_seconds": elapsed, "cpu_ticks": ticks,
+              "minor_faults": minor, "major_faults": major,
+              "minor_faults_per_second": minor / elapsed}
+    if tick_hz and tick_hz > 0:
+        cpu_seconds = ticks / tick_hz
+        rate = cpu_seconds / elapsed
+        result.update(cpu_seconds=cpu_seconds, cpu_seconds_per_wall_second=rate)
+        if guest_fps is not None and guest_fps > 0:
+            result["cpu_ms_per_guest_frame_estimate"] = rate * 1000 / guest_fps
+    else:
+        result["cpu_note"] = "CLK_TCK unavailable; no guessed CPU seconds"
+    result["note"] = ("Process-wide CPU time across all cores; not energy, GPU time or "
+                      "critical-path duration. Per-guest-frame estimate uses separately "
+                      "logged engine cadence, with approximate window alignment.")
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", default=os.environ.get("SERIAL"))
@@ -256,12 +293,23 @@ def main():
     (args.out / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n")
     snapshot("before")
     audio_start = optional("shell", "date", "+%s").strip()
+    tick_raw = optional("shell", "getconf", "CLK_TCK").strip()
+    tick_hz = int(tick_raw) if tick_raw.isdecimal() and int(tick_raw) > 0 else None
+
+    def process_cpu_snapshot():
+        begin = time.monotonic()
+        raw = optional("shell", "run-as " + shlex.quote(args.package) +
+                       " cat /proc/" + pid + "/stat")
+        end = time.monotonic()
+        return (begin + end) / 2, parse_process_cpu_stat(raw, int(pid))
+
     initial = parse_latency(latency()) if layer else set()
     if layer and not initial:
         surface_error = "SurfaceFlinger returned no valid initial presentations"
         layer = None
     boundary = max(initial) if initial else 0
     frames = set()
+    cpu_start, cpu_before = process_cpu_snapshot()
     start = time.monotonic()
     last_poll = start
     max_gap = 0.0
@@ -311,6 +359,7 @@ def main():
                     log.write("# elapsed_s %.3f\n%s\n" % (now - start, raw))
                     frames.update(t for t in parse_latency(raw) if t > boundary)
         audio_end = optional("shell", "date", "+%s").strip()
+        cpu_end, cpu_after = process_cpu_snapshot()
     finally:
         stop_thermal.set()
         if thermal_thread is not None:
@@ -335,6 +384,9 @@ def main():
             summary["audio"] = {"note": "logcat unavailable"}
     else:
         summary["audio"] = {"note": "device clock unavailable or changed"}
+    summary["process_cpu"] = summarize_process_cpu(
+        cpu_before, cpu_after, cpu_end - cpu_start, tick_hz,
+        summary.get("engine", {}).get("guest_fps_estimate"))
     summary["max_poll_gap_s"] = max_gap
     summary["host_sampling_seconds"] = last_poll - start
     summary["quality_warning"] = (
