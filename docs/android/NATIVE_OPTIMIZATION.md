@@ -4271,3 +4271,84 @@ OS thermal protections. Next investigate LZX and audio hot loops
 and worker allocation/copy paths. Existing experimental alternatives
 must be compared separately, not assumed beneficial. No FPS, temperature
 or power improvement established on device. Full NDK build pending.
+
+
+## Follow-up: texture capture bandwidth and thermal A/B
+
+The 8bbf60e self profile has 4585 native A-only filter samples, 4487
+ramped-mix, 3495 lzxd_decompress, 3043 reverb, 2532 snapshot allocation
+and 2863 worker memmove samples. These are not critical-path timings.
+The original filter schedule has already been optimized. A local
+candidate retained A-only scalar coefficients and history in native
+locals for the middle six samples of each eight-sample group, restoring
+the original scratch-register schedule for the last sample. A more
+aggressive candidate retained the recurrence for the first 31 groups.
+The reconstructed original and candidate compared identical finite
+output, final stack and FP registers for 20000 blocks with host FTZ/DAZ
+on and off. The six-sample candidate saved only about 2% in one host
+Clang run (116.223/113.655 ms); the 31-group variant regressed on Clang
+(114.493/151.881) and GCC (105.272/116.165). Neither candidate was
+committed. Do not replace double FMA followed by single rounding with
+approximate float math. The LZX hook's compressed input snapshot also
+preserves input/output alias semantics; do not remove it solely because
+the decoder subsequently copies into its refill buffer. Further decoder
+or native guest function optimization requires a reviewed source and
+realistic corpus, not guessing from symbol names.
+
+**Contiguous linear texture append:** default path, only when untiled,
+no endian swap or block format conversion, zero packed offsets, equal
+visible pitches/heights on both sides, no alignment gap, and exact
+validated byte span. Preserve signed source offset limit and vector
+bounds. Append immutable guest bytes directly rather than zero-filling
+then copying row by row. All other layouts retain the original
+zero-filled conversion path. The actual helper/test blobs are
+4397ef4dc18577c559739a519278cecbaad71f15 and
+e135ed96d4dd797abdc63f054b235d1bc15275af. GCC and Clang -O3 and Clang
+ASan/UBSan with recovery disabled passed 50000 exact buffer comparisons
+and rejection cases. Host microbenchmark, 20000 copies per trial,
+five alternating trials, matching sampled checksums: Clang median
+29.977/18.839 ms; GCC 31.360/18.482 ms (resize+memcpy / direct append).
+This is a contiguous-copy microbenchmark, not a complete texture
+conversion, device power, or frame-rate measurement. The real layout
+distribution may substantially limit the benefit.
+
+**Texture capture scratch recycling:** separate bounded pool, opt-in
+gta4_native_recycle_texture_payload=true. Only single-subresource
+non-font captures, excluding GPU comparison captures. Both converted
+and raw scratch vectors return their allocations on duplicate/rejected
+captures; published resource returns storage only after its last owner
+dies. Retains at most 2080768 bytes of empty vector capacity, separately
+from buffer captures, and never waits for a contended cache mutex.
+Still copies/initializes exactly the previous logical bytes. Actual
+scope header and regression blobs 77a069f8394108b9d7c1d7ccaa438d502020df2a
+and 0624971781859708c3ddf4256bbc9e883a032352. GCC -O3 and Clang
+ASan/UBSan passed last-owner, move, zero-fill, disabled-path checks
+and 20000 fills. Local base pool implementation matched the current
+algorithm but its comments/format differed. No device hit-rate,
+allocation-fault or thermal benefit measured; OFF by default.
+
+**Renderer spin control:** gta4_native_mutex_spin_attempts (0-512,
+default 512). Lowering try-lock attempts can reduce active spinning but
+may increase kernel waits and latency. Same mutex and blocking fallback;
+no scheduler/clock/governor overrides. Compare 64 versus 512 first;
+do not change default before a matched sustained A/B. Test separately
+from texture recycling and existing experimental mixer flags.
+
+**Low-overhead CPU measurement:** native_baseline.py reads process-wide
+/proc/PID/stat at both ends of the capture via run-as, validates PID
+and starttime, and uses the device CLK_TCK if available. Report CPU
+seconds per elapsed second, minor/major faults, and approximate CPU
+milliseconds per engine frame from separately logged guest cadence.
+Missing data does not become zero or an assumed clock rate. Local
+equivalent parser/delta tests passed actual host /proc/self/stat,
+spaces/parentheses in comm, invalid identity, missing ticks and
+backwards counters. CPU time is not energy or GPU time; windows are
+only approximately aligned. Full ADB integration remains untested.
+
+Next validation: compare the accumulated default build first at full
+density, identical scene, graphics and charge conditions, then separate
+A/B for lower spin and texture reuse. Use 600 seconds with thermal
+interval 15 and engine timeline enabled, without simpleperf throughout.
+A short separate CPU profile remains useful for attribution. No changes
+to population, audio quality, graphics settings or thermal protection.
+No measured Android performance or temperature gain established.
