@@ -3722,3 +3722,92 @@ clock boundaries make the window approximate. No changes to launch
 arguments are made automatically. A new device baseline is required
 before choosing another large change; the original capture predates the
 accumulated renderer modifications.
+
+
+## Dense-city follow-up: compact pipeline memo, sparse texture preparation
+
+The second dense-city capture (checkout 247ca785, 258071 CPU samples)
+reports 53.214844 ms median guest interval, 82.720104 ms p95, 18.1878
+estimated guest FPS; these are not display presentation timings. Recording
+elapsed median/p95 24.720/59.555 ms. Self samples include 1831 in snapshot
+allocation, 1271 in SnapshotPipeline, 2783 in PrepareFrameTextures,
+2335 in RetireBatch and 2328 in NativeCommand destruction. Self samples
+do not establish critical-path time or justify adding inclusive costs.
+
+**Compact pipeline memo:** Android uses one inline entry, allocating the
+remaining three only upon a second distinct key. Four-slot insertion
+order, exact and signed lookup precedence, owner and lifetime gates,
+copy semantics and null-result behavior retained. On overflow allocation
+failure, skip memoization, not the draw. Desktop keeps the original
+inline implementation. Android A/B fallback:
+LIBERTY_ANDROID_INLINE_PIPELINE_MEMO=ON (default OFF).
+Actual compact and original header hashes 013194813f03b774be0b8a8ae387aa77df90a03d
+and c928ddfe4761121558d77762d805f1c8278fb2c9. Actual differential fixture
+51e4f6001134a4e3e341bac27e6cd47b996e6105 passed GCC -O3 and Clang
+ASan/UBSan, one million mixed operations including copies, assignment,
+reset, NaN, signature collisions and rejected invalid keys. Synthetic
+FixedState (64 words plus float), 1544 vs 400 bytes per memo object
+(not the full snapshot or ARM64 layout). Five host trials, median ms
+for sixteen batches of 8192 memo constructions, stores and signed reads:
+one distinct key 10.613/4.840, two keys 17.642/20.241, four keys
+24.738/29.087 (old/new). Multi-key overflow can regress and consume
+additional heap storage; actual key distribution and Android timing
+are not measured. Keep the fallback for controlled A/B.
+
+**Sharded snapshot return lists:** experimental, OFF by default.
+Per-size-class return locks; immutable classes release/acquire published,
+single owner last-class memo, lazy fresh chunks, no return lock held
+during slab growth. No GPU ownership change. Eight classes, original
+64-chunk slabs, zero/over-aligned/overflow allocation fallback. Actual
+header hash 76e6c61a9507f000284b173d68d7742617b74322 and fixture
+64c5e10bc0e0fb9fd15b09f90edfee08429eddb8. GCC -O3 and Clang ASan/UBSan
+passed 600000 transferred byte-checked allocations (1/2/4 retirement
+threads), 30000 simultaneous-live distinct allocations and 30000
+allocate_shared retirements per run. The host benchmark includes queue
+scheduling and was highly variable at four threads, so do not enable
+by default. Build with LIBERTY_ANDROID_SHARDED_SNAPSHOT_POOL=ON only
+in a separate A/B run, mutually exclusive with the atomic variant.
+
+**Paged indexed descriptor stage scan:** Build one complete null key
+per PrepareFrameTextures invocation; copy it for each paged draw, and
+realize the active bits in ascending order. Per-stage indices and
+realization masks are still reset; stable indexed and cached backends
+retain their full stage walk and validation. Null resource handles
+must remain stable during this invocation (renderer ownership).
+Fallback rebuild uses its own invocation and original backend path.
+Actual helper 3d3810ccf4a987a4b76d95be0aea157a387202bf and fixture
+4dfb21248ff752697cdf4c44f69d6dad64e3bb43 passed GCC and Clang ASan/UBSan,
+300000 randomized key comparisons across 1, 16 and 32 stages, including
+mask truncation, missing resources and nulls. This verifies isolated
+key construction, not Vulkan or renderer integration. No measured
+Android timing; full backend fallback and visual validation pending.
+
+**Immediate vertex capture:** Use vector range assign to copy validated
+DrawPrimitiveUp guest bytes without redundant zero-fill; retain empty
+bounded payload capacity (<=1024 bytes) on recycled commands, using
+the existing KeepSmallCommandBuffer helper. Large payloads are still
+released. Source-reviewed only in production; retained memory may grow
+by up to 1024 bytes per eligible recycled slot. No simulation, audio,
+quality or population changes.
+
+Reproducible isolated host tests (from repository root):
+```sh
+root=glue/rexglue-sdk-main
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -I "$root/src/graphics/gta4_native" \
+  "$root/tests/regression/native_pipeline_memo_compact_test.cpp" -o /tmp/memo-compact
+/tmp/memo-compact bench
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread -I "$root/src/graphics/gta4_native" \
+  "$root/tests/regression/native_snapshot_resource_sharded_test.cpp" -o /tmp/snapshot-sharded
+/tmp/snapshot-sharded
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -I "$root/src/graphics/gta4_native" \
+  "$root/tests/regression/native_draw_descriptor_sparse_test.cpp" -o /tmp/draw-sparse
+/tmp/draw-sparse
+```
+
+Do not infer a frame-rate gain from these host tests. Full Android NDK
+build, ARM64 correctness, frame pacing and display/GPU timings remain
+pending. Native replacements of sub_829134C8 and sub_82914758 are not
+implemented; the generated translation unit was unavailable via the
+remote source path. The larger command-lifetime redesign, full
+constant-ring synchronization review and resource-capture redesign
+remain open. Preserve full population and original resource validation.
