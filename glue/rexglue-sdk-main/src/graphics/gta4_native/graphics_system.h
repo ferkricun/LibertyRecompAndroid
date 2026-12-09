@@ -13,6 +13,7 @@
 #include "native_immutable_snapshot.h"
 #include "native_snapshot_resource.h"
 #include "native_capture_payload_pool.h"
+#include "native_texture_capture_payload.h"
 #include "native_constant_capture_payload_pool.h"
 
 #include <array>
@@ -425,6 +426,10 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     // and the converted texels (converted_payload_size bytes) are produced on
     // the GPU before the image copies.
     std::vector<uint8_t> payload;
+    NativeCapturePayloadPool* payload_pool = nullptr;
+    ~NativeTextureResource() {
+      if (payload_pool) payload_pool->Return(payload);
+    }
     std::vector<DetileJob> detile_jobs;
     size_t converted_payload_size = 0;
     // gta4_native_gpu_detile_validate: the CPU conversion, compared with the
