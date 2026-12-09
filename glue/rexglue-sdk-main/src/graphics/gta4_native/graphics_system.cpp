@@ -4657,15 +4657,25 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
     uint64_t released_buffer_generation = 0;
     uint64_t released_buffer_logical_bytes = 0;
     uint64_t released_buffer_retained_bytes = 0;
+    // Registry lookup and invalidation stay serialized, but dropping the
+    // final snapshot owner may free a large payload or publish a retirement
+    // watch. Keep that work outside the resource mutexes. The caller still
+    // holds command_capture_mutex_, so no other capture can reuse the slot.
+    std::shared_ptr<const NativeTextureResource> released_texture_owner;
+    std::shared_ptr<const NativeBufferResource> released_buffer_owner;
     {
       std::lock_guard lock(texture_resource_mutex_);
       const auto texture = texture_resources_.find(release.resource);
-      if (texture != texture_resources_.end() && texture->second) {
-        released_texture_generation = texture->second->generation;
-        released_texture_logical_bytes = texture->second->payload.size();
-        released_texture_retained_bytes = texture->second->payload.capacity();
+      if (texture != texture_resources_.end()) {
+        if (texture->second) {
+          released_texture_generation = texture->second->generation;
+          released_texture_logical_bytes = texture->second->payload.size();
+          released_texture_retained_bytes = texture->second->payload.capacity();
+        }
+        released_texture_owner = std::move(texture->second);
+        texture_resources_.erase(texture);
+        erased_texture = true;
       }
-      erased_texture = texture_resources_.erase(release.resource) != 0;
       ForgetTextureCapture(release.resource);
       dirty_texture_handles_.erase(release.resource);
       vector_font_ids_.erase(release.resource);
@@ -4676,19 +4686,25 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
       if (released_surface) InvalidateSurfaceExtentCacheLocked();
       remaining_textures = texture_resources_.size();
     }
+    released_texture_owner.reset();
     {
       std::lock_guard lock(buffer_resource_mutex_);
       const auto buffer = buffer_resources_.find(release.resource);
-      if (buffer != buffer_resources_.end() && buffer->second) {
-        released_buffer_generation = buffer->second->generation;
-        released_buffer_logical_bytes = buffer->second->payload.size();
-        released_buffer_retained_bytes = buffer->second->payload.capacity();
+      if (buffer != buffer_resources_.end()) {
+        if (buffer->second) {
+          released_buffer_generation = buffer->second->generation;
+          released_buffer_logical_bytes = buffer->second->payload.size();
+          released_buffer_retained_bytes = buffer->second->payload.capacity();
+        }
+        released_buffer_owner = std::move(buffer->second);
+        buffer_resources_.erase(buffer);
+        erased_buffer = true;
       }
-      erased_buffer = buffer_resources_.erase(release.resource) != 0;
       ForgetBufferCapture(release.resource);
       dirty_buffer_handles_.erase(release.resource);
       remaining_buffers = buffer_resources_.size();
     }
+    released_buffer_owner.reset();
     native_command.released_texture_generation = released_texture_generation;
     if (erased_texture) {
       RecordNativeMemoryLifecycle(
