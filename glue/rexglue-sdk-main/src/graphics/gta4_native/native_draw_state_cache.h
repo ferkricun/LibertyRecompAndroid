@@ -54,6 +54,14 @@ class NativeDrawStateCache {
     return vertex_buffers_[binding].Update({command_buffer, buffer, offset});
   }
 
+  // Index binding is independent of the graphics pipeline. Include the
+  // command buffer, byte offset and VkIndexType; Reset clears it along
+  // with the existing vertex and dynamic-state caches.
+  bool UpdateIndexBuffer(uint64_t command_buffer, uint64_t buffer,
+                         uint64_t offset, uint32_t index_type) {
+    return index_buffer_.Update({command_buffer, buffer, offset, index_type});
+  }
+
  private:
   template <typename Value>
   struct Tracked {
@@ -82,6 +90,7 @@ class NativeDrawStateCache {
   Tracked<std::array<uint32_t, 4>> blend_constants_;
   Tracked<LayoutValues<3>> push_constants_;
   std::array<Tracked<std::array<uint64_t, 3>>, 32> vertex_buffers_;
+  Tracked<std::array<uint64_t, 4>> index_buffer_;
 };
 
 }  // namespace rex::graphics::gta4_native
