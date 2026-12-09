@@ -8146,23 +8146,28 @@ bool Gta4NativeGraphicsSystem::SnapshotDrawConstants(NativeCommand& command,
   const NativeShader* pixel_shader =
       command.pipeline_state ? command.pipeline_state->pixel_shader_resource : nullptr;
   const bool batch_checkout = REXCVAR_GET(gta4_native_batch_constant_checkout);
+  const bool partial_upload =
+      REXCVAR_GET(gta4_native_partial_constant_upload) && command.pipeline_state;
+  const uint32_t vertex_bytes = partial_upload
+      ? NativeConstantUploadPrefix(vertex_shader, kVertexConstantsSize) : kVertexConstantsSize;
+  const uint32_t pixel_bytes = partial_upload
+      ? NativeConstantUploadPrefix(pixel_shader, kPixelConstantsSize) : kPixelConstantsSize;
   const auto snapshot = [&](AuthoritativeConstantState& bank,
                             const std::shared_ptr<const ConstantStateVersion>& version,
-                            const NativeShader* shader, size_t bank_size) {
+                            size_t bytes, size_t bank_size) {
     if (!version) return false;
     if (version->materialized &&
         (!version->materialized_bytes || version->materialized_bytes >= bank_size))
       return true;
     // Only the current version can still be read from the canonical bank.
     if (bank.current_version() != version) return false;
-    const size_t bytes = REXCVAR_GET(gta4_native_partial_constant_upload) && command.pipeline_state
-                             ? NativeConstantUploadPrefix(shader, bank_size) : bank_size;
+    if (version->materialized && version->materialized_bytes >= bytes) return true;
     bank.SnapshotCurrentVersion(bytes, batch_checkout);
     return true;
   };
-  if (!snapshot(state.vertex_constants, command.shader_state->vertex_constants, vertex_shader,
+  if (!snapshot(state.vertex_constants, command.shader_state->vertex_constants, vertex_bytes,
                 kVertexConstantsSize) ||
-      !snapshot(state.pixel_constants, command.shader_state->pixel_constants, pixel_shader,
+      !snapshot(state.pixel_constants, command.shader_state->pixel_constants, pixel_bytes,
                 kPixelConstantsSize)) {
     return false;
   }
@@ -8170,33 +8175,24 @@ bool Gta4NativeGraphicsSystem::SnapshotDrawConstants(NativeCommand& command,
   // the same prefix here, where the frame pipeline has spare time. A wrong or
   // missing hash only costs a duplicate upload: hits are compared bytewise.
   if (!REXCVAR_GET(gta4_native_worker_constant_hash)) return true;
-  const bool partial_upload =
-      REXCVAR_GET(gta4_native_partial_constant_upload) && command.pipeline_state;
-  const auto hash_upload = [&](size_t slot, const std::shared_ptr<const ConstantStateVersion>& version,
-                               const NativeShader* shader, size_t bank_size, uint64_t& hash,
-                               uint32_t& hashed_bytes) {
+  const auto hash_upload = [&](const std::shared_ptr<const ConstantStateVersion>& version,
+                               uint32_t bytes, uint64_t& hash, uint32_t& hashed_bytes) {
     if (version->content_hash) return;  // The recorder uses the whole-bank hash.
-    const uint32_t bytes = partial_upload ? NativeConstantUploadPrefix(shader, bank_size)
-                                          : uint32_t(bank_size);
     const auto& materialized = version->materialized;
     if (!materialized || materialized->size() < bytes ||
         (version->materialized_bytes && version->materialized_bytes < bytes)) {
       return;
     }
-    auto& memo = constant_upload_hash_memo_[slot];
-    if (memo.version != version || memo.bytes != bytes) {
-      memo.version = version;
-      memo.bytes = bytes;
-      memo.hash = XXH3_64bits(materialized->data(), bytes);
-    }
-    hash = memo.hash;
+    hash = version->upload_prefix_hash.Get(bytes, [&] {
+      return XXH3_64bits(materialized->data(), bytes);
+    });
     hashed_bytes = bytes;
   };
-  hash_upload(0, command.shader_state->vertex_constants, vertex_shader, kVertexConstantsSize,
+  hash_upload(command.shader_state->vertex_constants, vertex_bytes,
               command.vertex_constants_upload_hash, command.vertex_constants_upload_bytes);
-  hash_upload(1, command.shader_state->pixel_constants, pixel_shader, kPixelConstantsSize,
+  hash_upload(command.shader_state->pixel_constants, pixel_bytes,
               command.pixel_constants_upload_hash, command.pixel_constants_upload_bytes);
-  WriteWorkerRingConstants(command, vertex_shader, pixel_shader);
+  WriteWorkerRingConstants(command, vertex_bytes, pixel_bytes);
   {
     const uint64_t memo_signature =
         HashNativeFixedFunctionState(NativePipelineMemoState(command.fixed_function_state));
@@ -9933,8 +9929,8 @@ void Gta4NativeGraphicsSystem::AdvanceWorkerConstantRing() {
 }
 
 void Gta4NativeGraphicsSystem::WriteWorkerRingConstants(NativeCommand& command,
-                                                        const NativeShader* vertex_shader,
-                                                        const NativeShader* pixel_shader) {
+                                                        uint32_t vertex_bytes,
+                                                        uint32_t pixel_bytes) {
   command.worker_vertex_constants_offset = 0;
   command.worker_pixel_constants_offset = 0;
   if (!command.shader_state || !worker_ring_valid_.load(std::memory_order_acquire) ||
@@ -9943,15 +9939,11 @@ void Gta4NativeGraphicsSystem::WriteWorkerRingConstants(NativeCommand& command,
   }
   std::lock_guard lock(worker_ring_mutex_);
   if (!worker_constant_ring_.mapping) return;
-  const bool partial = REXCVAR_GET(gta4_native_partial_constant_upload) && command.pipeline_state;
   // Dynamic uniform offsets need the device's alignment (64 on Adreno).
   const VkDeviceSize alignment = std::max<VkDeviceSize>(NativeConstantArenaAlignment(), 64);
   const auto place = [&](uint32_t kind, const std::shared_ptr<const ConstantStateVersion>& version,
-                         const NativeShader* shader, size_t bank_size,
-                         uint64_t upload_hash) -> uint32_t {
+                         uint32_t bytes, uint64_t upload_hash) -> uint32_t {
     if (!version) return 0;
-    const uint32_t bytes = partial ? NativeConstantUploadPrefix(shader, bank_size)
-                                   : uint32_t(bank_size);
     const auto& materialized = version->materialized;
     if (!bytes || !materialized || materialized->size() < bytes ||
         (version->materialized_bytes && version->materialized_bytes < bytes)) {
@@ -9981,11 +9973,11 @@ void Gta4NativeGraphicsSystem::WriteWorkerRingConstants(NativeCommand& command,
     return uint32_t(offset);
   };
   const uint32_t vertex_offset =
-      place(0, command.shader_state->vertex_constants, vertex_shader, kVertexConstantsSize,
+      place(0, command.shader_state->vertex_constants, vertex_bytes,
             command.vertex_constants_upload_hash);
   if (!vertex_offset) return;
   const uint32_t pixel_offset =
-      place(1, command.shader_state->pixel_constants, pixel_shader, kPixelConstantsSize,
+      place(1, command.shader_state->pixel_constants, pixel_bytes,
             command.pixel_constants_upload_hash);
   if (!pixel_offset) return;
   command.worker_vertex_constants_offset = vertex_offset;
