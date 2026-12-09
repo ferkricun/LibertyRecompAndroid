@@ -4352,3 +4352,81 @@ interval 15 and engine timeline enabled, without simpleperf throughout.
 A short separate CPU profile remains useful for attribution. No changes
 to population, audio quality, graphics settings or thermal protection.
 No measured Android performance or temperature gain established.
+
+
+## Sustained thermal follow-up, 600-second Z Flip 6 capture
+
+Reopened thermal-city-20261209-152824.tar.gz: 38 thermal samples, 11576
+logged guest frames, overall 19.258 guest FPS, 49.496/82.877 ms median/p95
+guest interval, recorder elapsed 22.061/52.367 ms. 2828.4 process CPU
+seconds over 600.303 wall seconds (4.712 CPU seconds/wall second);
+799547 minor and 201 major faults. Process CPU time is not energy or
+critical-path time. GPU max clock first sampled at 310 MHz at t=31 s;
+CPU policies 2/5/7 at 1190.4/1190.4/1248 MHz at t=63 s; MODERATE status
+first sampled at t=79 s. At t=174 s the same CPU groups were limited to
+844.8/844.8/902.4 MHz and GPU ceiling 231 MHz, sustained through t=594 s.
+Policy0 ceiling stayed 1689.6 MHz. The device was USB-connected with
+battery level 100% at the initial sample; actual current/charge
+conditions may affect temperature. Scene variation prevents a causal
+estimate of FPS lost to thermal restrictions. The archive did not retain
+power-loop logs or the effective ADPF settings. Do not assume ADPF caused
+throttling or that stopping hints will improve it.
+
+**Power polling (default):** decouple thread ranking (2 s) from thermal
+headroom and GPU sensor polling (10 s), per Android game guidance:
+https://developer.android.com/games/optimize/adpf/thermal
+The original code queried the forecast every 2 s and scanned all thread
+CPU counters even when hints were disabled/unavailable. Skip ranking and
+clear its previous samples while hints are inactive; a new session needs
+a fresh pair of ranking samples. When no session is active, sleep until
+the next rank/thermal/log deadline or 250 ms, whichever comes first,
+instead of waking every 33.333 ms. The existing optional distance guard
+is still disabled by default and is now evaluated at the thermal sample
+interval. No scheduling priority or affinity change. No thermal or
+clock override. Default active hint target and reporting are unchanged.
+
+**Thermal hint suspension (opt-in):** --android_perf_hint_thermal_gate=true
+uses dynamically resolved AThermal_getCurrentThermalStatus (API 30)
+alongside the API 31 headroom forecast. Close the ADPF session on a
+valid status >= MODERATE or forecast >= 0.90; resume after three
+consecutive cool samples (status <= LIGHT and forecast <= 0.75 when
+available). Both missing or ambiguous readings do not count as cool.
+Thresholds are an experimental conservative policy, not a universal
+mapping of headroom to thermal status; the device's actual threshold
+array in this capture listed 0.9 for MODERATE. No resolution/density/
+draw-distance change. Keep OFF by default pending a matched A/B; closing
+hints may reduce or increase sustained performance. The host policy
+header b57802e959d5270319896ef13288d6acfb64632d and fixture
+c7a3869323b7e33557bfd3fb7fe54bf7bd66a5f6 passed GCC -O3 and Clang
+ASan/UBSan. Android integration and thermal HAL behavior not run here.
+
+**Index binding deduplication (opt-in):** --gta4_native_dedupe_index_bindings=true
+tracks command buffer, VkBuffer, byte offset, VkIndexType, shares the
+existing draw state cache reset, and updates its cache even when the
+flag is disabled. All six vkCmdBindIndexBuffer sites in graphics_system.cpp
+use the check, with original driver profiling wrappers preserved. No
+indices, draw arguments, GPU lifetime, or draw count change. Header
+c09a923fc65afe0f67a2e3a7ffd00240813f3db2 and test
+9de4c054fdafd4a251dea4860a96df91a9b66781 passed GCC -O3 and Clang
+ASan/UBSan with 100000 randomized transitions, reset, pipeline-change,
+and option-toggle checks. Not full Vulkan integration or validation;
+unknown actual hit rate. Keep OFF pending audit of external draw paths
+and on-device testing. Reduces potential CPU driver calls, not fragment
+or geometry shader workload.
+
+**Capture improvements:** each thermal sample includes an independently
+timed process CPU/fault delta from the previous sample, using the
+existing starttime/CLK_TCK checks. Keep requested experiment flags
+separate from effective values, preserve power-policy.txt from the
+same device log epoch range, and retain the original full-run summary.
+This is source-reviewed, not executed with ADB. A failed counter read
+can make one or more adjacent intervals unavailable; never treat it as
+zero. Compare matching route, initial temperature, display brightness,
+battery/charge conditions and graphics, no CPU sampler throughout.
+Next perform separate 600-second A/B tests: ADPF thermal gate, shorter
+renderer spin (64 vs 512), then index bindings if Vulkan correctness
+validated. The existing guest mixer priority and NEON ramped mix
+experiments remain separate. No full NDK build or device temperature/
+FPS gain established. Do not claim that pinning threads to big cores
+improves this phone: its big-core ceilings fall below policy0's
+ceiling when hot and scheduler/cpuset constraints still apply.
