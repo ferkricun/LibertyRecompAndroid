@@ -31,6 +31,7 @@
 #include "native_texture_upload_batch.h"
 #include "native_raw_texture_append.h"
 #include "native_linear_texture_rows.h"
+#include "native_linear_texture_append.h"
 #include "native_tiled_2d_row.h"
 #include "native_tiled_3d_row.h"
 #include "native_gpu_profile_policy.h"
@@ -6147,12 +6148,22 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
         // The GPU produces this subresource; only its description is kept.
       } else {
       capture_payloads.TakeInitial(payload, converted_size);
-      payload.resize(payload_offset + static_cast<size_t>(subresource_payload_size), uint8_t{});
+      const bool appended = !info.is_tiled && !convert_block_to_pixels &&
+          base_format != xenos::TextureFormat::k_DXT3A &&
+          guest_bytes_per_block == host_bytes_per_block &&
+          info.endianness == xenos::Endian::kNone &&
+          TryAppendContiguousLinearTexture(payload, payload_offset,
+              size_t(subresource_payload_size), layer_source, copy_block_width,
+              copy_block_height, mip_depth, packed_offset_x, packed_offset_y,
+              guest_extent.block_pitch_h, guest_extent.block_pitch_v,
+              host_extent.block_pitch_h, host_extent.block_height, host_bytes_per_block);
+      if (!appended)
+        payload.resize(payload_offset + static_cast<size_t>(subresource_payload_size), uint8_t{});
       uint8_t* destination = payload.data() + payload_offset;
       const uint32_t swap_unit = info.endianness == xenos::Endian::k8in16 ? 2u
           : (info.endianness == xenos::Endian::k8in32 ||
              info.endianness == xenos::Endian::k16in32) ? 4u : 1u;
-      const bool copied_rows = !info.is_tiled && !convert_block_to_pixels &&
+      const bool copied_rows = appended || (!info.is_tiled && !convert_block_to_pixels &&
           base_format != xenos::TextureFormat::k_DXT3A &&
           guest_bytes_per_block == host_bytes_per_block &&
           TryCopyLinearTextureRows(destination, size_t(subresource_payload_size), layer_source,
@@ -6162,7 +6173,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
               host_bytes_per_block, swap_unit,
               [&](uint8_t* dst, const uint8_t* src, size_t bytes) {
                 texture_conversion::CopySwapBlock(info.endianness, dst, src, bytes);
-              });
+              }));
       if (!copied_rows) {
       for (uint32_t block_z = 0; block_z < mip_depth; ++block_z) {
         for (uint32_t block_y = 0; block_y < copy_block_height; ++block_y) {
