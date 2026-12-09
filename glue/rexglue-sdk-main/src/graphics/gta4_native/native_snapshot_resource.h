@@ -12,6 +12,11 @@
 namespace rex::graphics::gta4_native {
 using NativeSnapshotResource = NativeAtomicSnapshotResource;
 }
+#elif defined(LIBERTY_ANDROID_SHARDED_SNAPSHOT_POOL)
+#include "native_snapshot_resource_sharded.h"
+namespace rex::graphics::gta4_native {
+using NativeSnapshotResource = NativeShardedSnapshotResource;
+}
 #else
 
 namespace rex::graphics::gta4_native {
