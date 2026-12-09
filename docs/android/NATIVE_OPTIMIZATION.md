@@ -4200,3 +4200,74 @@ Full NDK build, controls and Vulkan validation remain necessary. The
 538cf552 capture predates this entire accumulated series; obtain another
 full-density device profile before riskier changes to ownership,
 synchronization or streaming. No population, quality or audio reduction.
+
+
+## Dense city 8bbf60e: allocation churn and sustained thermals
+
+Device capture dense-city-20261209-145137-874827, host checkout 8bbf60e,
+60 s CPU-clock at 1000 Hz, 260129 samples, no callgraph. Guest cadence
+22.05 FPS (43.46 ms median, 67.09 ms p95); recorder elapsed 21.63/40.02 ms.
+Display cadence 30 FPS is not the rate of distinct guest frames.
+Process minor faults 275187, major 6; producer XThread2BF75E40 had 226198
+minor faults, recorder 31321, worker 4805. Fault counts do not attribute
+them to a particular allocator or establish disk I/O. Actual HAL skin
+42.8 to 43.9 C, battery 39.5 to 40.2 C, AP 51.5 to 51.8 C, thermal
+status 2 at both endpoints. No continuous clocks in this capture, so
+cannot establish a thermal-throttling causal estimate. The CPU profiler
+and different scenes are confounders. The user's observed fluidity improved.
+
+Capture payload pool: preserve the original 4096-262144 byte capacity
+limits, four slots per bin and slack min(25%, 16 KiB). If slack permits
+crossing a power-of-two boundary, consider the next bin too; choose the
+smallest fitting buffer in the first eligible bin. No larger retained
+memory bound and no blocking when the try-lock fails. Local equivalent
+Take/Return implementation: boundary, best-fit, slack, 40000 contended
+allocations passed GCC -O3 and Clang ASan/UBSan. Published regression
+adds boundary and best-fit cases to the original test. Synthetic host
+comparison against previous selection, 32768 transfers per trial,
+five alternating trials, matching checksums; variable-size live depths
+4/32/128 saw hits 12920/11112/11161 become 17455/15279/14703 and median
+minor faults 64087/28346/16621 become 29972/23867/12358. Times
+290.95/323.95/280.95 ms became 257.81/307.13/277.47 ms. Not Android
+measurements or proof of the source of game page faults.
+
+Separate exact-size producer constant-capture banks: the per-command
+recycler keeps only 1024 bytes per vector, so full 4096/3584-byte
+guest-endian captures otherwise discard their storage on retirement.
+Android now returns these allocations to two independent try-lock
+banks (128 slots each, max 960 KiB retained payload plus metadata).
+The producer takes storage only for complete semantic captures needing
+capacity, under the existing recycle-commands switch. Small command
+buffers retain the previous behavior; no changes to worker constant
+snapshots, byte capture, dirty ranges, version identity, GPU ownership
+or synchronization. Cache construction uses static aligned storage
+with no heap allocation or destructor registration, to keep noexcept
+retirement safe. The two actual tested Git blobs are header
+8aa53a259fcdbfc6f573ba9f660f29887c1828c6 and test
+221d8cfbf4c69e2e7ad52d89db07352503c63197. GCC -O3 and Clang ASan/UBSan
+passed capacity limits and 40000 contended operations. Host sequential
+500000-copy fixture (seven trials) showed modest 1-3% CPU time savings
+and no reduction in minor faults on this allocator at depths 32/128/512;
+do not infer a large game gain. Actual producer capture frequency, hit
+rate, PSS and Android integration remain unmeasured.
+
+Optional long-run thermal series: native_baseline.py --thermal-interval
+10-300 records timestamped raw HAL temperatures, CPU current/max/hardware
+clocks, GPU clocks/ceiling when exposed, and battery data in a separate
+sampling thread. Disabled by default. No governor, boost, temperature
+override, or graphics/simulation change. Raw access errors retained;
+sampling itself can perturb workload, and the thread does not eliminate
+ADB/system contention. Source-reviewed; not run against a phone here.
+Use a 10-minute matched route with no CPU sampler, identical charge
+conditions, graphics, initial temperatures and frame timeline enabled:
+
+    python3 os/android/scripts/native_baseline.py --scene dense-thermal \
+      --seconds 600 --thermal-interval 15 --out out/thermal-dense-600s
+
+Repeat at matching settings for A/B; compare elapsed thermal progression
+and clock ceilings with guest and display frame cadence. Do not override
+OS thermal protections. Next investigate LZX and audio hot loops
+(3495 lzxd_decompress, 4585 filter block, 4487 ramped mix self samples),
+and worker allocation/copy paths. Existing experimental alternatives
+must be compared separately, not assumed beneficial. No FPS, temperature
+or power improvement established on device. Full NDK build pending.
