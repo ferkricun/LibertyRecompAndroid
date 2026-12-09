@@ -14,11 +14,17 @@
 #include "native_snapshot_resource_atomic.h"
 namespace rex::graphics::gta4_native {
 using NativeSnapshotResource = NativeAtomicSnapshotResource;
+struct NativeSnapshotReturnBatch {
+  NativeSnapshotReturnBatch(NativeSnapshotResource*, NativeSnapshotResource*) {}
+};
 }
 #elif defined(LIBERTY_ANDROID_SHARDED_SNAPSHOT_POOL)
 #include "native_snapshot_resource_sharded.h"
 namespace rex::graphics::gta4_native {
 using NativeSnapshotResource = NativeShardedSnapshotResource;
+struct NativeSnapshotReturnBatch {
+  NativeSnapshotReturnBatch(NativeSnapshotResource*, NativeSnapshotResource*) {}
+};
 }
 #else
 
@@ -26,6 +32,7 @@ namespace rex::graphics::gta4_native {
 
 // One allocating worker; retirement threads return storage under mutex_.
 // Small size classes use a direct index; only the allocating owner grows slabs.
+class NativeSnapshotReturnBatch;
 class NativeSnapshotResource final : public std::pmr::memory_resource {
  public:
   ~NativeSnapshotResource() override {
@@ -33,6 +40,25 @@ class NativeSnapshotResource final : public std::pmr::memory_resource {
   }
 
  private:
+  friend class NativeSnapshotReturnBatch;
+  struct ReturnedChunk { void* pointer; size_t bytes; size_t alignment; };
+  static thread_local NativeSnapshotReturnBatch* return_batch_;
+  bool StageReturn(void* pointer, size_t bytes, size_t alignment);
+  void PublishReturns(ReturnedChunk* chunks, size_t count) {
+    {
+      std::lock_guard lock(mutex_);
+      for (size_t i = 0; i < count; ++i) {
+        auto& chunk = chunks[i];
+        if (auto* size_class = Find(Rounded(chunk.bytes))) {
+          size_class->returned.push(chunk.pointer);
+          chunk.pointer = nullptr;
+        }
+      }
+    }
+    for (size_t i = 0; i < count; ++i)
+      if (chunks[i].pointer)
+        ::operator delete(chunks[i].pointer, std::align_val_t(chunks[i].alignment));
+  }
   static constexpr size_t kAlignment = 16;
   static constexpr size_t kChunksPerBlock = 64;
   static constexpr size_t kMaximumClasses = 8;
@@ -124,6 +150,7 @@ class NativeSnapshotResource final : public std::pmr::memory_resource {
       ::operator delete(pointer, std::align_val_t(alignment));
       return;
     }
+    if (StageReturn(pointer, bytes, alignment)) return;
     {
       std::lock_guard lock(mutex_);
       if (auto* size_class = Find(Rounded(bytes))) {
@@ -145,6 +172,55 @@ class NativeSnapshotResource final : public std::pmr::memory_resource {
   size_t class_count_ = 0;
   std::vector<void*> blocks_;  // Allocating owner only.
 };
+
+// Scope the batching to the explicitly named, long-lived resources. No
+// allocation or additional ownership is introduced. The caller must keep both
+// resources alive until this scope ends; a nested scope has its own buckets.
+class NativeSnapshotReturnBatch {
+ public:
+  NativeSnapshotReturnBatch(NativeSnapshotResource* first, NativeSnapshotResource* second)
+      : previous_(NativeSnapshotResource::return_batch_) {
+    buckets_[0].resource = first;
+    buckets_[1].resource = second;
+    if (first || second) NativeSnapshotResource::return_batch_ = this;
+  }
+  ~NativeSnapshotReturnBatch() {
+    for (auto& bucket : buckets_) Flush(bucket);
+    NativeSnapshotResource::return_batch_ = previous_;
+  }
+  NativeSnapshotReturnBatch(const NativeSnapshotReturnBatch&) = delete;
+  NativeSnapshotReturnBatch& operator=(const NativeSnapshotReturnBatch&) = delete;
+
+ private:
+  friend class NativeSnapshotResource;
+  using Chunk = NativeSnapshotResource::ReturnedChunk;
+  struct Bucket {
+    NativeSnapshotResource* resource = nullptr;
+    std::array<Chunk, 64> chunks;
+    size_t count = 0;
+  };
+  static void Flush(Bucket& bucket) {
+    if (!bucket.count) return;
+    bucket.resource->PublishReturns(bucket.chunks.data(), bucket.count);
+    bucket.count = 0;
+  }
+  bool Stage(NativeSnapshotResource* resource, Chunk chunk) {
+    for (auto& bucket : buckets_) {
+      if (bucket.resource != resource) continue;
+      bucket.chunks[bucket.count++] = chunk;
+      if (bucket.count == bucket.chunks.size()) Flush(bucket);
+      return true;
+    }
+    return false;
+  }
+  NativeSnapshotReturnBatch* previous_;
+  std::array<Bucket, 2> buckets_;
+};
+
+inline thread_local NativeSnapshotReturnBatch* NativeSnapshotResource::return_batch_ = nullptr;
+inline bool NativeSnapshotResource::StageReturn(void* pointer, size_t bytes, size_t alignment) {
+  return return_batch_ && return_batch_->Stage(this, {pointer, bytes, alignment});
+}
 
 }  // namespace rex::graphics::gta4_native
 
