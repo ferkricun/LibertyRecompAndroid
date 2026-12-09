@@ -15,6 +15,7 @@ MouseRotation TakeMouseRotation(uint8_t* base, uint32_t control, uint32_t camera
   // Touch overflow supplements the saturated virtual right stick using the
   // same reviewed camera displacement sites as mouse input. Independent
   // epochs avoid consuming a physical mouse sample or changing its policy.
+#if defined(__ANDROID__)
   const auto touch = GetTouchCameraBoost(user);
   if (touch.epoch) {
     auto rotation = MouseDisplacement(touch.x, touch.y, 3.0, false, fov);
@@ -23,6 +24,7 @@ MouseRotation TakeMouseRotation(uint8_t* base, uint32_t control, uint32_t camera
     if (rotation.moving() && touch_consumed.Claim(touch.epoch, camera))
       return rotation;
   }
+#endif
   if (!mouse_candidate) return {};
   if (!epoch.mouse_camera_allowed || !epoch.state.mouse_has_motion) return {};
   auto rotation = MouseDisplacement(epoch.state.mouse_dx, epoch.state.mouse_dy,
