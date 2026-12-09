@@ -7,6 +7,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include "frame_constant_arena.h"
@@ -39,14 +40,31 @@ class NativeWorkBudget {
 // dimension-correct null descriptor. Pages cover this frame's working set, not
 // all image generations ever streamed through the process. Shader indices stay
 // unchanged: each draw binds a page and indexes that page's five existing sets.
-template <size_t Stages>
+// Keep the desktop planner unchanged. The explicit template argument lets
+// differential tests exercise both paths with identical inputs.
+#if defined(__ANDROID__) && defined(__clang__) && !defined(LIBERTY_ANDROID_DISABLE_DESCRIPTOR_SAMPLER_MEMO)
+inline constexpr bool kNativeDescriptorSamplerMemoDefault = true;
+#else
+inline constexpr bool kNativeDescriptorSamplerMemoDefault = false;
+#endif
+template <size_t Stages, bool MemoizeSamplers = kNativeDescriptorSamplerMemoDefault>
 class NativeDescriptorWorkingSet {
+ private:
+  struct SamplerMemo {
+    std::array<uint64_t, Stages> keys{};
+    std::array<uint32_t, Stages> indices{};
+  };
+  struct NoSamplerMemo {};
+  // Synthetic host workloads favor the memo only for low-diversity pages.
+  static constexpr size_t kSamplerMemoMaximumIdentities = 64;
+
  public:
   struct Page {
     FrameGenerationMap<uint64_t, uint32_t> image_lookup, sampler_lookup;
     FrameGenerationMap<uint64_t, uint32_t> previous_images, previous_samplers;
     std::vector<uint64_t> images, samplers;
     size_t image_free_cursor = 1, sampler_free_cursor = 1;
+    [[no_unique_address]] std::conditional_t<MemoizeSamplers, SamplerMemo, NoSamplerMemo> sampler_memo;
     bool Reset(uint32_t image_capacity, uint32_t sampler_capacity) {
       // Keep the previous slot's assignments so draw reordering alone does not
       // rewrite Metal argument buffers. Only current-frame entries are live.
@@ -57,6 +75,9 @@ class NativeDescriptorWorkingSet {
       images.assign(std::clamp<size_t>(images.size(), 1, image_capacity), 0);
       samplers.assign(std::clamp<size_t>(samplers.size(), 1, sampler_capacity), 0);
       image_free_cursor = sampler_free_cursor = 1;
+      // Slot assignments from the previous generation are only suggestions.
+      // A cached index is valid exclusively within the current page epoch.
+      if constexpr (MemoizeSamplers) sampler_memo.keys.fill(0);
       return bool(image_lookup.Insert(0, 0)) && bool(sampler_lookup.Insert(0, 0));
     }
   };
@@ -94,13 +115,19 @@ class NativeDescriptorWorkingSet {
     Assignment out;
     out.page = uint32_t(active_pages_ - 1);
     Page& page = pages_[out.page];
-    for (size_t i = 0; i < Stages; ++i) {
-      out.images[i] = Insert(page.image_lookup, page.previous_images, page.images, images[i],
-                             image_capacity_, page.image_free_cursor);
-      out.samplers[i] = Insert(page.sampler_lookup, page.previous_samplers, page.samplers, samplers[i],
-                               sampler_capacity_, page.sampler_free_cursor);
-      if (out.images[i] == UINT32_MAX || out.samplers[i] == UINT32_MAX)
+    const auto assign = [&]<bool UseMemo>() {
+      return AssignStages<UseMemo>(page, out, images, samplers, image_capacity_, sampler_capacity_);
+    };
+    if constexpr (MemoizeSamplers) {
+      // Select once per draw; never pay a memo branch in the high-diversity
+      // loop. The current page's lookup size cannot shrink before Reset.
+      if (page.sampler_lookup.size() <= kSamplerMemoMaximumIdentities) {
+        if (!assign.template operator()<true>()) return std::nullopt;
+      } else if (!assign.template operator()<false>()) {
         return std::nullopt;
+      }
+    } else if (!assign.template operator()<false>()) {
+      return std::nullopt;
     }
     return out;
   }
@@ -115,6 +142,35 @@ class NativeDescriptorWorkingSet {
   uint64_t epoch() const { return epoch_; }
 
  private:
+  template <bool UseMemo>
+  static bool AssignStages(Page& page, Assignment& out,
+                           const std::array<uint64_t, Stages>& images,
+                           const std::array<uint64_t, Stages>& samplers,
+                           uint32_t image_capacity, uint32_t sampler_capacity) {
+    for (size_t i = 0; i < Stages; ++i) {
+      out.images[i] = Insert(page.image_lookup, page.previous_images, page.images, images[i],
+                             image_capacity, page.image_free_cursor);
+      if constexpr (!UseMemo) {
+        out.samplers[i] = Insert(page.sampler_lookup, page.previous_samplers, page.samplers, samplers[i],
+                                 sampler_capacity, page.sampler_free_cursor);
+      } else if (samplers[i]) {
+        // Current-page slots are append-only. Retain the last non-null
+        // identity per stage; a null binding still returns slot zero.
+        if (page.sampler_memo.keys[i] == samplers[i]) {
+          out.samplers[i] = page.sampler_memo.indices[i];
+        } else {
+          out.samplers[i] = Insert(page.sampler_lookup, page.previous_samplers, page.samplers, samplers[i],
+                                   sampler_capacity, page.sampler_free_cursor);
+          if (out.samplers[i] != UINT32_MAX) {
+            page.sampler_memo.keys[i] = samplers[i];
+            page.sampler_memo.indices[i] = out.samplers[i];
+          }
+        }
+      }
+      if (out.images[i] == UINT32_MAX || out.samplers[i] == UINT32_MAX) return false;
+    }
+    return true;
+  }
   static bool Fits(const FrameGenerationMap<uint64_t, uint32_t>& lookup,
                    const std::array<uint64_t, Stages>& keys, uint32_t capacity) {
     if (lookup.size() > capacity) return false;
