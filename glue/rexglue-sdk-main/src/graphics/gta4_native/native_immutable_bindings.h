@@ -140,4 +140,72 @@ constexpr auto NativeSharedKeyWords(const SharedConstantSemanticKey<Stages>& key
   append(key.split_postfx_applied);
   return words;
 }
+
+// Hash directly only if every serialized member is contiguous and has a
+// unique object representation. Exclude trailing padding, and retain the
+// original explicit serialization for any other layout. The hash is local
+// to the frame map; full key equality remains authoritative.
+template <size_t Stages>
+constexpr size_t NativeSharedKeyContiguousBytes() {
+  using Key = SharedConstantSemanticKey<Stages>;
+  if constexpr (!std::is_standard_layout_v<Key> || !std::is_trivially_copyable_v<Key>) {
+    return 0;
+  } else {
+    size_t cursor = 0;
+    bool valid = true;
+#define REX_NATIVE_SHARED_CHECK(member) \
+    valid &= offsetof(Key, member) == cursor && \
+             std::has_unique_object_representations_v<decltype(Key::member)>; \
+    cursor += sizeof(Key::member);
+    REX_NATIVE_SHARED_CHECK(texture_descriptor_indices)
+    REX_NATIVE_SHARED_CHECK(sampler_descriptor_indices)
+    REX_NATIVE_SHARED_CHECK(sampler_lod_bias_bits)
+    REX_NATIVE_SHARED_CHECK(boolean_version)
+    REX_NATIVE_SHARED_CHECK(image_descriptor_epoch)
+    REX_NATIVE_SHARED_CHECK(sampler_descriptor_epoch)
+    REX_NATIVE_SHARED_CHECK(cached_descriptor_epoch)
+    REX_NATIVE_SHARED_CHECK(environmental_data_hash)
+    REX_NATIVE_SHARED_CHECK(environmental_sequence)
+    REX_NATIVE_SHARED_CHECK(tone_lut_address)
+    REX_NATIVE_SHARED_CHECK(cloud_mask_address)
+    REX_NATIVE_SHARED_CHECK(cloud_mask_width)
+    REX_NATIVE_SHARED_CHECK(cloud_mask_height)
+    REX_NATIVE_SHARED_CHECK(modern_effects_enabled)
+    REX_NATIVE_SHARED_CHECK(water_reflection)
+    REX_NATIVE_SHARED_CHECK(viewport_bits)
+    REX_NATIVE_SHARED_CHECK(device)
+    REX_NATIVE_SHARED_CHECK(descriptor_copy)
+    REX_NATIVE_SHARED_CHECK(descriptor_page)
+    REX_NATIVE_SHARED_CHECK(width)
+    REX_NATIVE_SHARED_CHECK(height)
+    REX_NATIVE_SHARED_CHECK(logical_width)
+    REX_NATIVE_SHARED_CHECK(logical_height)
+    REX_NATIVE_SHARED_CHECK(sample_count)
+    REX_NATIVE_SHARED_CHECK(alpha_reference_bits)
+    REX_NATIVE_SHARED_CHECK(alpha_to_mask)
+    REX_NATIVE_SHARED_CHECK(color_output_info)
+    REX_NATIVE_SHARED_CHECK(color_output_mask)
+    REX_NATIVE_SHARED_CHECK(clip_plane_bits)
+    REX_NATIVE_SHARED_CHECK(clip_plane_enable_mask)
+    REX_NATIVE_SHARED_CHECK(vertex_booleans)
+    REX_NATIVE_SHARED_CHECK(pixel_booleans)
+    REX_NATIVE_SHARED_CHECK(descriptor_backend)
+    REX_NATIVE_SHARED_CHECK(environment_present)
+    REX_NATIVE_SHARED_CHECK(split_postfx_applied)
+#undef REX_NATIVE_SHARED_CHECK
+    return valid && cursor <= sizeof(Key) && sizeof(Key) - cursor < alignof(Key) ? cursor : 0;
+  }
+}
+
+template <size_t Stages>
+inline uint64_t HashNativeSharedKey(const SharedConstantSemanticKey<Stages>& key) {
+  constexpr size_t bytes = NativeSharedKeyContiguousBytes<Stages>();
+  if constexpr (bytes != 0) {
+    return XXH3_64bits(&key, bytes);
+  } else {
+    const auto words = NativeSharedKeyWords(key);
+    return XXH3_64bits(words.data(), sizeof(words));
+  }
+}
+
 }  // namespace rex::graphics::gta4_native
