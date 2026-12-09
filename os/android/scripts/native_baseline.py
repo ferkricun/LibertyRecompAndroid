@@ -12,6 +12,9 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from native_baseline_metrics import (parse_thread_snapshot, summarize_guest_windows,
+                                     summarize_thread_cpu)
+
 
 def summarize(samples):
     t = sorted(set(samples))
@@ -110,6 +113,7 @@ def candidate_layers(raw, package):
 def summarize_engine(raw, start_epoch, end_epoch):
     """Renderer stage timing; never represent this as actual display FPS."""
     frames = {}
+    frame_log_epochs = {}
     for line in raw.splitlines():
         if "frame-timeline:" not in line:
             continue
@@ -128,6 +132,7 @@ def summarize_engine(raw, start_epoch, end_epoch):
                 continue
             if number > 0 and guest > 0:
                 frames[number] = (guest, worker, handoff, recorder, submit, publish)
+                frame_log_epochs[number] = stamp
     ordered = sorted(frames.items())
     intervals = []
     for (n0, f0), (n1, f1) in zip(ordered, ordered[1:]):
@@ -147,6 +152,9 @@ def summarize_engine(raw, start_epoch, end_epoch):
                 "p95_ms": values[math.ceil(.95 * len(values)) - 1]}
     return {"frames_logged": len(frames), "guest_interval": stats(intervals),
             "guest_fps_estimate": 1000 / statistics.mean(intervals) if intervals else None,
+            "guest_windows": summarize_guest_windows(ordered),
+            "first_retained_frame_log_epoch": min(frame_log_epochs.values(), default=None),
+            "last_retained_frame_log_epoch": max(frame_log_epochs.values(), default=None),
             "stages": {key: stats(values) for key, values in stages.items()},
             "note": "Guest frame cadence, not actual display FPS. Stage durations are elapsed, "
                     "not exclusive CPU or GPU time; instrumentation can affect performance."}
@@ -215,6 +223,8 @@ def main():
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--thermal-interval", type=int, default=0,
                         help="Optional thermal/clock sampling interval in seconds (0 disables)")
+    parser.add_argument("--thread-cpu", action="store_true",
+                        help="Optional per-thread CPU snapshots at capture endpoints and thermal samples")
     parser.add_argument("--scene", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -235,7 +245,7 @@ def main():
             return "UNAVAILABLE: " + str(exc) + "\n"
 
     import shlex
-    layers = adb("shell", "dumpsys", "SurfaceFlinger", "--list")
+    layers = "" if args.no_surface else adb("shell", "dumpsys", "SurfaceFlinger", "--list")
     process = args.package + ":game"
     pid = adb("shell", "pidof", process).strip()
     if not pid.isdecimal():
@@ -289,13 +299,15 @@ def main():
         "android": optional("shell", "getprop", "ro.build.version.release").strip(),
         "pid": pid, "layer": layer,
         "thermal_interval_seconds": args.thermal_interval,
+        "thread_cpu_enabled": args.thread_cpu,
     }
     # Record the requested launch flags, not a claim about effective runtime state.
     raw_args = optional("shell", "cat", "/sdcard/Android/data/" + args.package + "/files/args.txt")
     tracked = ("--android_perf_hint", "--android_thermal_guard",
                "--gta4_native_mutex_spin_attempts", "--gta4_thread_pinning",
                "--gta4_native_dedupe_index_bindings", "--gta4_native_recycle_texture_payload",
-               "--gta4_native_audio_ramped_mix_neon", "--gta4_android_guest_mixer_priority",
+               "--gta4_native_audio_ramped_mix", "--gta4_native_audio_filter",
+               "--gta4_android_guest_mixer_priority",
                "--gta4_native_frame_timeline", "--gta4_android_adaptive",
                "--gta4_fps_guard", "--gta4_draw_distance")
     meta["requested_experiment_flags"] = (
@@ -314,12 +326,31 @@ def main():
         end = time.monotonic()
         return (begin + end) / 2, parse_process_cpu_stat(raw, int(pid))
 
+    def thread_cpu_snapshot():
+        # One shell walk, using builtins rather than spawning cat for every TID.
+        # Record process identity on both sides; a missing task is not a zero.
+        script = (
+            f"if ! IFS= read -r line < /proc/{pid}/stat; then exit 1; fi; "
+            "printf 'PROCESS_BEGIN %s\\n' \"$line\"; "
+            f"for f in /proc/{pid}/task/*/stat; do "
+            "if IFS= read -r line 2>/dev/null < \"$f\"; then "
+            "printf '%s\\n' \"$line\"; else printf 'TASK_UNAVAILABLE\\n'; fi; done; "
+            f"if ! IFS= read -r line < /proc/{pid}/stat; then exit 1; fi; "
+            "printf 'PROCESS_END %s\\n' \"$line\""
+        )
+        begin = time.monotonic()
+        raw = optional("shell", "run-as " + shlex.quote(args.package) +
+                       " sh -c " + shlex.quote(script))
+        end = time.monotonic()
+        return (begin + end) / 2, parse_thread_snapshot(raw, int(pid))
+
     initial = parse_latency(latency()) if layer else set()
     if layer and not initial:
         surface_error = "SurfaceFlinger returned no valid initial presentations"
         layer = None
     boundary = max(initial) if initial else 0
     frames = set()
+    thread_start, thread_before = thread_cpu_snapshot() if args.thread_cpu else (None, None)
     cpu_start, cpu_before = process_cpu_snapshot()
     start = time.monotonic()
     last_poll = start
@@ -341,6 +372,7 @@ def main():
             "echo BATTERY; dumpsys battery"
         )
         previous_time, previous_cpu = cpu_start, cpu_before
+        previous_thread_time, previous_threads = thread_start, thread_before
         with (args.out / "thermal-series.jsonl").open("w") as series:
             while not stop_thermal.is_set():
                 begin = time.monotonic()
@@ -354,6 +386,13 @@ def main():
                     "process_cpu_since_previous": summarize_process_cpu(
                         previous_cpu, cpu, cpu_time - previous_time, tick_hz),
                 }
+                if args.thread_cpu:
+                    thread_time, threads = thread_cpu_snapshot()
+                    sample["thread_cpu_elapsed_s"] = round(thread_time - start, 3)
+                    sample["thread_cpu_since_previous"] = summarize_thread_cpu(
+                        previous_threads, threads, thread_time - previous_thread_time, tick_hz)
+                    sample["host_elapsed_end_s"] = round(time.monotonic() - start, 3)
+                    previous_thread_time, previous_threads = thread_time, threads
                 previous_time, previous_cpu = cpu_time, cpu
                 series.write(json.dumps(sample) + "\n")
                 series.flush()
@@ -377,6 +416,7 @@ def main():
                     frames.update(t for t in parse_latency(raw) if t > boundary)
         audio_end = optional("shell", "date", "+%s").strip()
         cpu_end, cpu_after = process_cpu_snapshot()
+        thread_end, thread_after = thread_cpu_snapshot() if args.thread_cpu else (None, None)
     finally:
         stop_thermal.set()
         if thermal_thread is not None:
@@ -389,6 +429,7 @@ def main():
         "fps": None, "surface_error": surface_error or "Not enough presented frames"}
     # Device clock boundaries (one-second precision); no log clearing.
     if audio_start.isdecimal() and audio_end.isdecimal() and int(audio_end) >= int(audio_start):
+        summary["device_capture_epoch_bounds_inclusive"] = [int(audio_start), int(audio_end) + 1]
         audio_raw = optional("logcat", "-d", "-v", "epoch", "--pid=" + pid)
         if not audio_raw.startswith("UNAVAILABLE:"):
             summary["audio"], audio_lines = summarize_audio(
@@ -416,11 +457,14 @@ def main():
     summary["process_cpu"] = summarize_process_cpu(
         cpu_before, cpu_after, cpu_end - cpu_start, tick_hz,
         summary.get("engine", {}).get("guest_fps_estimate"))
+    if args.thread_cpu:
+        summary["thread_cpu"] = summarize_thread_cpu(
+            thread_before, thread_after, thread_end - thread_start, tick_hz)
     summary["max_poll_gap_s"] = max_gap
     summary["host_sampling_seconds"] = last_poll - start
     summary["quality_warning"] = (
         "Polling gap exceeds 1 second; SurfaceFlinger history may have wrapped."
-        if max_gap > 1 else None)
+        if layer and max_gap > 1 else None)
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
 
