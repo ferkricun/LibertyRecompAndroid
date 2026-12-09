@@ -193,6 +193,12 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     // Loops bounded by the loop watchdog in the stock modules (diagnostics).
     uint32_t watchdog_loops = 0;
     bool water_surface = false;  // scene water, the consumer of the water reflection
+    // Filename-based profiling classification is immutable for a registered
+    // shader. Store both stage interpretations to preserve the old fallback
+    // even when a caller supplies an unexpected stage combination.
+    performance::GpuRange profile_vertex_category = performance::GpuRange::kUnattributed;
+    performance::GpuRange profile_pixel_category = performance::GpuRange::kUnattributed;
+    performance::GpuRange profile_translucent_range = performance::GpuRange::kCount;
     // Vertex conversion depends only on the input interface, so converted and
     // persistent vertex data are shared by every shader with the same inputs.
     uint64_t input_signature_hash = 0;
