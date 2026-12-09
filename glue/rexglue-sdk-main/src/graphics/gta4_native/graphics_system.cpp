@@ -5592,7 +5592,9 @@ Gta4NativeGraphicsSystem::CaptureTextureResource(uint32_t handle,
   if (slot.handle == handle && slot.epoch == epoch && slot.fetch == fetch_words &&
       stage < kShaderTextureCount) {
     if (auto cached = slot.resource.lock()) {
-      return cached;
+      if (texture_resources_epoch_.load(std::memory_order_acquire) == epoch) {
+        return cached;
+      }
     }
     slot.handle = 0;
   }
@@ -20753,25 +20755,39 @@ void Gta4NativeGraphicsSystem::EvictNativeTextureImages(uint32_t submitted_frame
     }
     RetireNativeTextureImage(std::move(image));
   }
-  if (!evicted_cpu_payloads.empty()) {
-    std::lock_guard texture_lock(texture_resource_mutex_);
-    for (const auto& [handle, generation] : evicted_cpu_payloads) {
-      const auto resource = texture_resources_.find(handle);
-      if (resource == texture_resources_.end() || !resource->second ||
-          resource->second->generation != generation || resource->second->gpu_produced) {
-        continue;
+  // Normal eviction is already bounded to 64 images; recovery may evict
+  // more. Use fixed batches so even allocation recovery does not allocate
+  // another owner list or hold the producer's registry lock while freeing
+  // large CPU texture payloads. Revalidate the generation in each batch.
+  constexpr size_t kPayloadRetireBatch = 64;
+  for (size_t begin = 0; begin < evicted_cpu_payloads.size();) {
+    std::array<std::shared_ptr<const NativeTextureResource>, kPayloadRetireBatch> retired{};
+    size_t retired_count = 0;
+    const size_t end =
+        begin + std::min(kPayloadRetireBatch, evicted_cpu_payloads.size() - begin);
+    {
+      std::lock_guard texture_lock(texture_resource_mutex_);
+      for (; begin < end; ++begin) {
+        const auto& [handle, generation] = evicted_cpu_payloads[begin];
+        const auto resource = texture_resources_.find(handle);
+        if (resource == texture_resources_.end() || !resource->second ||
+            resource->second->generation != generation || resource->second->gpu_produced) {
+          continue;
+        }
+        RecordNativeMemoryLifecycle(memory::ResourceKind::kTextureResource,
+                                    memory::LifecycleAction::kDestroy,
+                                    allocation_recovery ? memory::LifecycleReason::kAllocationRecovery
+                                                        : memory::LifecycleReason::kUnused,
+                                    handle, generation, 0, resource->second->payload.size(),
+                                    resource->second->payload.capacity(), 0, submitted_frame,
+                                    uint32_t(resource->second->info.format));
+        retired[retired_count++] = std::move(resource->second);
+        texture_resources_.erase(resource);
+        dirty_texture_handles_.erase(handle);
+        texture_resources_epoch_.fetch_add(1, std::memory_order_release);
       }
-      RecordNativeMemoryLifecycle(memory::ResourceKind::kTextureResource,
-                                  memory::LifecycleAction::kDestroy,
-                                  allocation_recovery ? memory::LifecycleReason::kAllocationRecovery
-                                                      : memory::LifecycleReason::kUnused,
-                                  handle, generation, 0, resource->second->payload.size(),
-                                  resource->second->payload.capacity(), 0, submitted_frame,
-                                  uint32_t(resource->second->info.format));
-      texture_resources_.erase(resource);
-      dirty_texture_handles_.erase(handle);
-      texture_resources_epoch_.fetch_add(1, std::memory_order_release);
     }
+    for (size_t i = 0; i < retired_count; ++i) retired[i].reset();
   }
 }
 
