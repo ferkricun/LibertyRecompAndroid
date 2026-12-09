@@ -4543,3 +4543,58 @@ scans. Some synthetic patterns improved but others regressed with
 Clang; no production changes to that index or queue lock. New device
 profiles are needed before selecting another structural hotspot.
 No full NDK build, game FPS or thermal gain established.
+
+
+## Dec 9 full-density hot-device follow-up: grouped NEON ramped mixing
+
+The 2a73eec1 host checkout's 60-second capture reports 266203
+samples, including 4373 in TryNativeRampedMix (1.64% of sampled
+process CPU), 4931 in the A-only filter and 4277 in sub_82935BD0.
+The ten-minute and subsequent CPU captures show severe thermal
+restriction and insufficient sustained mixer throughput. These
+are CPU-clock samples, not exclusive critical-path wall times.
+
+Keep the default SIMDe mixer and the previous opt-in single-vector
+NEON implementation. When both restart-only CVars
+gta4_native_audio_ramped_mix_neon and
+gta4_native_audio_ramped_mix_grouped_neon are true, load four
+source vectors and four destination vectors using two LD1
+multiple-register operations, and store the four results with ST1.
+Only group within one existing 64-byte iteration; later iterations
+still see prior writes for overlapping source and destination.
+The four gain recurrences, separate multiplication/addition,
+word endian conversion, group extent and final 14 PPC vector
+registers are retained. Store order within the group becomes
+ascending over disjoint destination words. Like the existing
+nonvolatile implementation, this requires stable ordinary audio
+memory, not concurrent modification.
+
+Actual kernel, NEON helper and fixture blobs:
+95153ee66a4a8ed2b1190893ee8b9efb461051a2,
+3449636b232174b21abdfdf6e984c4d5c49a9112,
+d65570f53d1345767a9964ad863ded2f4dcb249f.
+GCC and Clang -O3 -mssse3 -ffp-contract=off -Wall -Wextra -Werror,
+and Clang ASan/UBSan with no recovery each passed 100000 blocks
+(25600000 output samples, 5600000 final scratch lanes); compare
+the entire backing memory and scratch vectors against the
+existing single-vector native-order kernel, with overlapping
+source/destination/gain, signed zero, subnormal and finite data,
+flush mode on and off. On x86 the grouped memory ops are modeled
+by four SSE loads/stores. Arbitrary NaN payloads and ARM64
+execution were not tested. The same fixture can exercise the
+actual NEON instructions when built on AArch64.
+
+Actual NEON headers also cross-compiled with Clang -O3
+--target=aarch64-none-linux-android29 -ffreestanding -std=c++20
+-Wall -Wextra -Werror; the loop's buffer accesses change from
+four LDP + two STP to two LD1 + one ST1. Both loops retain four
+FMUL and eight FADD, no FMLA. Instruction count is not a cycle
+or energy measurement; grouped instructions may decode to
+multiple micro-ops and register allocation changes. No full
+NDK build or Android timing/thermal/audio-equivalence claim.
+
+Keep both experiments OFF by default. For a controlled comparison
+use baseline, single-vector NEON, grouped NEON, changing only
+the mixer selection. Independently evaluate the existing ADPF
+thermal gate. Do not change density, graphics, sample rate,
+audio effects, device thermal protections or clock limits.

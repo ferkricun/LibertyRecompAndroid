@@ -15,6 +15,10 @@ REXCVAR_DEFINE_BOOL(gta4_native_audio_ramped_mix_neon, kRampedMixNeonDefault,
                     "GTA IV/Performance",
                     "Experimental memory-order NEON ramped mix; restart to compare")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(gta4_native_audio_ramped_mix_grouped_neon, false,
+                    "GTA IV/Performance",
+                    "Experimental grouped NEON loads/stores; requires ramped_mix_neon")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 #define GTA4_HAS_RAMPED_MIX_NEON 1
 #endif
 
@@ -42,10 +46,16 @@ bool gta4::audio::TryNativeRampedMix(PPCContext& ctx, uint8_t* base, uint64_t& s
                             &ctx.v7,&ctx.v8,&ctx.v9,&ctx.v10,&ctx.v11,&ctx.v12,&ctx.v13};
 #if defined(GTA4_HAS_RAMPED_MIX_NEON)
   if (REXCVAR_GET(gta4_native_audio_ramped_mix_neon)) {
-    const auto result = AccumulateRamped256NativeOrder<NativeRampedMixNeonOps>(
-        REX_RAW_ADDR(destination), REX_RAW_ADDR(source),
-        REX_RAW_ADDR(initial_gain), REX_RAW_ADDR(gain_step));
-    for (size_t i=0;i<14;++i) vst1q_f32(vectors[i]->f32, result.vectors[i]);
+    const auto mix = [&]<typename Ops>() {
+      const auto result = AccumulateRamped256NativeOrder<Ops>(
+          REX_RAW_ADDR(destination), REX_RAW_ADDR(source),
+          REX_RAW_ADDR(initial_gain), REX_RAW_ADDR(gain_step));
+      for (size_t i=0;i<14;++i) vst1q_f32(vectors[i]->f32, result.vectors[i]);
+    };
+    if (REXCVAR_GET(gta4_native_audio_ramped_mix_grouped_neon))
+      mix.template operator()<NativeRampedMixGroupedNeonOps>();
+    else
+      mix.template operator()<NativeRampedMixNeonOps>();
   } else
 #endif
   {
