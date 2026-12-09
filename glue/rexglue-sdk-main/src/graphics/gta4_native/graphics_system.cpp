@@ -334,6 +334,8 @@ REXCVAR_DEFINE_BOOL(gta4_native_recycle_commands, true, "GTA IV/Graphics/Native 
                     "instead of destroying them and constructing new ones on the title thread");
 REXCVAR_DEFINE_BOOL(gta4_native_dedupe_vertex_bindings, true, "GTA IV/Graphics/Native Renderer",
                     "Skip vkCmdBindVertexBuffers when the binding already holds that buffer and offset");
+REXCVAR_DEFINE_BOOL(gta4_native_surface_extent_cache, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
+                    "Memoize immutable surface dimensions between registry revisions");
 REXCVAR_DEFINE_BOOL(gta4_native_elide_render_state_commands, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
                     "Avoid queueing validated asynchronous render-state commands already captured by draws");
 REXCVAR_DEFINE_BOOL(gta4_native_shader_snapshot_constants_only, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
@@ -4557,8 +4559,14 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
       return reject(header.type, "invalid-virtual-resource");
     }
     std::lock_guard lock(texture_resource_mutex_);
+    // Preserve the old kind before Register can replace or rehash the entry.
+    const auto* previous_surface_record = virtual_resource_registry_.Find(registration.resource);
+    const bool affects_surface = registration.kind == VirtualResourceKind::kSurface ||
+        (previous_surface_record && previous_surface_record->kind == VirtualResourceKind::kSurface);
     const VirtualResourceRegistrationResult result =
         virtual_resource_registry_.Register(registration);
+    if (affects_surface && result != VirtualResourceRegistrationResult::kUnchanged)
+      InvalidateSurfaceExtentCacheLocked();
     ForgetTextureCapture(registration.resource);
     const NativeVirtualResourceRecord* record =
         virtual_resource_registry_.Find(registration.resource);
@@ -4657,7 +4665,11 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
       ForgetTextureCapture(release.resource);
       dirty_texture_handles_.erase(release.resource);
       vector_font_ids_.erase(release.resource);
+      const auto* released_virtual_record = virtual_resource_registry_.Find(release.resource);
+      const bool released_surface = released_virtual_record &&
+          released_virtual_record->kind == VirtualResourceKind::kSurface;
       virtual_resource_registry_.Erase(release.resource);
+      if (released_surface) InvalidateSurfaceExtentCacheLocked();
       remaining_textures = texture_resources_.size();
     }
     {
@@ -6749,6 +6761,7 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
           texture_resources_.clear();
           dirty_texture_handles_.clear();
           virtual_resource_registry_.Clear();
+          InvalidateSurfaceExtentCacheLocked();
           texture_resources_epoch_.fetch_add(1, std::memory_order_release);
         }
         reflection_resources_.clear();
@@ -21039,23 +21052,30 @@ Gta4NativeGraphicsSystem::NativeSurfaceImage* Gta4NativeGraphicsSystem::GetOrCre
   }
   const VkImageAspectFlags aspect =
       depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) : VK_IMAGE_ASPECT_COLOR_BIT;
-  uint32_t image_width = descriptor.width;
-  uint32_t image_height = descriptor.height;
-  uint32_t logical_width = descriptor.width;
-  uint32_t logical_height = descriptor.height;
-  {
+  // Only these two copied dimensions depend on the producer-owned registry.
+  // Negative lookups are memoized too. Re-registration, removal or reset
+  // publishes a revision under the same lock as the mutation.
+  const auto load_extent = [&]() {
     auto lock = LockWithSpin(texture_resource_mutex_);
+    NativeSurfaceExtent extent{descriptor.width, descriptor.height};
     const NativeVirtualResourceRecord* registered =
         virtual_resource_registry_.Find(descriptor.handle);
     if (registered && registered->kind == VirtualResourceKind::kSurface &&
         registered->logical_width == descriptor.width &&
         registered->logical_height == descriptor.height) {
-      image_width = registered->physical_width;
-      image_height = registered->physical_height;
-      logical_width = registered->logical_width;
-      logical_height = registered->logical_height;
+      extent = {registered->physical_width, registered->physical_height};
     }
-  }
+    return NativeSurfaceExtentSnapshot{
+        surface_extent_revision_.load(std::memory_order_relaxed), extent};
+  };
+  const auto extent = REXCVAR_GET(gta4_native_surface_extent_cache)
+      ? surface_extent_cache_.Get(surface_extent_revision_.load(std::memory_order_acquire),
+                                  descriptor.handle, descriptor.width, descriptor.height, load_extent)
+      : load_extent().extent;
+  uint32_t image_width = extent.width;
+  uint32_t image_height = extent.height;
+  const uint32_t logical_width = descriptor.width;
+  const uint32_t logical_height = descriptor.height;
   NativeReflectionTarget reflection{};
   bool is_reflection = false;
   const NativeReflectionTarget* reflection_entry =
