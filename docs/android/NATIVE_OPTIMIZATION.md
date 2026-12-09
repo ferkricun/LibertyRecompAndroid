@@ -3996,3 +3996,97 @@ on-device visual/thermal validation, actual pool hit rate and frame impact
 remain unmeasured. Population, graphics quality and audio untouched.
 Do not remove ring synchronization or replace generated guest functions
 without complete lifetime or instruction-level validation.
+
+
+## Full-density follow-up: constant prefix identity and responsive touch camera
+
+The latest supplied dense-city capture (538cf552, 250321 CPU samples)
+still records 1069 worker self samples in XXH3_hashLong_64b_default,
+1068 in the worker ring placement lambda, 2320 in snapshot allocation,
+and 2095 in memmove. These samples cannot all be attributed to constant
+prefix hashing or to the critical path.
+
+**Version-local prefix hash memo.** Remove the worker's extra owning
+last-version references and attach one exact-length hash memo to each
+immutable ConstantStateVersion. The consuming ApplyPrevalidated path
+already determines the earliest actual changed range (conservative range
+start, not exact byte). If it begins at or beyond a prior hashed prefix,
+inherit the scalar hash and byte count into the new version. Writes
+inside the prefix, different requested lengths, first initialization
+and the deferred update path do not reuse an invalid hash. Hash
+calculation remains XXH3 on the same materialized byte sequence.
+This does not share or mutate previous storage and does not skip
+materialization. The additional version-local memo occupies 16 bytes
+on the tested x86-64 ABI; allocator size classes and ARM64 memory
+impact are unmeasured. Cache fields are worker-only.
+
+Calculate both shader upload prefixes once in SnapshotDrawConstants
+and pass them to materialization, hash and ring placement. Preserve
+the previous full snapshot and current-version gates; avoid repeated
+SnapshotCurrentVersion calls when the current valid prefix is already
+long enough. Keep the worker-ring mutex, bounds, alignment, serial,
+deduplication and recorder fallback. Runtime settings are sampled
+once for the worker-side draw rather than independently at each
+of these operations.
+
+Actual helper and differential test git blobs:
+b372e4b33bf905046117200855147f20172028de,
+037f4481c440d0cccecf89ca5f805bc49b7c12b5.
+GCC -O3 and Clang ASan/UBSan (no recovery) each passed 200000 synthetic
+version updates across 4096/3584-byte banks, varied requested prefixes,
+old-version comparisons, zero-valued hashes and boundary cases.
+61376 updates inherited a valid prefix hash; 195919 actual hash
+computations for 200000 requested prefixes in the randomized workload.
+This exercises the memo with an independent FNV-style hash callback,
+not the full production state class, allocator or XXH3. No frame-time
+improvement is claimed.
+
+**Touch camera:** the earlier 216 units/logical pixel can already
+saturate the signed 255-unit compatibility axis, so increasing the
+gain alone cannot make a saturated swipe turn faster. Raise the
+gameplay fallback gain to 648 (3x), and on Android supplement only the
+motion exceeding that axis's saturation threshold using the existing
+reviewed direct mouse-camera displacement hooks. The fallback native
+right-stick/action-record path remains active. The extra displacement
+is additive, not a replacement or exact touchscreen angle; its default
+gain uses MouseDisplacement scale 3.0 (0.006 radians per sensitivity-
+weighted logical pixel at FOV 45, before the retail camera's constraints).
+Clamp surplus to 180 weighted pixels per axis per frozen poll. One
+sample per camera per epoch; no accumulated backlog. Admission is
+limited to on-foot, car, bike and boat gameplay with matching user,
+generation, presentation and frozen poll. No extra path for scoped
+zoom, phone, script/minigame, map, editor, aircraft or parachute.
+The usual gameplay compatibility gain also increases in supported
+phone/vehicle/aim modes; the separate sensitivity preferences, polarity,
+invert-Y and script/parachute/pinch gain remain. Existing camera
+clamps and the physical mouse route stay in place.
+Android tuning: --gta4_touch_direct_camera_boost=false disables only
+the supplemental route; --gta4_touch_direct_camera_scale=3.0 is its
+default (range 0.1..8). No saved control layouts are modified.
+
+Actual arithmetic helper and test blobs:
+bfe6895fe4af38cf74f033b509a09af84740155c,
+8d2cc940b3af7b27fb4dedfe5c93bd8d0c5ea034.
+GCC -O3 and Clang ASan/UBSan (no recovery) passed 200000 signed
+overflow checks (both signs per check), variable timestep and
+sensitivity, saturation boundaries, invalid inputs and clamping.
+Additional runtime regression assertions cover ownership and clearing
+on a new poll/cancel, but the full touch runtime suite was not executed
+here. Device confirmation is essential: actual rotation speed, direction,
+camera blending, aiming and gesture admission are not established by
+the isolated arithmetic fixture.
+
+```sh
+root=glue/rexglue-sdk-main
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -I "$root/gta4-recomp/src/input" \
+  "$root/tests/regression/touch_camera_boost_test.cpp" -o /tmp/touch-camera-boost
+/tmp/touch-camera-boost
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -I "$root/src/graphics/gta4_native" \
+  "$root/tests/regression/native_constant_prefix_hash_memo_test.cpp" -o /tmp/constant-prefix-hash
+/tmp/constant-prefix-hash
+```
+
+Production integration source-reviewed; full NDK build and device
+validation remain pending. No reduction of population, visuals or
+audio quality. Keep existing ring synchronization pending stronger
+lifetime proof.
