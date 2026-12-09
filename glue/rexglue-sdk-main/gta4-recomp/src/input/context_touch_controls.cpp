@@ -1,4 +1,5 @@
 #include "input/context_touch_controls.h"
+#include "input/context_touch_camera_boost.h"
 
 #include <algorithm>
 #include <array>
@@ -54,7 +55,7 @@ constexpr uint64_t kScopedObservationExpiryEpochs = 2;
 constexpr uint32_t kParachuteFreefallState = 3;
 constexpr uint32_t kParachuteDeployedState = 5;
 constexpr double kLookUnitsPerPixel = 12.0;  // Script/parachute baseline.
-constexpr double kGameplayLookUnitsPerPixel = 216.0;  // 3x prior gameplay gain.
+constexpr double kGameplayLookUnitsPerPixel = kGameplayTouchLookGain;
 // Non-modal Kick/Block remain accessible for three seconds after combat.
 constexpr uint64_t kMeleeGraceNanoseconds = 3000000000ULL;
 constexpr double kReferenceFrameSeconds = 1.0 / 60.0;
@@ -199,6 +200,7 @@ struct RuntimeState {
   double completed_look_y = 0.0;
   int32_t look_x = 0;
   int32_t look_y = 0;
+  TouchCameraBoostSample camera_boost{};
   double frame_seconds = kReferenceFrameSeconds;
   rex::input::mnk::MouseAxisQuantizer look_quantizer_x;
   rex::input::mnk::MouseAxisQuantizer look_quantizer_y;
@@ -344,6 +346,7 @@ void CancelAllLocked() {
   g_runtime.movement_x = g_runtime.movement_y = 0;
   g_runtime.right_x = g_runtime.right_y = 0;
   g_runtime.look_x = g_runtime.look_y = 0;
+  g_runtime.camera_boost = {};
   g_runtime.completed_look_x = g_runtime.completed_look_y = 0.0;
   g_runtime.completed_zoom = 0.0;
   g_runtime.zoom = 0;
@@ -1162,6 +1165,7 @@ void BeginPoll(PPCContext&, uint8_t* base, uint64_t epoch, bool frontend, bool m
       g_runtime.awaiting_gameplay_poll = false;
     g_runtime.frozen_epoch = 0;
     g_runtime.look_x = g_runtime.look_y = g_runtime.zoom = 0;
+    g_runtime.camera_boost = {};
     // Carry only taps whose first frozen poll was used to establish LT.
     // Normal taps remain single-epoch; CancelAll/CancelOwner and weapon
     // transitions remove deferred melee taps just like other native pulses.
@@ -1300,6 +1304,7 @@ void MergeWeaponSelectionLocked(TouchNativePadState& pad, uint64_t epoch) {
 void FreezeLocked(uint64_t epoch) {
   if (g_runtime.frozen_epoch == epoch) return;
   g_runtime.frozen_epoch = epoch;
+  g_runtime.camera_boost = {};
   g_runtime.activity_frame = {};
   if (g_runtime.context.activity.valid && !g_runtime.context.activity.native_combat &&
       !g_runtime.editor_session && g_runtime.layout.mode != ContextTouchMode::kDisabled) {
@@ -1418,6 +1423,17 @@ void FreezeLocked(uint64_t epoch) {
       const bool use_look = gameplay_look && !right_stick_owned;
       pad.right_x = NativeAxis(use_look ? g_runtime.look_x : g_runtime.right_x);
       pad.right_y = NativeAxis(use_look ? -g_runtime.look_y : -g_runtime.right_y);
+      if (use_look && (mode == ContextTouchMode::kOnFoot ||
+          mode == ContextTouchMode::kVehicleAutomobile || mode == ContextTouchMode::kVehicleBike ||
+          mode == ContextTouchMode::kVehicleBoat) && !g_runtime.context.phone_visible &&
+          !g_runtime.scoped_zoom && !g_runtime.weapon_wheel_open &&
+          g_runtime.context.gameplay_allowed) {
+        g_runtime.camera_boost = {epoch,
+            TouchCameraOverflow(look_dx, sensitivity, gain, look_frame_seconds,
+                                kReferenceFrameSeconds, g_runtime.look_x),
+            TouchCameraOverflow(look_dy, sensitivity, gain, look_frame_seconds,
+                                kReferenceFrameSeconds, g_runtime.look_y)};
+      }
     }
     // The explicit melee gesture takes precedence over simultaneous
     // touch free-aim (important when the alternate trigger range is used).
@@ -1872,6 +1888,21 @@ bool GetTouchNativePadState(uint64_t epoch, TouchNativePadState* output) noexcep
       g_runtime.native_pad.epoch != g_runtime.epoch) return false;
   *output = g_runtime.native_pad;
   return true;
+}
+
+TouchCameraBoostSample GetTouchCameraBoost(uint32_t input_user) noexcept {
+  if (GTA4_TouchTitleInputOwned() || !rex::input::TouchControlsActive()) return {};
+  std::lock_guard lock(g_runtime.mutex);
+  const auto scene = GetTouchContextSnapshot();
+  const auto sample = g_runtime.camera_boost;
+  if (!sample.epoch || (!sample.x && !sample.y) || sample.epoch != g_runtime.epoch ||
+      sample.epoch != g_runtime.frozen_epoch || !g_runtime.native_pad.active ||
+      !scene.input_user_known || scene.input_user != input_user ||
+      scene.generation != g_runtime.context.generation || !scene.gameplay_allowed ||
+      scene.frontend || scene.map || scene.phone_visible || g_runtime.scoped_zoom ||
+      g_runtime.editor_session || g_runtime.weapon_wheel_open ||
+      !GameplayPresentationAdmittedLocked(scene)) return {};
+  return sample;
 }
 
 uint32_t GetTouchMeleeNativeMask(uint64_t epoch, uint32_t input_user) noexcept {
