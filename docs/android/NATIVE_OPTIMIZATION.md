@@ -4476,3 +4476,33 @@ Grouping adjacent returned chunks by rounded size and publishing their
 head once did not give consistent timing gains. Neither was published.
 Retain default snapshot synchronization. No population, graphics, audio,
 clock or thermal policy change. Full Android build remains pending.
+
+
+## Experimental buffered LZX byte-pair refill
+
+The sustained city profiles identify lzxd_decompress as a recurring
+CPU hotspot. The existing input snapshot is deliberately retained:
+no compressed/output alias or guest-memory lifetime change. The
+libmspack READ_BYTES macro normally tests for refill before each of
+two byte reads. An Android-only, default-OFF transformation uses
+one remaining-length check when both bytes are buffered, preserving
+byte order and the original bit-buffer injection. With fewer than
+two bytes, it runs the original two independent READ_IF_NEEDED
+checks, preserving short reads, EOF padding and read errors.
+
+The actual helper (1fda3580c92be8ae9209fbd7717213e7b9bd74c2)
+and differential fixture (3f30a237b2d65e3cff41949a6cca7afbf2a12315)
+passed GCC -O3 and Clang ASan/UBSan (no recovery), with 50,000
+synthetic streams and 5,462,508 transitions, including read failures
+and refill sizes from 1 to 64. Compared bit values, bit state,
+input position, refill counts and EOF status. The fixture models
+the readbits.h refill contract; it is not a whole LZX decode or
+an actual game-asset corpus. No CPU-time or thermal gain measured.
+
+LIBERTY_ANDROID_FAST_LZX_READ_PAIR=ON enables the experiment when
+configuring the Android build. Transformation chains after prior
+LZX changes; a pinned decoder fingerprint and unique readbits
+include anchor gate it. The vendored decoder remains unmodified.
+Full CMake/NDK integration, real asset decoding and device A/B
+remain pending. Keep OFF until those checks succeed. No change to
+default renderer, graphics, audio, population, or thermal settings.
