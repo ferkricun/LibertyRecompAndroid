@@ -9,8 +9,8 @@
 // of the process, re-ranked every two seconds like the thread pinning, and
 // once per frame period it reports the largest CPU time any of them used.
 //
-// Thermal headroom (0 = cool, 1 = the device starts throttling) is read every
-// two seconds and logged. With android_thermal_guard the draw distance is
+// Thermal headroom (1 = severe throttling forecast) is sampled every ten
+// seconds and logged. With android_thermal_guard the draw distance is
 // lowered before the device throttles and restored once it has cooled down,
 // trading distant detail for steady clocks instead of a throttled frame rate.
 // Devices without a thermal HAL report no headroom (the Retroid Pocket 5, for
@@ -38,6 +38,8 @@
 #include <vector>
 
 #include <android/log.h>
+#include <android/thermal.h>
+#include "android_hint_thermal_policy.h"
 
 #include <rex/cvar.h>
 
@@ -48,6 +50,8 @@ REXCVAR_DEFINE_DOUBLE(android_perf_hint_target_ms, 30.0, "GTA IV/Performance",
                       "Work time per frame the performance hint asks for (a margin below the "
                       "33.3 ms of 30 FPS)")
     .range(8.0, 33.0);
+REXCVAR_DEFINE_BOOL(android_perf_hint_thermal_gate, false, "GTA IV/Performance",
+                    "Experiment: suspend ADPF hints under moderate thermal pressure; no graphics changes");
 REXCVAR_DEFINE_BOOL(android_thermal_guard, false, "GTA IV/Performance",
                     "Lower the draw distance when Android forecasts thermal throttling and "
                     "restore it after the device has cooled down");
@@ -66,7 +70,6 @@ namespace {
 
 using APerformanceHintManager = struct APerformanceHintManager;
 using APerformanceHintSession = struct APerformanceHintSession;
-using AThermalManager = struct AThermalManager;
 
 struct Api {
   APerformanceHintManager* (*get_manager)() = nullptr;
@@ -77,6 +80,7 @@ struct Api {
   void (*close_session)(APerformanceHintSession*) = nullptr;
   AThermalManager* (*thermal_acquire)() = nullptr;
   float (*thermal_headroom)(AThermalManager*, int) = nullptr;
+  AThermalStatus (*thermal_status)(AThermalManager*) = nullptr;
 };
 
 Api LoadApi() {
@@ -93,6 +97,7 @@ Api LoadApi() {
   find(api.close_session, "APerformanceHint_closeSession");
   find(api.thermal_acquire, "AThermal_acquireManager");
   find(api.thermal_headroom, "AThermal_getThermalHeadroom");
+  find(api.thermal_status, "AThermal_getCurrentThermalStatus");
   return api;
 }
 
@@ -155,7 +160,8 @@ void PowerLoop() {
   // AThermal_acquireManager is API 30, AThermal_getThermalHeadroom API 31:
   // Android 11 has the manager without the headroom (issue #58).
   AThermalManager* thermal =
-      api.thermal_acquire && api.thermal_headroom ? api.thermal_acquire() : nullptr;
+      api.thermal_acquire && (api.thermal_headroom || api.thermal_status)
+          ? api.thermal_acquire() : nullptr;
   APerformanceHintManager* manager = hints ? api.get_manager() : nullptr;
   __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "power: performance hints %s, thermal headroom %s",
                       manager ? "available" : "unavailable", thermal ? "available" : "unavailable");
@@ -169,6 +175,9 @@ void PowerLoop() {
   std::unordered_map<pid_t, int64_t> rank_times;
   int64_t target_ns = 0;
   auto next_rank = Clock::now();
+  auto next_thermal = Clock::now();
+  gta4::android_power::ThermalHintGate hint_gate;
+  int thermal_status = -1;
   auto next_tick = Clock::now() + kPeriod;
   auto next_log = Clock::now() + std::chrono::seconds(10);
   float headroom = __builtin_nanf("");
@@ -183,29 +192,19 @@ void PowerLoop() {
     next_tick += kPeriod;
     if (next_tick < now) next_tick = now + kPeriod;  // fell behind (suspended): resynchronize
 
-    const bool enabled = manager && REXCVAR_GET(android_perf_hint);
-    if (!enabled && session) {
-      api.close_session(session);
-      session = nullptr;
-    }
-
-    if (now >= next_rank) {
-      next_rank = now + kRankInterval;
-      const std::vector<pid_t> busiest = BusiestThreads(rank_times, 4);
-      // A failed session creation (e.g. transient thread exit) must be
-      // retried, including after the feature is toggled off and back on.
-      if (enabled && (busiest != threads || (!session && !busiest.empty()))) {
-        if (session) api.close_session(session);
-        session = nullptr;
-        threads = busiest;
-        thread_times.assign(threads.size(), -1);
-        if (!threads.empty()) {
-          std::vector<int32_t> ids(threads.begin(), threads.end());
-          target_ns = int64_t(REXCVAR_GET(android_perf_hint_target_ms) * 1e6);
-          session = api.create_session(manager, ids.data(), ids.size(), target_ns);
-        }
-      }
-      headroom = thermal ? api.thermal_headroom(thermal, 10) : __builtin_nanf("");  // 10 s ahead
+    // The forecast is a slow-moving signal. Android game guidance recommends
+    // at least ten seconds between queries, independently of thread ranking.
+    if (now >= next_thermal) {
+      next_thermal = now + std::chrono::seconds(10);
+      headroom = thermal && api.thermal_headroom
+          ? api.thermal_headroom(thermal, 10) : __builtin_nanf("");
+      thermal_status = thermal && api.thermal_status ? int(api.thermal_status(thermal)) : -1;
+      const bool was_paused = hint_gate.paused();
+      hint_gate.Update(REXCVAR_GET(android_perf_hint_thermal_gate), thermal_status, headroom);
+      if (was_paused != hint_gate.paused())
+        __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                            "power: thermal hint gate %s status=%d headroom=%.2f",
+                            hint_gate.paused() ? "paused" : "resumed", thermal_status, headroom);
       gpu_temperature = GpuTemperature();
       bool hot = false, cool = false;
       if (headroom == headroom) {
@@ -237,6 +236,38 @@ void PowerLoop() {
         }
       }
     }
+    if (!REXCVAR_GET(android_perf_hint_thermal_gate))
+      hint_gate.Update(false, thermal_status, headroom);
+    const bool enabled = manager && REXCVAR_GET(android_perf_hint) && !hint_gate.paused();
+    if (!enabled && session) {
+      api.close_session(session);
+      session = nullptr;
+    }
+
+    if (now >= next_rank) {
+      next_rank = now + kRankInterval;
+      if (!enabled) {
+        rank_times.clear();
+        threads.clear();
+        thread_times.clear();
+      }
+      const std::vector<pid_t> busiest = enabled ? BusiestThreads(rank_times, 4)
+                                                 : std::vector<pid_t>{};
+      // A failed session creation (e.g. transient thread exit) must be
+      // retried, including after the feature is toggled off and back on.
+      if (enabled && (busiest != threads || (!session && !busiest.empty()))) {
+        if (session) api.close_session(session);
+        session = nullptr;
+        threads = busiest;
+        thread_times.assign(threads.size(), -1);
+        if (!threads.empty()) {
+          std::vector<int32_t> ids(threads.begin(), threads.end());
+          target_ns = int64_t(REXCVAR_GET(android_perf_hint_target_ms) * 1e6);
+          session = api.create_session(manager, ids.data(), ids.size(), target_ns);
+        }
+      }
+
+    }
 
     if (session) {
       const int64_t wanted = int64_t(REXCVAR_GET(android_perf_hint_target_ms) * 1e6);
@@ -263,9 +294,10 @@ void PowerLoop() {
       std::string ids;
       for (pid_t tid : threads) ids += (ids.empty() ? "" : ",") + std::to_string(tid);
       __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                          "power: headroom=%.2f gpu=%.1fC hint=%s work=%.1fms/target %.1fms "
+                          "power: headroom=%.2f status=%d gpu=%.1fC hint=%s gate=%s work=%.1fms/target %.1fms "
                           "threads=%s%s",
-                          headroom, gpu_temperature, session ? "on" : "off",
+                          headroom, thermal_status, gpu_temperature, session ? "on" : "off",
+                          hint_gate.paused() ? "paused" : "open",
                           reported ? reported_sum_ms / reported : 0.0, double(target_ns) / 1e6,
                           ids.c_str(), guard_saved_scale ? " guard=lowered" : "");
       reported_sum_ms = 0.0;
