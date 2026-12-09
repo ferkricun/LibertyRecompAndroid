@@ -5358,7 +5358,8 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
       // resource that the recorder reads.
       if (REXCVAR_GET(gta4_native_buffer_validation_per_frame) &&
           cached->last_used_frame.load(std::memory_order_relaxed) ==
-              g_native_memory_profile_event_frame.load(std::memory_order_relaxed)) {
+              g_native_memory_profile_event_frame.load(std::memory_order_relaxed) &&
+          buffer_resources_epoch_.load(std::memory_order_acquire) == cache_epoch) {
         return cached;
       }
       const uint8_t* cached_data = memory_->TranslateVirtual<const uint8_t*>(data_address);
@@ -5369,7 +5370,8 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
                 data_size, cached->shadow_validation_offset.load(std::memory_order_relaxed));
         buffer_shadow_validation_count_.fetch_add(1, std::memory_order_relaxed);
         if (NativeBufferShadowPayloadRangeMatches(cached_data, cached->payload.data(), data_size,
-                                                  validation_range)) {
+                                                  validation_range) &&
+            buffer_resources_epoch_.load(std::memory_order_acquire) == cache_epoch) {
           cached->shadow_validation_offset.store(validation_range.next_offset,
                                                  std::memory_order_relaxed);
           buffer_capture_reuse_count_.fetch_add(1, std::memory_order_relaxed);
@@ -5504,7 +5506,8 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
   resource->payload = std::move(payload);
   resource->payload_pool = payload_pool;
   const bool replacing = existing != buffer_resources_.end() && existing->second;
-  buffer_resources_[handle] = resource;
+  if (existing != buffer_resources_.end()) existing->second = resource;
+  else buffer_resources_.emplace(handle, resource);
   dirty_buffer_handles_.erase(handle);
   RecordNativeMemoryLifecycle(
       memory::ResourceKind::kBuffer,
@@ -20853,64 +20856,77 @@ void Gta4NativeGraphicsSystem::ReleaseUnusedBufferResources(uint32_t submitted_f
 
   uint64_t reclaimed_bytes = 0;
   size_t reclaimed_resources = 0;
-  NativeWorkBudget buffer_reclamation(64, 16777216);
-  std::lock_guard lock(buffer_resource_mutex_);
-  for (const Candidate& candidate : candidates) {
-    const auto entry = buffer_resources_.find(candidate.handle);
-    if (entry == buffer_resources_.end() || !entry->second ||
-        entry->second->generation != candidate.generation || entry->second.use_count() != 1) {
-      continue;
-    }
-    const bool over_budget = cache_bytes > cache_limit;
-    if (!ShouldReclaimNativeBuffer(true, over_budget, submitted_frame, candidate.last_used_frame,
-                                   kNativeBufferCacheRetentionFrames)) {
-      continue;
-    }
+  constexpr size_t kReclaimBatch = 64;
+  NativeWorkBudget buffer_reclamation(kReclaimBatch, 16777216);
+  // Erase the registry entries and publish their invalidations under the
+  // same mutex as before, but do not destroy conversion vectors, CPU
+  // payloads or retirement watches while blocking the title's capture.
+  std::array<std::shared_ptr<const NativeBufferResource>, kReclaimBatch> retired{};
+  size_t retired_count = 0;
+  {
+    std::lock_guard lock(buffer_resource_mutex_);
+    for (const Candidate& candidate : candidates) {
+      const auto entry = buffer_resources_.find(candidate.handle);
+      if (entry == buffer_resources_.end() || !entry->second ||
+          entry->second->generation != candidate.generation || entry->second.use_count() != 1) {
+        continue;
+      }
+      const bool over_budget = cache_bytes > cache_limit;
+      if (!ShouldReclaimNativeBuffer(true, over_budget, submitted_frame, candidate.last_used_frame,
+                                     kNativeBufferCacheRetentionFrames)) {
+        continue;
+      }
 
-    if (!buffer_reclamation.Consume(candidate.retained_bytes)) {
-      // Continue the bounded sweep next frame, not at the next coarse poll.
-      buffer_cache_reclamation_pending_ = true;
-      break;
-    }
-    const NativeBufferResource& resource = *entry->second;
-    for (const NativeBufferResource::ConvertedVertexPayload& converted :
-         resource.converted_vertex_payloads) {
+      if (retired_count == retired.size() ||
+          !buffer_reclamation.Consume(candidate.retained_bytes)) {
+        // Continue the bounded sweep next frame, not at the next coarse poll.
+        buffer_cache_reclamation_pending_ = true;
+        break;
+      }
+      const NativeBufferResource& resource = *entry->second;
+      for (const NativeBufferResource::ConvertedVertexPayload& converted :
+           resource.converted_vertex_payloads) {
+        RecordNativeMemoryLifecycle(
+            memory::ResourceKind::kVertexConversion, memory::LifecycleAction::kDestroy,
+            over_budget ? memory::LifecycleReason::kBudgetPressure : memory::LifecycleReason::kUnused,
+            converted.declaration_hash, resource.generation, resource.handle,
+            converted.payload.size(), converted.payload.capacity(), 0, converted.last_used_frame,
+            converted.stream);
+      }
+      if (!resource.host_index16_payload.empty()) {
+        RecordNativeMemoryLifecycle(
+            memory::ResourceKind::kIndexConversion, memory::LifecycleAction::kDestroy,
+            over_budget ? memory::LifecycleReason::kBudgetPressure : memory::LifecycleReason::kUnused,
+            resource.handle, resource.generation, resource.handle,
+            resource.host_index16_payload.size(), resource.host_index16_payload.capacity(), 0,
+            candidate.last_used_frame, 16);
+      }
+      if (!resource.host_index32_payload.empty()) {
+        RecordNativeMemoryLifecycle(
+            memory::ResourceKind::kIndexConversion, memory::LifecycleAction::kDestroy,
+            over_budget ? memory::LifecycleReason::kBudgetPressure : memory::LifecycleReason::kUnused,
+            resource.handle, resource.generation, resource.handle,
+            resource.host_index32_payload.size(), resource.host_index32_payload.capacity(), 0,
+            candidate.last_used_frame, 32);
+      }
       RecordNativeMemoryLifecycle(
-          memory::ResourceKind::kVertexConversion, memory::LifecycleAction::kDestroy,
+          memory::ResourceKind::kBuffer, memory::LifecycleAction::kDestroy,
           over_budget ? memory::LifecycleReason::kBudgetPressure : memory::LifecycleReason::kUnused,
-          converted.declaration_hash, resource.generation, resource.handle,
-          converted.payload.size(), converted.payload.capacity(), 0, converted.last_used_frame,
-          converted.stream);
+          resource.handle, resource.generation, 0, resource.payload.size(),
+          resource.payload.capacity(), 0, candidate.last_used_frame, resource.flags);
+      dirty_buffer_handles_.erase(candidate.handle);
+      cache_bytes =
+          cache_bytes > candidate.retained_bytes ? cache_bytes - candidate.retained_bytes : 0;
+      reclaimed_bytes += candidate.retained_bytes;
+      ++reclaimed_resources;
+      retired[retired_count++] = std::move(entry->second);
+      buffer_resources_.erase(entry);
+      buffer_resources_epoch_.fetch_add(1, std::memory_order_release);
     }
-    if (!resource.host_index16_payload.empty()) {
-      RecordNativeMemoryLifecycle(
-          memory::ResourceKind::kIndexConversion, memory::LifecycleAction::kDestroy,
-          over_budget ? memory::LifecycleReason::kBudgetPressure : memory::LifecycleReason::kUnused,
-          resource.handle, resource.generation, resource.handle,
-          resource.host_index16_payload.size(), resource.host_index16_payload.capacity(), 0,
-          candidate.last_used_frame, 16);
-    }
-    if (!resource.host_index32_payload.empty()) {
-      RecordNativeMemoryLifecycle(
-          memory::ResourceKind::kIndexConversion, memory::LifecycleAction::kDestroy,
-          over_budget ? memory::LifecycleReason::kBudgetPressure : memory::LifecycleReason::kUnused,
-          resource.handle, resource.generation, resource.handle,
-          resource.host_index32_payload.size(), resource.host_index32_payload.capacity(), 0,
-          candidate.last_used_frame, 32);
-    }
-    RecordNativeMemoryLifecycle(
-        memory::ResourceKind::kBuffer, memory::LifecycleAction::kDestroy,
-        over_budget ? memory::LifecycleReason::kBudgetPressure : memory::LifecycleReason::kUnused,
-        resource.handle, resource.generation, 0, resource.payload.size(),
-        resource.payload.capacity(), 0, candidate.last_used_frame, resource.flags);
-    dirty_buffer_handles_.erase(candidate.handle);
-    cache_bytes =
-        cache_bytes > candidate.retained_bytes ? cache_bytes - candidate.retained_bytes : 0;
-    reclaimed_bytes += candidate.retained_bytes;
-    ++reclaimed_resources;
-    buffer_resources_.erase(entry);
-    buffer_resources_epoch_.fetch_add(1, std::memory_order_release);
   }
+  // Drop owners in the original retirement order. GPU lifetime is still
+  // governed by the resource's existing retirement watch and submission.
+  for (size_t i = 0; i < retired_count; ++i) retired[i].reset();
 
   if (reclaimed_resources &&
       CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeMemoryProfiler)) {
