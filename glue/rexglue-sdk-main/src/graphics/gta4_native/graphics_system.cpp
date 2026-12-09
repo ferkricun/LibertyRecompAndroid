@@ -303,6 +303,8 @@ REXCVAR_DEFINE_BOOL(gta4_native_vertex_texture_trace, false, "GTA IV/Diagnostics
 REXCVAR_DEFINE_BOOL(gta4_native_buffer_validation_per_frame, true, "GTA IV/Graphics/Native Renderer",
                     "Check a clean vertex/index buffer's shadow copy against guest memory once per "
                     "frame, not on every draw that uses it");
+REXCVAR_DEFINE_BOOL(gta4_native_recycle_capture_payload, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
+                    "Recycle bounded CPU-side vertex/index capture payload storage after final release");
 REXCVAR_DEFINE_BOOL(gta4_native_buffer_exact_front_cache, true, "GTA IV/Graphics/Native Renderer",
                     "Use the front cache with a full byte comparison on every capture in fallback");
 REXCVAR_DEFINE_BOOL(gta4_native_buffer_isolate_mismatch, false, "GTA IV/Diagnostics",
@@ -5464,7 +5466,14 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
     }
   }
 
-  std::vector<uint8_t> payload(data, data + data_size);
+  auto* payload_pool = REXCVAR_GET(gta4_native_recycle_capture_payload)
+      ? &CapturePayloadPool() : nullptr;
+  std::vector<uint8_t> payload = payload_pool ? payload_pool->Take(data_size)
+                                              : std::vector<uint8_t>{};
+  // The capture remains a complete immutable copy, including on the exact
+  // validation fallback. Hash and compare the captured bytes, never guest RAM
+  // that might have been modified since the copy.
+  payload.assign(data, data + data_size);
   const uint64_t content_hash = XXH3_64bits(payload.data(), payload.size());
   std::lock_guard lock(buffer_resource_mutex_);
   auto existing = buffer_resources_.find(handle);
@@ -5473,6 +5482,7 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
     if (resource && resource->flags == flags && resource->guest_address == data_address &&
         resource->guest_size == data_size && resource->content_hash == content_hash &&
         resource->payload == payload) {
+      if (payload_pool) payload_pool->Return(payload);
       dirty_buffer_handles_.erase(handle);
       resource->last_used_frame.store(
           g_native_memory_profile_event_frame.load(std::memory_order_relaxed),
@@ -5492,6 +5502,7 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
   resource->created_frame = g_native_memory_profile_event_frame.load(std::memory_order_relaxed);
   resource->last_used_frame.store(resource->created_frame, std::memory_order_relaxed);
   resource->payload = std::move(payload);
+  resource->payload_pool = payload_pool;
   const bool replacing = existing != buffer_resources_.end() && existing->second;
   buffer_resources_[handle] = resource;
   dirty_buffer_handles_.erase(handle);
