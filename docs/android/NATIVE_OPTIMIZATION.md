@@ -3671,3 +3671,54 @@ c++ -std=c++20 -O3 -Wall -Wextra -Werror \
   glue/rexglue-sdk-main/tests/regression/native_profile_shader_category_memo_test.cpp \
   -o /tmp/native-shader-category-memo && /tmp/native-shader-category-memo
 ```
+
+
+## Full-density follow-up: batch constant-bank checkout
+
+The dense-city profile has 529 self samples in ConstantSnapshotPool::Copy,
+629 in its final-owner deleter, 1755 in the general snapshot resource
+allocator, and 645 worker pthread mutex lock/unlock samples. These symbols
+do not establish attribution of all mutex or copy costs to the bank.
+The renderer already has a single allocating worker, with releases on
+retirement threads. Transfer up to 32 available buffers per fixed-size bank
+to an owner-private pointer array under one existing mutex acquisition.
+No allocation of new payloads, no change to bytes copied, validity, version
+tokens or shared_ptr lifetime. Retain the generic multi-thread-safe Take;
+only the existing single allocating worker explicitly calls TakeForOwner.
+The shared capacity remains 8192 per bank; up to 31 additional free
+buffers per bank can be held privately (about 233 KiB of payload total).
+The original path remains available with
+--gta4_native_batch_constant_checkout=false; Android default ON.
+A runtime disable can leave up to 31 buffers per bank reserved until
+checkout is enabled again. No audio, simulation, draw distance or density
+change.
+
+Actual header and regression git blob hashes:
+04a8332dde6f9aac0576b91fedb691e389108a84,
+beaaafe6b75060c3c37befdc2e340e3c34231e00.
+GCC -O3 and Clang ASan/UBSan with recovery disabled passed capacity,
+exclusive ownership, ordered initial checkout, mixed generic/owner path
+and producer/retirement payload checks. Sanitizer run exercised 200000
+transfers per mode for 1, 2 and 4 retirement threads (1200000 total).
+Five alternating GCC host trials, medians in ms for 200000 transfers:
+1 retire thread 156.332 -> 47.084, 2 threads 94.460 -> 70.754,
+4 threads 216.714 -> 72.738. Benchmark includes queue and thread
+scheduling, touches two bytes per buffer, not the actual shader copying,
+control block allocation or Android timing. Full renderer and device
+integration remain untested.
+
+```sh
+c++ -std=c++20 -O3 -pthread -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_constant_snapshot_owner_test.cpp \
+  -o /tmp/native-constant-owner && /tmp/native-constant-owner bench
+```
+
+The dense-city profile script also preserves raw frame-timeline logs and
+reuses the existing engine cadence/stage summarizer when the user enables
+--gta4_native_frame_timeline=true. These timestamps are not display FPS
+or GPU execution duration, and per-line batching/second-level device
+clock boundaries make the window approximate. No changes to launch
+arguments are made automatically. A new device baseline is required
+before choosing another large change; the original capture predates the
+accumulated renderer modifications.
