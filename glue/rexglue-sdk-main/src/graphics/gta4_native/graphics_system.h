@@ -93,6 +93,7 @@
 #include "modern_shader_policy.h"
 #include "modern_shader_diagnostics.h"
 #include "native_virtual_resource_registry.h"
+#include "native_surface_extent_cache.h"
 #include "smaa_pipeline.h"
 #include "split_postfx_pass.h"
 #include "sun_shafts_pass.h"
@@ -2228,6 +2229,16 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   std::unordered_set<uint32_t> dirty_texture_handles_;
   std::unordered_map<uint32_t, uint32_t> vector_font_ids_;
   NativeVirtualResourceRegistry virtual_resource_registry_;
+  // Writers hold texture_resource_mutex_. Only the recording owner accesses
+  // the memo (the render worker does so only while the recorder is idle).
+  // Publishing a revision invalidates values, never GPU image lifetimes.
+  std::atomic<uint64_t> surface_extent_revision_{1};
+  NativeSurfaceExtentCache surface_extent_cache_;
+  void InvalidateSurfaceExtentCacheLocked() {
+    const uint64_t revision = surface_extent_revision_.load(std::memory_order_relaxed);
+    if (revision != std::numeric_limits<uint64_t>::max())
+      surface_extent_revision_.store(revision + 1, std::memory_order_release);
+  }
   uint64_t next_texture_generation_ = 1;
   std::mutex command_capture_mutex_;
   // State commands absorbed since the last queued command (command_capture_mutex_).
