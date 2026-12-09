@@ -224,7 +224,11 @@ class ConstantSnapshotPool {
         [](const std::vector<uint8_t>* bytes) {
           auto* owned = const_cast<std::vector<uint8_t>*>(bytes);
           if (auto* bank = FindNativeConstantSnapshotBank(owned->size())) {
+#if defined(__ANDROID__) && defined(LIBERTY_ANDROID_BATCH_SNAPSHOT_RETURNS)
+            bank->ReturnScoped(owned);
+#else
             bank->Return(owned);
+#endif
             return;
           }
           std::lock_guard lock(mutex());
