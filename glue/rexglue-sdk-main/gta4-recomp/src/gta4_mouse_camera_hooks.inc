@@ -3,12 +3,27 @@ namespace {
 
 MouseRotation TakeMouseRotation(uint8_t* base, uint32_t control, uint32_t camera,
                                 double fov, bool wrap_yaw = true) {
+  if (!base || !control || !camera) return {};
+  const double seconds = LoadFloat(base, kGameplayTimeStepAddress);
+  if (!(seconds > 0) || !std::isfinite(seconds)) return {};
+  const uint32_t user = LoadU32(base, control + kControlUserIndexOffset);
   const InputEpoch epoch = ReadEpoch();
-  if (!base || !control || !epoch.valid || !epoch.mouse_camera_candidate ||
-      LoadU32(base, control + kControlUserIndexOffset) != epoch.state.user_index ||
-      !(LoadFloat(base, kGameplayTimeStepAddress) > 0) ||
-      !std::isfinite(LoadFloat(base, kGameplayTimeStepAddress))) return {};
-  g_last_supported_mouse_camera_epoch.store(epoch.sequence, std::memory_order_relaxed);
+  const bool mouse_candidate = epoch.valid && epoch.mouse_camera_candidate &&
+      user == epoch.state.user_index;
+  if (mouse_candidate)
+    g_last_supported_mouse_camera_epoch.store(epoch.sequence, std::memory_order_relaxed);
+  // Touch overflow supplements the saturated virtual right stick using the
+  // same reviewed camera displacement sites as mouse input. Independent
+  // epochs avoid consuming a physical mouse sample or changing its policy.
+  const auto touch = GetTouchCameraBoost(user);
+  if (touch.epoch) {
+    auto rotation = MouseDisplacement(touch.x, touch.y, 3.0, false, fov);
+    if (wrap_yaw) rotation.yaw = WrapMouseYaw(rotation.yaw);
+    thread_local MouseCameraEpochs touch_consumed;
+    if (rotation.moving() && touch_consumed.Claim(touch.epoch, camera))
+      return rotation;
+  }
+  if (!mouse_candidate) return {};
   if (!epoch.mouse_camera_allowed || !epoch.state.mouse_has_motion) return {};
   auto rotation = MouseDisplacement(epoch.state.mouse_dx, epoch.state.mouse_dy,
       epoch.state.mouse_sensitivity, epoch.state.invert_mouse_y, fov);
