@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -13,17 +14,34 @@ class NativeConstantSnapshotBank {
  public:
   using Buffer = std::vector<uint8_t>;
   static constexpr size_t kCapacity = 8192;
+  static constexpr size_t kOwnerBatch = 32;
 
   explicit NativeConstantSnapshotBank(size_t size) : size_(size) {}
   NativeConstantSnapshotBank(const NativeConstantSnapshotBank&) = delete;
   NativeConstantSnapshotBank& operator=(const NativeConstantSnapshotBank&) = delete;
   ~NativeConstantSnapshotBank() {
     for (size_t i = 0; i < count_; ++i) delete buffers_[i];
+    for (size_t i = 0; i < owner_count_; ++i) delete owner_buffers_[i];
   }
 
   Buffer* Take() {
     std::lock_guard lock(mutex_);
     return count_ ? buffers_[--count_] : nullptr;
+  }
+
+  // Single allocating worker only (same ownership contract as the version
+  // memory resource). Return and the generic Take remain multi-thread safe.
+  // Transfer a bounded batch of exclusively free pointers under one lock;
+  // a hit then needs no synchronization or shared-cache-line write.
+  Buffer* TakeForOwner() {
+    if (!owner_count_) {
+      std::lock_guard lock(mutex_);
+      const size_t n = std::min(count_, kOwnerBatch);
+      count_ -= n;
+      std::copy_n(buffers_.data() + count_, n, owner_buffers_.data());
+      owner_count_ = n;
+    }
+    return owner_count_ ? owner_buffers_[--owner_count_] : nullptr;
   }
 
   void Return(Buffer* buffer) {
@@ -44,6 +62,10 @@ class NativeConstantSnapshotBank {
   // are read. Destruction requires all users to have stopped.
   std::array<Buffer*, kCapacity> buffers_;
   size_t count_ = 0;
+  // At most kOwnerBatch-1 extra retained buffers per bank between calls.
+  // Isolate owner-only mutable data from the shared count cache line.
+  alignas(64) size_t owner_count_ = 0;
+  std::array<Buffer*, kOwnerBatch> owner_buffers_;
 };
 
 inline NativeConstantSnapshotBank* FindNativeConstantSnapshotBank(size_t size) {
