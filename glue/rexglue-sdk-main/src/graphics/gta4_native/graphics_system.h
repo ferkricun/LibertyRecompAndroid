@@ -2212,7 +2212,12 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   std::array<uint32_t, 64> pipeline_sync_type_counts_{};
   using EnvironmentalSnapshot = NativeImmutableSnapshot<EnvironmentalDataV2>;
   std::unordered_map<uint32_t, EnvironmentalSnapshot> recording_environmental_data_by_device_;
+#if defined(__ANDROID__)
+  NativeCommandRetirer<NativeCommand> command_retirer_{
+      native_command_pool_, &snapshot_pool_, &ConstantVersionResource()};
+#else
   NativeCommandRetirer<NativeCommand> command_retirer_{native_command_pool_};
+#endif
   NativeDeferredReleaser<ConstantStateVersion> constant_releaser_;
   bool ResetImmutableBindings(NativeFrameConstantArena& arena);
   // Moves staged draws into render_queue_. Requires command_capture_mutex_ and
