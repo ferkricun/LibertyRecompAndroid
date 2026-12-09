@@ -3891,3 +3891,108 @@ ownership require separate validation. A representative new dense-city
 device capture is recommended before making more intrusive ownership
 changes; compare worker, recorder, retirement CPU, cadence percentiles,
 memory high-water and thermals against the supplied baseline.
+
+
+## Full-density follow-up: bounded capture storage and constant-bank retirement
+
+The fresh 60 s dense-city capture from checkout 538cf552 contains 250321
+CPU samples. Guest cadence 24.6254 FPS estimated, 39.353125 ms median,
+55.661614 ms p95; recorder elapsed median/p95 20.036/28.963 ms. Surface
+presentation separately reports 30.00 FPS. The producer thread
+XThread271ACE40 incurred 291818 minor faults (348201 process total),
+with 1552 self samples in CaptureBufferResource and 1329 in weak-count
+lock. Recorder had 41005 minor faults; total process major faults 39.
+The old profile recorded 195451 minor and 8 major faults, with a different
+scene and thermal state. Fault counts alone cannot identify the allocating
+call site. The renderer uses indexed-working-set. Neither CPU samples nor
+presentation rate prove that all guest frames finish within 33.33 ms.
+
+**Bounded capture payload recycling** (Android default ON,
+--gta4_native_recycle_capture_payload=false to disable new checkout):
+only the full vertex/index capture path takes storage from a process-life
+pool, or falls back to normal allocation. The pool holds no shared or
+weak references to resources. NativeBufferResource returns its vector
+only on final strong-owner destruction; a temporary captured copy that
+exactly matches an existing resource can also return its storage.
+Capture, content hash, exact/sampled byte validation, dirty notification,
+generation IDs and GPU ownership are unchanged. Try-lock on checkout and
+return: contention uses the normal heap path, never waits. Seven capacity
+bins, 4 slots each, 4 KiB through 256 KiB; at most 2080768 retained payload
+capacity bytes (about 1.98 MiB). On reuse, excess capacity relative to
+the new request is limited to min(25%, 16 KiB); that slack belongs to
+live allocations and is not included in the free-cache bound. Pool
+storage already cached can remain until process exit even when the option
+is disabled. Other resource types and oversized payloads are unchanged.
+
+Exact helper/test/benchmark git blobs:
+1dd813220a99a50b9500a64493eb890f378d0882,
+ae8c30d1e57ea4a7063430ff847ce6032adb0fcd,
+ce7c0d075fc28244cdf93ef5c57e00b780d3d172.
+GCC -O3 and Clang ASan/UBSan with recovery disabled passed capacity,
+size rejection, maximum slack, and 40000 full-byte checked transfers
+from one producer to three consumers. Host GCC -O3 benchmark: five
+alternating trials, 32768 capture/copy/retirement cycles each,
+equal sampled checksums. Median time and process minor page faults:
+| Sizes / live depth | Direct ms | Pool ms | Direct faults | Pool faults |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed 32 KiB / 4 | 22.96 | 23.61 | 40 | 32 |
+| Fixed 32 KiB / 32 | 26.29 | 28.28 | 264 | 256 |
+| Fixed 32 KiB / 128 | 44.64 | 35.36 | 1032 | 976 |
+| Variable / 4 | 377.61 | 211.30 | 233334 | 77658 |
+| Variable / 32 | 208.36 | 154.15 | 51200 | 28283 |
+| Variable / 128 | 196.67 | 233.13 | 18874 | 13171 |
+
+Variable sizes 4096..262144 bytes. Benchmark deliberately uses Linux host
+allocator and single-threaded FIFO replacement; actual Android Scudo,
+guest size distributions, overlapping lifetimes and contention may differ.
+Some cases regress, despite reduced faults. This is a measured candidate,
+not a claim of device page-fault attribution or frame gain.
+
+**Grouped constant-bank returns:** extend the existing Android
+LIBERTY_ANDROID_BATCH_SNAPSHOT_RETURNS scope to the actual 4096/3584-byte
+payload vectors, in addition to snapshot control-block storage. The
+single worker retains the earlier owner checkout batching. The existing
+final-owner deleter transfers the raw buffer to a retirement-thread
+scope; up to 64 valid pointers per named bank, flushed under one lock
+or at scope exit, with excess beyond the original 8192 shared capacity
+deleted outside the lock. Other sizes keep original behavior. Named
+production banks live for the process lifetime. Non-scoped returns
+remain direct; Android scoped dispatch adds a TLS lookup. Up to 63
+additional temporarily staged pointers per bank per retirement scope,
+about 472.5 KiB payload total per scope; high-water allocation may grow.
+No change to bank bytes, hashes, shared_ptr ownership, or rendering.
+The existing build switch disables both snapshot and bank return batching.
+
+Actual helper and regression blobs:
+58b7049e61197cf656dc10bc561df0a44c1de44c,
+d597c0ed1f35cbe66aaddf8ca89fcbd647dd411e.
+GCC -O3 and Clang ASan/UBSan with recovery disabled passed overflow,
+mismatched size, nested scope, unique live addresses, and 393216 checked
+transfers across 1/2/4 retirement threads. Five alternating host trials,
+262144 returns per run (1024 pointers per bank, 128 iterations):
+| Threads | Direct ms | Batched ms |
+| ---: | ---: | ---: |
+| 1 | 31.09 | 27.67 |
+| 2 | 44.22 | 32.67 |
+| 4 | 44.27 | 35.35 |
+
+Barrier-synchronized fixture includes allocation, pointer set validation,
+and scheduling; only touches one byte per payload, not full bank copying
+or Vulkan. No claim of ARM64 timing.
+
+```sh
+root=glue/rexglue-sdk-main
+for test in native_capture_payload_pool_test native_capture_payload_pool_bench native_constant_bank_return_test; do
+  c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread -I "$root/src/graphics/gta4_native" \
+    "$root/tests/regression/$test.cpp" -o "/tmp/$test"
+done
+/tmp/native_capture_payload_pool_test
+/tmp/native_capture_payload_pool_bench
+/tmp/native_constant_bank_return_test bench
+```
+
+Production integration was source-reviewed only; full Android build,
+on-device visual/thermal validation, actual pool hit rate and frame impact
+remain unmeasured. Population, graphics quality and audio untouched.
+Do not remove ring synchronization or replace generated guest functions
+without complete lifetime or instruction-level validation.
