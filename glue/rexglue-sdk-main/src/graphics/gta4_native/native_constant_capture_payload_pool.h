@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <new>
+#include <type_traits>
 #include <vector>
 
 namespace rex::graphics::gta4_native {
@@ -17,6 +19,9 @@ class NativeConstantCapturePayloadPool {
   static constexpr size_t kMaximumRetainedBytes =
       kSlotsPerBank * (kVertexBytes + kPixelBytes);
   using Buffer = std::vector<uint8_t>;
+  static constexpr bool IsBankSize(size_t bytes) {
+    return bytes == kVertexBytes || bytes == kPixelBytes;
+  }
 
   bool TakeInto(Buffer& target, size_t bytes) {
     if (target.capacity() >= bytes) return false;
@@ -57,8 +62,13 @@ class NativeConstantCapturePayloadPool {
 };
 
 inline NativeConstantCapturePayloadPool& ConstantCapturePayloadPool() {
-  // Retirement can occur on a background thread during renderer teardown.
-  static auto* const pool = new NativeConstantCapturePayloadPool;
+  // Process lifetime without heap allocation on the noexcept retirement path.
+  // Do not register a destructor: retirement may occur during static teardown.
+  static_assert(std::is_nothrow_default_constructible_v<NativeConstantCapturePayloadPool>);
+  alignas(NativeConstantCapturePayloadPool) static std::byte storage[
+      sizeof(NativeConstantCapturePayloadPool)];
+  static auto* const pool =
+      ::new (static_cast<void*>(storage)) NativeConstantCapturePayloadPool;
   return *pool;
 }
 }  // namespace rex::graphics::gta4_native
