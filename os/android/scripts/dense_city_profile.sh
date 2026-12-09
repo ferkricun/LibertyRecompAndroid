@@ -45,7 +45,7 @@ trap 'exit 143' TERM
   adbs shell dumpsys package "$PKG" | grep -E 'versionName=|lastUpdateTime=' || true
   echo "Relevant launch arguments (if explicitly set):"
   adbs shell cat "$FILES/args.txt" 2>/dev/null |
-    grep -Ei 'population|traffic|pedestrian|parked|shadow|reflection|adaptive_quality|fps_guard|resolution|touch_trace|frame_timeline' || true
+    grep -Ei 'population|traffic|pedestrian|parked|shadow|reflection|adaptive_quality|fps_guard|resolution|touch_trace|frame_timeline|batch_constant_checkout|shader_snapshot_constants_only|surface_extent_cache|elide_render_state_commands' || true
 } > "$out/context.txt"
 adbs shell dumpsys thermalservice > "$out/thermal-before.txt" 2>&1 || true
 adbs shell dumpsys meminfo "$pid" > "$out/memory-before.txt" 2>&1 || true
@@ -55,13 +55,32 @@ if [ "${CALLGRAPH:-0}" = 1 ]; then flags=(--call-graph dwarf); fi
 echo "Drive through heavy traffic or a pursuit now. Capturing $seconds seconds."
 bash "$APP_DIR/scripts/cpu_frame.sh" "$seconds" > "$out/frame-cpu.txt" 2>&1 &
 capture_pid=$!
+timeline_start="$(adbs shell date +%s 2>/dev/null | tr -d '\r' || true)"
 adbs shell simpleperf record --app "$PKG" -e cpu-clock -f "$hz" \
   --duration "$seconds" "${flags[@]}" -o "$remote" 2>&1 | tee "$out/record.txt"
 wait "$capture_pid" || echo "CPU/frame telemetry unavailable; see frame-cpu.txt" >&2
 capture_pid=""
+timeline_end="$(adbs shell date +%s 2>/dev/null | tr -d '\r' || true)"
 after="$(adbs shell pidof "$GAME_PROC" | tr -d '\r')"
 if [ "$after" != "$pid" ]; then
   echo "Game restarted during capture; results are invalid" >&2; exit 1
+fi
+# Preserve the internal renderer timestamps before symbol reports run. The
+# renderer emits eight frames per line, so the integer epoch boundary may
+# include a few adjacent frames; label this as engine cadence, not display FPS.
+adbs logcat -d -v epoch --pid="$pid" 2>/dev/null |
+  grep -F 'frame-timeline:' > "$out/engine-timeline.txt" || true
+if [[ "$timeline_start" =~ ^[0-9]+$ && "$timeline_end" =~ ^[0-9]+$ ]] &&
+   (( timeline_end >= timeline_start )); then
+  python3 - "$APP_DIR/scripts" "$out/engine-timeline.txt" "$timeline_start" "$timeline_end" > "$out/engine-summary.json" <<'PY' || echo "Engine timing summary unavailable" >&2
+import json
+import pathlib
+import sys
+sys.path.insert(0, sys.argv[1])
+from native_baseline import summarize_engine
+raw = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace")
+print(json.dumps(summarize_engine(raw, int(sys.argv[3]), int(sys.argv[4]) + 1), indent=2))
+PY
 fi
 adbs shell simpleperf report -i "$remote" --sort comm,dso,symbol -n > "$out/symbols.txt"
 adbs shell simpleperf report -i "$remote" --sort comm,dso -n > "$out/threads.txt"
