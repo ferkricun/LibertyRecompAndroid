@@ -193,7 +193,7 @@ void NativeTapAndOwnership() {
 
 int32_t BoostedCameraUnits(double sensitivity = 1.0, double seconds = 1.0 / 60.0) {
   rex::input::mnk::MouseAxisQuantizer quantizer;
-  return quantizer.Quantize(kCameraStep, sensitivity, 216.0, seconds, 1.0 / 60.0);
+  return quantizer.Quantize(kCameraStep, sensitivity, 648.0, seconds, 1.0 / 60.0);
 }
 
 void MovementCameraAndReplay() {
@@ -289,8 +289,10 @@ void MovementCameraAndReplay() {
   Send(12, Phase::kCancel, 850 + kCameraStep, 350);
   Freeze();
   assert(g_runtime.look_x == 0);
+  assert(!g_runtime.camera_boost.x && !g_runtime.camera_boost.y);
   Poll(); Freeze();
   assert(g_runtime.look_x == 0);
+  assert(!g_runtime.camera_boost.x && !g_runtime.camera_boost.y);
   std::cout << "PASS camera Cancel discards pending relative delta without later replay\n";
 
   Reset();
