@@ -17,6 +17,7 @@
 #include "native_snapshot_resource.h"
 #include "native_constant_snapshot_prefix.h"
 #include "native_constant_snapshot_banks.h"
+#include "native_constant_prefix_hash_memo.h"
 
 namespace rex::graphics::gta4_native {
 
@@ -151,6 +152,9 @@ struct ConstantStateVersion {
   // worker only; while the version is current, the canonical bank equals its
   // content, so the prefix can still be extended for a later draw. 0: all.
   mutable size_t materialized_bytes = 0;
+  // Accessed only by the allocating render worker; immutable prefix contents
+  // stay identical when materialization grows or shares a prior prefix.
+  mutable NativeConstantPrefixHashMemo upload_prefix_hash;
 };
 
 // Versions and snapshot control blocks are allocated for nearly every draw
@@ -349,6 +353,8 @@ class AuthoritativeConstantState {
       // No delta and no parent: the draw snapshots this version from the
       // canonical bank right away (SnapshotCurrentVersion), while it is current.
       next->delta.complete_snapshot = true;
+      if (current_) next->upload_prefix_hash.InheritUnchangedPrefix(
+          current_->upload_prefix_hash, first_changed);
       // The validated ranges are sorted and disjoint. If the first actual
       // write is beyond the previous valid prefix, its bytes are identical.
       // Keep independent version identity and detach before any extension.
