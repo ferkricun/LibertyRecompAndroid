@@ -21,4 +21,25 @@ inline GpuRange ProfileShaderCategory(std::string_view vs, std::string_view ps) 
     return GpuRange::kMaterialShaders;
   return GpuRange::kUnattributed;
 }
+
+// The original classifier is an ordered OR of predicates that each depend
+// on only one shader name. Evaluate each name once at shader registration,
+// then select the earlier category. Do not use the unrelated GpuRange enum
+// ordinal as the precedence. Missing shaders are kUnattributed.
+constexpr unsigned ProfileShaderCategoryPriority(GpuRange category) {
+  switch (category) {
+    case GpuRange::kDirectionalShadowShaders: return 0;
+    case GpuRange::kLocalShadowShaders: return 1;
+    case GpuRange::kComposite: return 2;
+    case GpuRange::kSkyShaders: return 3;
+    case GpuRange::kImmediateShaders: return 4;
+    case GpuRange::kParticleShaders: return 5;
+    case GpuRange::kMaterialShaders: return 6;
+    default: return 7;
+  }
+}
+constexpr GpuRange CombineProfileShaderCategories(GpuRange vertex, GpuRange pixel) {
+  return ProfileShaderCategoryPriority(vertex) <= ProfileShaderCategoryPriority(pixel)
+      ? vertex : pixel;
+}
 }  // namespace rex::graphics::gta4_native::performance
