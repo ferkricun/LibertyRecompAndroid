@@ -29,7 +29,7 @@ double Run(bool grouped,unsigned workers,size_t n){
   std::vector<Bank::Buffer*> x(n),y(n);
   std::barrier sync(int(workers+1));
   std::vector<std::thread> threads;
-  for(unsigned t=0;t<workers;++t)threads.emplace_back([&,t]{for(size_t i=0;i<iterations;++i){sync.arrive_and_wait();{Scope scope(grouped?&a:nullptr,grouped?&b:nullptr);for(size_t j=t;j<n;j+=workers){assert(x[j]->front()==uint8_t(j+i)&&y[j]->back()==uint8_t(j-i));a.ReturnScoped(x[j]);b.ReturnScoped(y[j]);}}sync.arrive_and_wait();}});
+  for(unsigned t=0;t<workers;++t)threads.emplace_back([&,t]{for(size_t i=0;i<iterations;++i){sync.arrive_and_wait();{Scope scope(grouped?&a:nullptr,grouped?&b:nullptr);for(size_t j=t;j<n;j+=workers){assert(x[j]->front()==uint8_t(j+i)&&y[j]->back()==uint8_t(j-i));if(grouped){a.ReturnScoped(x[j]);b.ReturnScoped(y[j]);}else{a.Return(x[j]);b.Return(y[j]);}}}sync.arrive_and_wait();}});
   auto start=std::chrono::steady_clock::now();
   for(size_t i=0;i<iterations;++i){std::unordered_set<Bank::Buffer*> seen;for(size_t j=0;j<n;++j){auto* p=a.TakeForOwner();auto* q=b.TakeForOwner();if(!p)p=new Bank::Buffer(4096);if(!q)q=new Bank::Buffer(3584);assert(p->size()==4096&&q->size()==3584&&seen.insert(p).second&&seen.insert(q).second);p->front()=uint8_t(j+i);q->back()=uint8_t(j-i);x[j]=p;y[j]=q;}sync.arrive_and_wait();sync.arrive_and_wait();}
   auto end=std::chrono::steady_clock::now();for(auto& t:threads)t.join();return std::chrono::duration<double,std::milli>(end-start).count();
