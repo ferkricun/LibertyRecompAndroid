@@ -197,11 +197,12 @@ struct ConstantApplyOutcome {
 class ConstantSnapshotPool {
  public:
   static std::shared_ptr<const std::vector<uint8_t>> Copy(const std::vector<uint8_t>& source,
-                                                          size_t copy_bytes = SIZE_MAX) {
+                                                          size_t copy_bytes = SIZE_MAX,
+                                                          bool batch_checkout = false) {
     copy_bytes = std::min(copy_bytes, source.size());
     std::vector<uint8_t>* buffer = nullptr;
     if (auto* bank = FindNativeConstantSnapshotBank(source.size())) {
-      buffer = bank->Take();
+      buffer = batch_checkout ? bank->TakeForOwner() : bank->Take();
     } else {
       std::lock_guard lock(mutex());
       auto& list = free_list(source.size());
@@ -264,17 +265,19 @@ class AuthoritativeConstantState {
   // stay deferred and allocate no full-size snapshot.
   // bytes: the prefix later consumers read (all of it by default).
   const std::shared_ptr<const ConstantStateVersion>& SnapshotCurrentVersion(
-      size_t bytes = SIZE_MAX) const {
+      size_t bytes = SIZE_MAX, bool batch_checkout = false) const {
     if (!current_) return current_;
     bytes = std::min(bytes, canonical_.size());
     if (!current_->materialized) {
-      current_->materialized = ConstantSnapshotPool::Copy(canonical_, bytes);
+      current_->materialized = ConstantSnapshotPool::Copy(canonical_, bytes, batch_checkout);
       current_->materialized_bytes = bytes;
       current_->parent.reset();
     } else if (current_->materialized_bytes && current_->materialized_bytes < bytes) {
       ExtendConstantPrefix(current_->materialized, current_->materialized_bytes,
                            current_->materialized_shared_prefix, canonical_, bytes,
-                           [](const auto& bank, size_t n) { return ConstantSnapshotPool::Copy(bank, n); });
+                           [batch_checkout](const auto& bank, size_t n) {
+                             return ConstantSnapshotPool::Copy(bank, n, batch_checkout);
+                           });
     }
     return current_;
   }
