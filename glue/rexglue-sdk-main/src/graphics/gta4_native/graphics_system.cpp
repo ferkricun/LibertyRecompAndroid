@@ -327,6 +327,8 @@ static uint32_t NativeConstantUploadPrefix(const Shader* shader, size_t bank_siz
 REXCVAR_DEFINE_BOOL(gta4_native_partial_constant_snapshot, true, "GTA IV/Graphics/Native Renderer",
                     "Snapshot only the part of each constant bank the draw's shaders read "
                     "(extended if a later draw of the same state reads more)");
+REXCVAR_DEFINE_BOOL(gta4_native_batch_constant_checkout, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
+                    "Reuse retired constant-bank buffers in batches on the single allocating worker");
 REXCVAR_DEFINE_BOOL(gta4_native_share_constant_prefix, false, "GTA IV/Graphics/Native Renderer",
                     "Experimental: share unchanged partial constant snapshots across versions");
 REXCVAR_DEFINE_BOOL(gta4_native_recycle_commands, true, "GTA IV/Graphics/Native Renderer",
@@ -8051,10 +8053,11 @@ Gta4NativeGraphicsSystem::ApplyShaderConstantDelta(NativeCommand& command, uint3
                                   !eager_hash && !REXCVAR_GET(gta4_validate_native_hot_caches) &&
                                   !CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeTrace) &&
                                   !CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeProbes);
+    const bool batch_checkout = REXCVAR_GET(gta4_native_batch_constant_checkout);
     const auto& vertex_constants = partial_snapshot ? state.vertex_constants.current_version()
-                                                    : state.vertex_constants.SnapshotCurrentVersion();
+                                                    : state.vertex_constants.SnapshotCurrentVersion(SIZE_MAX, batch_checkout);
     const auto& pixel_constants = partial_snapshot ? state.pixel_constants.current_version()
-                                                   : state.pixel_constants.SnapshotCurrentVersion();
+                                                   : state.pixel_constants.SnapshotCurrentVersion(SIZE_MAX, batch_checkout);
     const uint32_t vertex_booleans = state.booleans.value()[0];
     const uint32_t pixel_booleans = state.booleans.value()[1];
     const auto& shader_state = last_shader_snapshot_;
@@ -8129,6 +8132,7 @@ bool Gta4NativeGraphicsSystem::SnapshotDrawConstants(NativeCommand& command,
       command.pipeline_state ? command.pipeline_state->vertex_shader_resource : nullptr;
   const NativeShader* pixel_shader =
       command.pipeline_state ? command.pipeline_state->pixel_shader_resource : nullptr;
+  const bool batch_checkout = REXCVAR_GET(gta4_native_batch_constant_checkout);
   const auto snapshot = [&](AuthoritativeConstantState& bank,
                             const std::shared_ptr<const ConstantStateVersion>& version,
                             const NativeShader* shader, size_t bank_size) {
@@ -8140,7 +8144,7 @@ bool Gta4NativeGraphicsSystem::SnapshotDrawConstants(NativeCommand& command,
     if (bank.current_version() != version) return false;
     const size_t bytes = REXCVAR_GET(gta4_native_partial_constant_upload) && command.pipeline_state
                              ? NativeConstantUploadPrefix(shader, bank_size) : bank_size;
-    bank.SnapshotCurrentVersion(bytes);
+    bank.SnapshotCurrentVersion(bytes, batch_checkout);
     return true;
   };
   if (!snapshot(state.vertex_constants, command.shader_state->vertex_constants, vertex_shader,
