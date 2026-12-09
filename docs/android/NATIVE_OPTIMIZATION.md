@@ -4663,3 +4663,45 @@ There is no consistent mixed-workload gain; do not change the current
 default pool on that evidence. No production game-code optimization,
 FPS, temperature, NDK build or ARM64 execution is claimed in this
 capture-only follow-up.
+
+
+## Shared constant hash: guarded direct semantic span
+
+The recorder's NativeSharedConstantSemanticKeyHash serialized all fields
+into 64-bit words before calling XXH3. Most fields are 32-bit values.
+For layouts where the compiler proves that all listed semantic members
+are contiguous, standard-layout/trivially-copyable and individually
+have unique object representations, hash the actual byte span directly,
+excluding all trailing padding. Layouts with gaps or nonunique member
+representations keep the original NativeSharedKeyWords path. The hash
+is internal to the frame-generation map; exact key equality still
+decides lookup hits. No changes to allocation ownership, constant
+contents, descriptor identity, shader ABI, graphics or simulation.
+
+On the local x86-64 model of the actual key and exact hash helpers,
+16 stages use 395 bytes rather than 736; 32 stages use 587 rather than
+1120. The 1- and 15-stage layouts use the fallback due to internal
+padding. A seven-alternating-trial host microbenchmark over 1048576
+hashes of a synthetic 4096-key working set, system libxxhash:
+Clang -O3 median 61.522/34.014 ms (old/new), GCC -O3
+78.073/33.827 ms. Hash values intentionally differ; the full equality
+check remains mandatory. Not a measurement of full map lookup,
+recorder wall time, Android CPU/energy or FPS.
+
+Regression fixture blob 9ee3445c9e36666575694ea996cbf2b27c024d05
+checks every bit of the contiguous semantic span against the original
+serializer, randomizes tail padding, verifies equal-key hashes and
+map lookup, and tests the fallback for odd stage counts. The local
+fixture used the copied actual key and hash helpers rather than the
+full production header dependency graph; GCC and Clang -O3 and Clang
+ASan/UBSan (no recovery) each passed 400000 randomized checks plus
+the bit-coverage checks. Published header blob
+2a8df3909fff3553dd3bf3ddaceb3a5008a3b79d; integration blob
+6d014c656b150b73cc846283a8ce8cf3169c9430. Full NDK build and device
+validation remain pending; the layout guard automatically falls
+back if the Android ABI does not meet its conditions.
+
+No new device compilation requested for this isolated change.
+Continue auditing actual hot work before collecting a new representative
+full-density thermal baseline; do not ascribe the isolated hash
+benchmark improvement to game FPS.
