@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -27,9 +28,11 @@ class NativeCapturePayloadPool {
     if (!lock.owns_lock()) return {};
     auto& bucket = bins_[bin];
     // Actual capacities need not be powers of two. Never take an undersized
-    // allocation: the caller would have to allocate again to fill it.
+    // allocation: the caller would have to allocate again to fill it. Limit
+    // slack on live resources to 25% and 16 KiB (whichever is smaller).
     for (size_t i = bucket.count; i != 0; --i) {
-      if (bucket.slots[i - 1].capacity() < size) continue;
+      const size_t capacity = bucket.slots[i - 1].capacity();
+      if (capacity < size || capacity - size > std::min(size / 4, size_t{16384})) continue;
       Buffer result;
       result.swap(bucket.slots[i - 1]);
       --bucket.count;
