@@ -2042,14 +2042,6 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   uint64_t zero_dof_skips_=0,postfx_direct_writes_=0;
   std::shared_ptr<const NativePipelineState> last_pipeline_snapshot_;
   std::shared_ptr<const NativeShaderState> last_shader_snapshot_;
-  // Render worker: the last prefix hashed per bank (vertex, pixel), reused
-  // while consecutive draws upload the same version.
-  struct ConstantUploadHashMemo {
-    std::shared_ptr<const ConstantStateVersion> version;
-    uint32_t bytes = 0;
-    uint64_t hash = 0;
-  };
-  std::array<ConstantUploadHashMemo, 2> constant_upload_hash_memo_{};
   std::shared_ptr<const NativePipelineState> SnapshotPipeline(const NativeCommand&, bool);
   NativeOwnedCommands<NativeCommand> current_frame_;
   struct CapacityPointerHash {
@@ -2728,8 +2720,8 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   void InitializeWorkerConstantRing();
   void DestroyWorkerConstantRing();
   void AdvanceWorkerConstantRing();
-  void WriteWorkerRingConstants(NativeCommand& command, const NativeShader* vertex_shader,
-                                const NativeShader* pixel_shader);
+  void WriteWorkerRingConstants(NativeCommand& command, uint32_t vertex_bytes,
+                                uint32_t pixel_bytes);
   VkPipelineLayout ubo_bound_layout_ = VK_NULL_HANDLE;
   VkDescriptorSet ubo_bound_set_ = VK_NULL_HANDLE;
   VkCommandBuffer ubo_bound_command_buffer_ = VK_NULL_HANDLE;
