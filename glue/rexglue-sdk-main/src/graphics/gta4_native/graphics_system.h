@@ -519,9 +519,15 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
 #if defined(__ANDROID__)
       // Full shader-bank captures exceed the per-command retention limit.
       // Share only exact-size empty allocations once this command retires.
-      auto& bank_pool = ConstantCapturePayloadPool();
-      bank_pool.Return(shader_constant_delta.vertex_constants.payload);
-      bank_pool.Return(shader_constant_delta.pixel_constants.payload);
+      using BankPool = NativeConstantCapturePayloadPool;
+      auto& vertex_capture = shader_constant_delta.vertex_constants.payload;
+      auto& pixel_capture = shader_constant_delta.pixel_constants.payload;
+      if (BankPool::IsBankSize(vertex_capture.capacity()) ||
+          BankPool::IsBankSize(pixel_capture.capacity())) {
+        auto& bank_pool = ConstantCapturePayloadPool();
+        bank_pool.Return(vertex_capture);
+        bank_pool.Return(pixel_capture);
+      }
 #endif
       auto vertex_ranges = keep(shader_constant_delta.vertex_constants.ranges);
       auto vertex_payload = keep(shader_constant_delta.vertex_constants.payload);
