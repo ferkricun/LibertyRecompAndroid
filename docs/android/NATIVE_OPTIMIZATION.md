@@ -3811,3 +3811,83 @@ implemented; the generated translation unit was unavailable via the
 remote source path. The larger command-lifetime redesign, full
 constant-ring synchronization review and resource-capture redesign
 remain open. Preserve full population and original resource validation.
+
+
+## Dense-city follow-up: indexed snapshot classes and batched retirement
+
+The latest supplied dense-city profile (247ca785) identified the snapshot
+allocator and command retirement among the recurring CPU costs; the profile
+predates the compact memo and sparse indexed descriptor changes.
+
+**Indexed size classes:** the default mutex-based snapshot allocator now
+indexes rounded sizes up to 4096 bytes using a 256-byte class table.
+Larger requests retain exact size lookup. Only the original single
+allocating owner creates classes and grows 64-chunk slabs. Slab growth
+and fallback heap frees no longer hold the return-list mutex. Add a
+size overflow guard; preserve alignment and the eight-class limit.
+The alternative experimental atomic and sharded allocators remain
+unchanged.
+
+**Scoped returns:** the Android command-retirement thread accumulates up
+to 64 eligible storage returns per pool before publishing under one
+lock. The scope explicitly names the renderer snapshot pool and
+ConstantVersionResource; other resources still use their original path.
+Flush on capacity and at scope exit, before retirement reacquires its
+queue lock. Destructors, shared_ptr reference counts, Vulkan resource
+ownership, and the actual command retirement order are unchanged.
+Only the visibility of free allocator storage is delayed. A partially
+filled bucket can temporarily retain up to 63 chunks per pool; slab
+growth and high-water memory can consequently increase. This is not
+a bound on total retained memory. No extra heap allocation for the
+batch itself. The named resources must outlive the retirement thread
+and its drain; the renderer pool is declared before the retirer and
+the constant resource has static lifetime. Atomic and sharded variants
+use no-op scopes. Desktop continues to use direct returns.
+Android A/B switch: LIBERTY_ANDROID_BATCH_SNAPSHOT_RETURNS=OFF at
+native build time (default ON). This disables return batching, not
+the indexed default allocator.
+
+Exact header git blob d4c7f168865f8ad114a94189eec7d0f63389db92.
+Standalone GCC -O3 and Clang ASan/UBSan tests with recovery disabled:
+600000 byte-checked cross-thread transfers per run (1, 2, 4 retirement
+threads), 30000 unique simultaneously-live allocations, zero-size,
+over-aligned and fallback allocations, and nested scopes across three
+pools with duplicate-live-address checks. Fixture blob
+8a836d51fdd43ae184d7eeb9a742fe0bf044cf76. The earlier indexed-only
+fixture also passed the equivalent transfer and live-allocation checks
+before batching was integrated.
+
+GCC -O3 isolated two-thread barrier benchmark, five alternating trials,
+median elapsed time for 2097152 storage returns (two pools per iteration):
+| Batch size per pool | Direct (ms) | Scoped (ms) |
+| ---: | ---: | ---: |
+| 16 | 366.20 | 176.50 |
+| 64 | 339.62 | 276.75 |
+| 256 | 144.47 | 93.23 |
+| 1024 | 111.14 | 40.81 |
+
+These are host measurements of synthetic allocate/return cycles using
+64- and 128-byte requests, including barrier scheduling, not game CPU
+or GPU timing. The benchmark compares direct and scoped returns on
+the same indexed allocator, not the original pre-index allocator.
+No full Android compile or on-device correctness/performance proof.
+The integration in NativeCommandRetirer and the Android initialization
+was source-reviewed; do not treat the standalone tests as a full
+renderer regression.
+
+```sh
+root=glue/rexglue-sdk-main
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread -I "$root/src/graphics/gta4_native" \
+  "$root/tests/regression/native_snapshot_batch_test.cpp" -o /tmp/snapshot-batch
+/tmp/snapshot-batch
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread -I "$root/src/graphics/gta4_native" \
+  "$root/tests/regression/native_snapshot_return_bench.cpp" -o /tmp/snapshot-return-bench
+/tmp/snapshot-return-bench
+```
+
+No graphics quality, population or audio changes. Further changes to
+constant-ring synchronization, native guest math, and capture buffer
+ownership require separate validation. A representative new dense-city
+device capture is recommended before making more intrusive ownership
+changes; compare worker, recorder, retirement CPU, cadence percentiles,
+memory high-water and thermals against the supplied baseline.
