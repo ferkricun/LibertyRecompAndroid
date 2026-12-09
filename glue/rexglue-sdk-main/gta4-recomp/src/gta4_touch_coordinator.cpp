@@ -721,6 +721,28 @@ std::optional<gta4::touch::MapPointProjection> ReadNativeMapPinProjection(uint8_
       float(double(LoadFloat(base,kMapViewportParameters+16))*extent_x),
       float(double(LoadFloat(base,kMapViewportParameters+20))*extent_y));
 }
+// The Android map's displayed horizontal orientation differs from the
+// native point projection (also observed by the tile/pan path). Keep the
+// verified native projection intact and convert at the display boundary.
+bool MapPinOutputMirrored(const gta4::touch::MapPointProjection& projection) noexcept {
+#if defined(__ANDROID__) && !defined(GTA4_TOUCH_LEGACY_HOST)
+  const auto left=projection.WorldAt({0.4,0.5});
+  const auto right=projection.WorldAt({0.6,0.5});
+  return left && right && right->x<left->x;
+#else
+  (void)projection;
+  return false;
+#endif
+}
+
+// Reflection is its own inverse. Share the conversion between input,
+// icon hit tests and modeled display-space diagnostics.
+gta4::touch::MapCoordinate MapPinDisplayPoint(gta4::touch::MapCoordinate point,
+                                              bool mirrored) noexcept {
+  if (mirrored) point.x=1.0-point.x;
+  return point;
+}
+
 bool SameMapPinView(const MapPinViewSnapshot& view, uint64_t epoch, uint64_t revision,
                     gta4::touch::MapCoordinate camera, float zoom) noexcept {
   return view.valid && view.revision==revision && view.epoch<=epoch && epoch-view.epoch<=8 &&
@@ -748,6 +770,7 @@ std::optional<uint32_t> FindMapBlip(uint8_t* base, uint64_t epoch,
   const uint32_t waypoint=LoadU32(base,kMapWaypointHandle);
   const uint32_t player=LoadU32(base,kMapPlayerBlipHandle);
   double nearest=gta4::touch::kMapPinSnapRadius;
+  const bool mirrored=MapPinOutputMirrored(projection);
   std::optional<uint32_t> result;
   for (uint32_t index=0;index<kMapBlipCapacity;++index) {
     const auto& b=g_map_blips[index];
@@ -766,11 +789,13 @@ std::optional<uint32_t> FindMapBlip(uint8_t* base, uint64_t epoch,
     // icon is not the actual world point at this screen coordinate.
     const auto raw=projection.WithOutputLayout(1,1,0,0);
     if (!raw.MatchesNativeSample({b.world,b.native_screen})) continue;
-    const auto screen=projection.ScreenAt(b.world);
-    if (!screen || screen->x<0 || screen->x>1 ||
-        screen->y<gta4::touch::kPauseHeaderHeight ||
-        screen->y>gta4::touch::kMapCanvasBottom) continue;
-    const double distance=gta4::touch::MapPinDistance(tap,*screen,g_replay.tap_aspect);
+    const auto native_screen=projection.ScreenAt(b.world);
+    if (!native_screen) continue;
+    const auto screen=MapPinDisplayPoint(*native_screen,mirrored);
+    if (screen.x<0 || screen.x>1 ||
+        screen.y<gta4::touch::kPauseHeaderHeight ||
+        screen.y>gta4::touch::kMapCanvasBottom) continue;
+    const double distance=gta4::touch::MapPinDistance(tap,screen,g_replay.tap_aspect);
     if (distance<nearest) { nearest=distance; result=index; }
   }
   return result;
@@ -809,15 +834,17 @@ void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
     const auto delta = snapshot.projection.AlignDisplayedMap().Delta(g_replay.screen_delta);
     if (gta4::touch::BoundedMapWorld(delta)) g_replay.direct_delta = delta;
   } else if (g_replay.screen_tap && bounds) {
-    // The point icon is rendered from the native camera and its actual UI
-    // layout, not the tile-derived, direction-adjusted pan transform.
+    // Invert the verified point-camera projection, accounting for the
+    // displayed orientation independently of the camera-pan path.
     const gta4::touch::MapCoordinate camera{LoadFloat(base,kMapCameraPosition),
                                            LoadFloat(base,kMapCameraPosition+4)};
     const float native_zoom=LoadFloat(base,kMapCameraPosition+8);
     const bool current=SameMapPinView(pin_view,epoch,
         g_replay.frontend_scope.presentation_revision,camera,native_zoom) &&
         std::isfinite(zoom) && std::abs(native_zoom-zoom)<=std::max(0.01f,zoom*0.00001f);
-    auto point=current ? pin_view.projection.WorldAt(*g_replay.screen_tap) : std::nullopt;
+    const bool mirrored=current && MapPinOutputMirrored(pin_view.projection);
+    const auto native_tap=MapPinDisplayPoint(*g_replay.screen_tap,mirrored);
+    auto point=current ? pin_view.projection.WorldAt(native_tap) : std::nullopt;
     if (point && bounds->Contains(*point)) {
       if (REXCVAR_GET(gta4_touch_map_pin_snap_icons)) {
         std::lock_guard lock(g_map_projection_mutex);
@@ -832,13 +859,16 @@ void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
     }
     if (REXCVAR_GET(gta4_touch_trace)) {
       const auto roundtrip=point ? pin_view.projection.ScreenAt(*point) : std::nullopt;
-      REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-native touch={},{} world={},{} predicted={},{} current={} snapped={} matrix-epoch={} native-zoom={} ui={},{},{},{}",
+      const auto modeled=roundtrip ? MapPinDisplayPoint(*roundtrip,mirrored) :
+                                    gta4::touch::MapCoordinate{};
+      REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-native touch={},{} world={},{} predicted={},{} current={} snapped={} matrix-epoch={} native-zoom={} ui={},{},{},{} reflected-x={} projection-input={},{}",
                   epoch,g_replay.screen_tap->x,g_replay.screen_tap->y,
                   point?point->x:0,point?point->y:0,
-                  roundtrip?roundtrip->x:0,roundtrip?roundtrip->y:0,
+                  modeled.x,modeled.y,
                   current,bool(g_replay.snapped_blip),pin_view.epoch,native_zoom,
                   pin_view.projection.scale_x,pin_view.projection.scale_y,
-                  pin_view.projection.offset_x,pin_view.projection.offset_y);
+                  pin_view.projection.offset_x,pin_view.projection.offset_y,
+                   mirrored,native_tap.x,native_tap.y);
     }
   }
   if (g_replay.direct_delta) {
@@ -1684,7 +1714,7 @@ extern "C" void sub_8233B330(PPCContext& context, uint8_t* base) {
       g_map_drawn_pin_projection=*view;
       const auto t=layout.transform;
       g_map_drawn_pin_projection.projection=
-          g_map_native_pin_projection.projection.WithOutputLayout(t.sx,t.sy,t.ox,t.oy);
+          view->projection.WithOutputLayout(t.sx,t.sy,t.ox,t.oy);
       g_map_drawn_pin_projection.epoch=epoch;
     } else {
       g_map_drawn_pin_projection.valid=false;
@@ -1718,6 +1748,8 @@ extern "C" void sub_82336CE8(PPCContext& context, uint8_t* base) {
           const gta4::touch::MapCoordinate raw{LoadFloat(base,object+16),LoadFloat(base,object+20)};
           const auto layout=gta4::aspect::CurrentUi(base);
           const auto mapped=layout.transform.Map(gta4::aspect::Point{raw.x,raw.y});
+           const bool mirrored=trace.view.valid && MapPinOutputMirrored(trace.view.projection);
+           const auto modeled=MapPinDisplayPoint({mapped.x,mapped.y},mirrored);
           const bool same=trace.view.valid && drawn.valid && layout.active &&
               trace.view.revision==drawn.revision && trace.view.zoom==drawn.zoom &&
               trace.view.camera.x==drawn.camera.x && trace.view.camera.y==drawn.camera.y &&
@@ -1728,10 +1760,12 @@ extern "C" void sub_82336CE8(PPCContext& context, uint8_t* base) {
               trace.view.projection.scale_y==drawn.projection.scale_y &&
               trace.view.projection.offset_x==drawn.projection.offset_x &&
               trace.view.projection.offset_y==drawn.projection.offset_y;
-          REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-sprite handle={:08X} native={},{} anchor={},{} touch={},{} error-px={},{} same-view={}",
+          // This sprite argument precedes final GPU presentation: report a
+           // modeled display-space residual, not a measured pixel.
+           REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-sprite handle={:08X} native={},{} ui-anchor={},{} modeled-anchor={},{} touch={},{} model-error-px={},{} same-view={} reflected-x={}",
                       g_poll_epoch.load(std::memory_order_acquire),handle,raw.x,raw.y,
-                      mapped.x,mapped.y,trace.touch.x,trace.touch.y,
-                      (mapped.x-trace.touch.x)*trace.width,(mapped.y-trace.touch.y)*trace.height,same);
+                      mapped.x,mapped.y,modeled.x,modeled.y,trace.touch.x,trace.touch.y,
+                      (modeled.x-trace.touch.x)*trace.width,(modeled.y-trace.touch.y)*trace.height,same,mirrored);
         }
       }
     }
