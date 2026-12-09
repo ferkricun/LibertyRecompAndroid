@@ -4163,3 +4163,40 @@ should include the accumulated capture recycling, constant-bank return
 batching, per-version prefix hashes, camera boost and these lock changes.
 Preserve the full-density settings. No change to population, quality,
 audio or map behavior in this follow-up.
+
+
+## Follow-up: replacement publication and texture payload retirement
+
+Commits 7c1ced9747c12c1ab81ac64e5399fb08f82e8e55 and
+7b724623d6864514accd94e8a158af59f4c6abd3 extend the previous lock
+shortening to buffer capture replacement, guest texture capture replacement
+and resolve texture publication. Move the superseded registry owner into
+a local declared before the lock, and publish the new resource at the
+already-found iterator. The old owner is released after the registry
+mutex is released. Keep generation assignment, dirty flags, lifecycle
+events and superseded-generation registration under the original mutex.
+An unchanged buffer capture copies its matching strong owner before
+unlocking and returns the temporary payload to its recycling pool only
+after unlock. The full hash and byte comparison remain intact.
+
+Texture eviction also transfers CPU resource owners out of the map into
+fixed batches of up to 64 before releasing them, in order, outside the
+texture registry mutex. Each candidate still requires its matching
+generation and a CPU-produced resource. Normal eviction was already
+bounded to 64 images; allocation recovery can span multiple batches and
+reacquires the lock between batches. No additional heap allocation for
+the owner list. Temporarily retaining removed owners until the end of
+a batch delays their possible deallocation, but not registry removal or
+epoch publication. The producer-side texture cache now rechecks the
+registry epoch after weak ownership acquisition, as in buffer capture.
+
+Source-reviewed published diffs. A local synthetic C++ ownership fixture
+ran 1000 iterations with GCC -O3 and Clang ASan/UBSan, covering replacement,
+generation mismatch, GPU exclusion, duplicate candidates, external
+ownership, multiple batches and destruction outside the tracked mutex.
+It is not a compiled production renderer test or a concurrent latency
+benchmark. No measured FPS or lock-duration improvement is claimed.
+Full NDK build, controls and Vulkan validation remain necessary. The
+538cf552 capture predates this entire accumulated series; obtain another
+full-density device profile before riskier changes to ownership,
+synchronization or streaming. No population, quality or audio reduction.
