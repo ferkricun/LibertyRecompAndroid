@@ -39,6 +39,10 @@ REXCVAR_DEFINE_BOOL(gta4_native_input_trace, false, "GTA IV/Input",
                     "Trace native keyboard/mouse poll epochs and action injection");
 REXCVAR_DEFINE_BOOL(gta4_mouse_aim_toggle, false, "GTA IV/Input",
                     "Toggle firearm mouse aiming with RMB instead of holding it");
+REXCVAR_DEFINE_BOOL(gta4_touch_direct_camera_boost, true, "GTA IV/Input",
+                    "Apply touch swipe displacement beyond the native stick limit on Android");
+REXCVAR_DEFINE_DOUBLE(gta4_touch_direct_camera_scale, 3.0, "GTA IV/Input",
+                      "Scale additional direct touch-camera displacement").range(0.1, 8.0);
 REXCVAR_DEFINE_BOOL(gta4_motion_aim, false, "GTA IV/Motion Sensor",
                     "Enable gyroscope fine aiming when aiming on foot");
 REXCVAR_DEFINE_DOUBLE(gta4_motion_aim_full_scale, 2.0, "GTA IV/Motion Sensor/Tuning",
