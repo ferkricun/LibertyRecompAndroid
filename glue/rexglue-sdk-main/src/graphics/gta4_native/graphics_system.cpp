@@ -19744,6 +19744,12 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
       use_cached_layout_variant ? cached_descriptor_set_layouts_[0]
                                 : descriptor_set_layouts_[kNativeMergedTextureSet]};
   const NativeDescriptorBackend descriptor_backend_at_entry = native_descriptor_backend_;
+  // Null images and sampler are renderer-owned and stable for this invocation.
+  // The paged path initializes the whole key once, then realizes only used stages.
+  const auto paged_null_descriptor_key =
+      MakeNativeNullDrawDescriptorKey<kShaderTextureCount, NativeDrawDescriptorKey>(
+          null_texture_2d_.view, null_texture_2d_array_.view, null_texture_3d_.view,
+          null_texture_cube_.view, null_sampler_);
   std::vector<std::pair<NativeCommand*, NativeDrawDescriptorKey>> cached_draws;
   std::vector<NativeCommand*> indexed_draw_commands;
   if (native_descriptor_backend_ == NativeDescriptorBackend::kIndexed) {
@@ -19821,7 +19827,10 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
 
     // The eventual key only consumes image views, samplers and lifetimes.
     // Vulkan image layouts are supplied later when descriptor writes are built.
-    NativeDrawDescriptorKey descriptor_key{};
+    const bool paged_draw = native_descriptor_backend_ == NativeDescriptorBackend::kIndexed &&
+                            native_descriptor_paging_;
+    NativeDrawDescriptorKey descriptor_key = paged_draw ? paged_null_descriptor_key
+                                                        : NativeDrawDescriptorKey{};
     command.descriptor_page = UINT32_MAX;
     command.image_descriptor_epoch = 0;
     command.sampler_descriptor_epoch = 0;
@@ -19850,24 +19859,25 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
     command.guest_null_texture_mask = 0;
     command.failed_texture_mask = 0;
     command.bindings_prepared = false;
-    for (uint32_t stage = 0; stage < kShaderTextureCount; ++stage) {
-      SetNativeNullDrawDescriptorStage(descriptor_key, stage, null_texture_2d_.view,
-          null_texture_2d_array_.view, null_texture_3d_.view, null_texture_cube_.view,
-          null_sampler_);
-      if (native_descriptor_backend_ == NativeDescriptorBackend::kIndexed && native_descriptor_paging_) {
-        command.texture_descriptor_indices[stage] = 0;
-        command.sampler_descriptor_indices[stage] = 0;
-      } else if (native_descriptor_backend_ == NativeDescriptorBackend::kIndexed) {
-        if (!native_stable_image_descriptor_table_ || !native_stable_sampler_descriptor_table_ ||
-            !native_stable_image_descriptor_table_->IsLive(native_null_image_descriptor_) ||
-            !native_stable_sampler_descriptor_table_->IsLive(native_null_sampler_descriptor_)) {
-          return false;
+    for (uint32_t pending = NativeDrawDescriptorStageMask<kShaderTextureCount>(
+             command.used_texture_mask, paged_draw); pending; pending &= pending - 1) {
+      const uint32_t stage = uint32_t(std::countr_zero(pending));
+      if (!paged_draw) {
+        SetNativeNullDrawDescriptorStage(descriptor_key, stage, null_texture_2d_.view,
+            null_texture_2d_array_.view, null_texture_3d_.view, null_texture_cube_.view,
+            null_sampler_);
+        if (native_descriptor_backend_ == NativeDescriptorBackend::kIndexed) {
+          if (!native_stable_image_descriptor_table_ || !native_stable_sampler_descriptor_table_ ||
+              !native_stable_image_descriptor_table_->IsLive(native_null_image_descriptor_) ||
+              !native_stable_sampler_descriptor_table_->IsLive(native_null_sampler_descriptor_)) {
+            return false;
+          }
+          command.texture_descriptor_indices[stage] = native_null_image_descriptor_.index;
+          command.sampler_descriptor_indices[stage] = native_null_sampler_descriptor_.index;
+        } else {
+          command.texture_descriptor_indices[stage] = stage;
+          command.sampler_descriptor_indices[stage] = stage;
         }
-        command.texture_descriptor_indices[stage] = native_null_image_descriptor_.index;
-        command.sampler_descriptor_indices[stage] = native_null_sampler_descriptor_.index;
-      } else {
-        command.texture_descriptor_indices[stage] = stage;
-        command.sampler_descriptor_indices[stage] = stage;
       }
 
       const uint32_t stage_bit = 1u << stage;
