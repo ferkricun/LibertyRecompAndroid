@@ -3601,3 +3601,73 @@ differential fixture passed. Seven alternating synthetic host trials of
 32,768 blocks: median GCC 16.281 -> 15.122 ms; Clang 21.585 -> 15.419 ms.
 These timings are for the isolated scan, not measured Android frame or
 callback improvements. Stock population and graphics settings unchanged.
+
+
+## Full-density follow-up: surface extent and shader classification memoization
+
+The dense-city 59.8 s CPU capture (255484 samples) reports GtaRecorder
+1064 self samples in GetOrCreateSurfaceImage, 480 in ProfileShaderCategory,
+383 in ClassifyTranslucentDiagnosticShader and 1527 in memchr (not all
+attributable to shader classification). GtaWorker has 1755 self samples
+in NativeSnapshotResource::do_allocate and 2590 in memmove. CPU samples
+do not establish critical-path or GPU time. SurfaceFlinger did not return
+reliable advancing timestamps; the device began at severe thermal status.
+The input APK predates these changes.
+
+Cache the copied physical extent of the registered virtual surface in a
+64-entry recorder-owned value memo, keyed by handle and logical dimensions
+and the published registry revision. A hit avoids the mutex and map lookup;
+a miss reads the extent and revision under the existing mutex. Registration
+creation/replacement involving a surface, surface erase, and device reset
+publish a new revision under that mutex. Texture-only registrations and
+erases, and guest-write/host-write ownership changes, cannot change this
+geometry. No resource pointers, image lifetimes, sample counts, reflection
+registrations, formats, or allocation policy are cached or changed.
+A concurrent reader can linearize before a mutation's revision publication.
+Android default ON; --gta4_native_surface_extent_cache=false restores the
+locked path. The existing recorder/idle-worker serialization is required.
+
+Compute the original shader-family classifications once at shader registration.
+The fallback classifier is an ordered OR of independent vertex and pixel
+predicates, so the higher-priority of the two separately classified stages
+produces exactly the original result (not the minimum enum ordinal).
+Keep the existing pipeline-snapshot memo hits; misses now read the shader
+metadata rather than scanning filenames. Store the existing translucent
+classification's GPU range too. This does not select shaders or change
+render passes, culling, population, audio, or image quality.
+
+Standalone host tests:
+- exact published extent cache/test headers (verified git blob hashes):
+  GCC, Clang -O3 and Clang ASan/UBSan, 1M randomized registry operations
+  with two comparisons each and 100000 concurrent producer mutations.
+- exact published shader classifier/test bodies (verified git blob hashes),
+  host fixture with the GpuRange enumeration reproduced from the production
+  header: 105625 exhaustive and 1M randomized pair comparisons; GCC and
+  Clang -O3 and Clang ASan/UBSan passed. The full production include graph
+  and actual shader registration path were source-reviewed, not built here.
+
+Five alternating isolated host trials, medians in milliseconds:
+| Workload | GCC old/new | Clang old/new |
+| --- | ---: | ---: |
+| 2M stable extent lookups, 16 surfaces | 40.160 / 5.041 | 45.784 / 3.882 |
+| 1M shader classification pairs | 194.012 / 1.936 | 220.274 / 20.022 |
+
+The extent benchmark measures mutex/map lookup versus value memo, not
+surface creation or rendering. The shader benchmark measures a cache miss
+versus string scanning, not the already-cheap pipeline memo hit. No claim of
+Android speedup, end-to-end equivalence, or GPU frame-time improvement.
+The full Android build and device validation remain pending. The profiled
+guest functions in gta4_recomp.73.cpp have substantial scalar/vector math;
+their subsystem and all side effects are not sufficiently established to
+replace them safely. No native audio change.
+
+```sh
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_surface_extent_cache_test.cpp \
+  -o /tmp/native-surface-extent && /tmp/native-surface-extent
+c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+  -I glue/rexglue-sdk-main/src/graphics/gta4_native \
+  glue/rexglue-sdk-main/tests/regression/native_profile_shader_category_memo_test.cpp \
+  -o /tmp/native-shader-category-memo && /tmp/native-shader-category-memo
+```
