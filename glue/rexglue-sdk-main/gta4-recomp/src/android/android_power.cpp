@@ -303,6 +303,12 @@ void PowerLoop() {
       reported_sum_ms = 0.0;
       reported = 0;
     }
+    // No active hint session needs frame-rate polling. Keep a bounded
+    // response to configuration changes and the existing rank/sample deadlines.
+    if (!session) {
+      next_tick = std::min({Clock::now() + std::chrono::milliseconds(250),
+                            next_rank, next_thermal, next_log});
+    }
   }
 }
 
