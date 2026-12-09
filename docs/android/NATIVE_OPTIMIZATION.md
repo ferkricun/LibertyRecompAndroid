@@ -4598,3 +4598,68 @@ use baseline, single-vector NEON, grouped NEON, changing only
 the mixer selection. Independently evaluate the existing ADPF
 thermal gate. Do not change density, graphics, sample rate,
 audio effects, device thermal protections or clock limits.
+
+
+## Dec 9 sustained capture: cadence coverage and optional thread CPU accounting
+
+The current grouped NEON mixer, ADPF thermal gate, shorter renderer spin,
+and index-binding experiments are still unvalidated on device. Do not
+activate them together or infer an improvement from the host tests.
+The baseline capture now retains both ramped-mix flag variants and the
+filter flag, device epoch bounds, first/last retained frame log epochs,
+and 60-second guest-clock cadence windows with observed-interval coverage,
+missing frame-number counts and invalid adjacent intervals. Guest windows
+are anchored to the first retained guest frame, not to capture start;
+log rotation can remove earlier frames. Entirely missing windows are
+not inferred. A long interval is assigned to its starting window, so
+coverage at boundaries is conservative. Do not treat SurfaceFlinger
+presentation rate as distinct game frame rate. With --no-surface the
+initial SurfaceFlinger listing is also skipped.
+
+Optional --thread-cpu samples /proc/PID/task/TID/stat at the two capture
+endpoints and each enabled thermal sample, via one run-as shell walk
+using read/printf builtins rather than spawning a process for every task.
+Process starttime is checked before and after each walk, and deltas
+match TID plus thread starttime. Missing, newly created, reused and
+backwards counters are reported rather than filled with zero. CPU time
+uses actual CLK_TCK when available; rankings reflect matched live
+threads only, not wall time, energy or GPU work. Sampling is OFF by
+default and adds ADB overhead when enabled. Use the same capture
+options in both A/B legs. Check the device logs for effective flags,
+not only the requested args.txt entries.
+
+Actual new metrics module and unittest blobs:
+8f0668f5cc7d14beb3bb1ef8f6e08d013045e2cd and
+6f2d3f87ccd53c44d65b9336edd8bc2a065a1708. All five unittest cases
+passed locally (steady cadence, missing/partial logs, boundary
+intervals, comm parsing, identity/reuse/delta guards). The exact shell
+walk also worked on a real Linux /proc with live threads. Android
+run-as access, sampler overhead and the full capture integration
+remain unverified. Run on the host with:
+
+    python3 -m unittest discover -s os/android/scripts -p test_native_baseline_metrics.py -v
+
+Example diagnostic session, with the existing engine timeline enabled:
+
+    python3 os/android/scripts/native_baseline.py --scene dense-thermal \
+      --seconds 600 --thermal-interval 15 --thread-cpu \
+      --out out/thermal-dense-thread-cpu
+
+For the next test, compile the accumulated game changes once, then
+measure a full-density baseline and separately compare ADPF thermal
+gate, renderer spin 64 vs 512, and SIMDe vs single-vector vs grouped
+NEON. Use a matched route, similar initial temperature, battery/charge
+state and graphics, without simpleperf during the long capture.
+Do not change density, sample rate, graphics or device thermal limits.
+
+A candidate atomic nonempty hint for the buffer capture recycler was
+benchmarked locally and rejected. It skipped the bin try-lock when the
+hint indicated empty, updated the hint only on zero/nonzero transitions,
+and retained all ownership checks under the original lock. Synthetic
+x86-64 Clang seven-trial medians: 400000 empty probes 11.000/3.300 ms;
+four threads contending on one bin, 280000 transfers, 20.400/23.547 ms.
+GCC empty probes 8.576/0.932 ms; mixed concurrent bins 22.752/25.574 ms.
+There is no consistent mixed-workload gain; do not change the current
+default pool on that evidence. No production game-code optimization,
+FPS, temperature, NDK build or ARM64 execution is claimed in this
+capture-only follow-up.
