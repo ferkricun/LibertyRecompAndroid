@@ -34,6 +34,21 @@ void Bounds(){
   Buffer oversized(8192);pool.Return(oversized);assert(pool.Take(4500).capacity()==0);assert(pool.Take(8192).capacity()>=8192);
   Buffer large(262144);pool.Return(large);assert(pool.Take(220000).capacity()==0);assert(pool.Take(250000).capacity()>=250000);
 }
+void BoundaryBestFit(){
+  for(size_t n=4096;n<262144;n*=2){
+    NativeCapturePayloadPool p;
+    Buffer b(n+1); const auto cap=b.capacity(); p.Return(b); assert(!b.capacity());
+    auto r=p.Take(n); assert(r.empty() && r.capacity()==cap);
+  }
+  NativeCapturePayloadPool p;
+  Buffer a(6500), b(7000), c(6800); auto cap=a.capacity();
+  p.Return(a);p.Return(b);p.Return(c);
+  auto x=p.Take(6300); assert(x.capacity()==cap);
+  NativeCapturePayloadPool q;
+  Buffer big(262144); q.Return(big);
+  assert(q.Take(245759).capacity()==0);
+  assert(q.Take(245760).capacity()==262144);
+}
 void Concurrent(){
   NativeCapturePayloadPool pool;std::mutex m;std::condition_variable cv;
   std::deque<std::pair<Buffer,uint8_t>> q;bool done=false;
@@ -43,4 +58,4 @@ void Concurrent(){
   for(size_t i=0;i<40000;++i){size_t n=4096+(rng()%32768);uint8_t v=uint8_t(i);std::fill_n(src.begin(),n,v);auto b=pool.Take(n);assert(b.empty());b.assign(src.begin(),src.begin()+n);{std::lock_guard l(m);q.emplace_back(std::move(b),v);}cv.notify_one();}
   {std::lock_guard l(m);done=true;}cv.notify_all();for(auto& t:threads)t.join();
 }
-int main(){Bounds();Concurrent();std::puts("capacity bounds and 40000 concurrent payload transfers passed");}
+int main(){Bounds();BoundaryBestFit();Concurrent();std::puts("capacity bounds and 40000 concurrent payload transfers passed");}
