@@ -8765,8 +8765,12 @@ void Gta4NativeGraphicsSystem::RegisterShader(const RegisterShaderCommand& comma
         ? 0 : XXH3_64bits(stock_late_spirv.data(), stock_late_spirv_size);
     resource->filename.assign(cache_entry->filename,
                               ::strnlen(cache_entry->filename, sizeof(cache_entry->filename)));
+    const auto translucent_category = ClassifyTranslucentDiagnosticShader(resource->filename);
     resource->water_surface = command.stage == ShaderStage::kPixel &&
-                              ClassifyTranslucentDiagnosticShader(resource->filename) == "water-surface";
+                              translucent_category == "water-surface";
+    resource->profile_translucent_range = PerformanceRangeForTranslucentCategory(translucent_category);
+    resource->profile_vertex_category = performance::ProfileShaderCategory(resource->filename, {});
+    resource->profile_pixel_category = performance::ProfileShaderCategory({}, resource->filename);
     if (gpu_labels::Enabled()) {
       gpu_labels::NameShader(vulkan_device, stock_early_module,
           fmt::format("GTA4/{}/{:016X}/early", resource->filename, resource->hash));
@@ -30921,8 +30925,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
     if (command.pipeline_state && command.pipeline_state->pixel_shader_resource) {
       uint16_t& memo = command.pipeline_state->translucent_range_memo;
       if (memo == 0xFFFF) {
-        memo = uint16_t(PerformanceRangeForTranslucentCategory(ClassifyTranslucentDiagnosticShader(
-            command.pipeline_state->pixel_shader_resource->filename)));
+        memo = uint16_t(command.pipeline_state->pixel_shader_resource->profile_translucent_range);
       }
       const auto translucent = performance::GpuRange(memo);
       if (translucent != performance::GpuRange::kCount) {
@@ -30943,9 +30946,9 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       if (memo == 0xFFFF) {
         const auto* vs = command.pipeline_state->vertex_shader_resource;
         const auto* ps = command.pipeline_state->pixel_shader_resource;
-        memo = uint16_t(performance::ProfileShaderCategory(
-            vs ? std::string_view(vs->filename) : std::string_view{},
-            ps ? std::string_view(ps->filename) : std::string_view{}));
+        memo = uint16_t(performance::CombineProfileShaderCategories(
+            vs ? vs->profile_vertex_category : performance::GpuRange::kUnattributed,
+            ps ? ps->profile_pixel_category : performance::GpuRange::kUnattributed));
       }
       return performance::GpuRange(memo);
     }
