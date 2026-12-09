@@ -36,8 +36,10 @@ REXCVAR_DEFINE_BOOL(gta4_touch_trace, false, "GTA IV/Input/Touch",
                     "Trace joined touch pointer, layout, and retail action transactions");
 REXCVAR_DEFINE_DOUBLE(gta4_touch_map_pin_offset_x, gta4::touch::kDefaultMapPinOffsetX, "GTA IV/Input/Touch",
                      "Legacy map pin offset (ignored by native point projection)");
-REXCVAR_DEFINE_BOOL(gta4_touch_map_pin_snap_icons, false, "GTA IV/Input/Touch",
-                    "Opt in to snapping map taps to selectable nearby icons");
+REXCVAR_DEFINE_BOOL(gta4_touch_map_pin_snap_icons, true, "GTA IV/Input/Touch",
+                    "Snap map taps to the nearest selectable icon within a small touch radius");
+REXCVAR_DEFINE_DOUBLE(gta4_touch_map_pin_snap_radius, 0.035, "GTA IV/Input/Touch",
+                     "Map icon snap radius as a fraction of the shorter output side (0 disables)");
 REXCVAR_DEFINE_BOOL(gta4_touch_map_full_width, true, "GTA IV/Input/Touch",
                     "Use native full-output map geometry for Android pause-map points and gestures");
 
@@ -786,7 +788,13 @@ std::optional<uint32_t> FindMapBlip(uint8_t* base, uint64_t epoch,
     const gta4::touch::MapWorldBounds& bounds) {
   const uint32_t waypoint=LoadU32(base,kMapWaypointHandle);
   const uint32_t player=LoadU32(base,kMapPlayerBlipHandle);
-  double nearest=gta4::touch::kMapPinSnapRadius;
+  // A screen-space radius, not a world-space distance: the touch target
+  // stays the same relative screen size while the map is zoomed.
+  const double configured_radius=REXCVAR_GET(gta4_touch_map_pin_snap_radius);
+  const double radius=std::isfinite(configured_radius) ?
+      std::clamp(configured_radius,0.0,0.06) : 0.035;
+  if (radius<=0) return std::nullopt;
+  double nearest=radius;
   const bool mirrored=MapPinOutputMirrored(projection);
   std::optional<uint32_t> result;
   for (uint32_t index=0;index<kMapBlipCapacity;++index) {
@@ -813,7 +821,16 @@ std::optional<uint32_t> FindMapBlip(uint8_t* base, uint64_t epoch,
         screen.y<gta4::touch::kPauseHeaderHeight ||
         screen.y>gta4::touch::kMapCanvasBottom) continue;
     const double distance=gta4::touch::MapPinDistance(tap,screen,g_replay.tap_aspect);
-    if (distance<nearest) { nearest=distance; result=index; }
+    // Strict nearest wins; keep the first candidate on equal distances.
+    if (distance<=radius && (!result || distance<nearest)) {
+      nearest=distance;
+      result=index;
+    }
+  }
+  if (result && REXCVAR_GET(gta4_touch_trace)) {
+    const auto& hit=g_map_blips[*result];
+    REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-snap blip={} world={},{} distance={} radius={}",
+                epoch,*result,hit.world.x,hit.world.y,nearest,radius);
   }
   return result;
 }
@@ -894,10 +911,11 @@ void PrepareDirectMapRequest(uint8_t* base, uint64_t epoch) {
           std::abs(snapshot.zoom-native_zoom)<=std::max(0.01f,native_zoom*0.00001f)) {
         const auto tile=snapshot.projection.AlignDisplayedMap().ScreenAt(*point);
         if (tile) {
-          REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-map-reference tile={},{} touch={},{} delta-px={},{} tile-epoch={}",
+          REXLOG_INFO("gta4-touch: epoch={} owner=map-pin-map-reference tile={},{} touch={},{} delta-px={},{} tile-epoch={} snapped={}",
                       epoch,tile->x,tile->y,g_replay.screen_tap->x,g_replay.screen_tap->y,
                       (tile->x-g_replay.screen_tap->x)*g_replay.tap_width,
-                      (tile->y-g_replay.screen_tap->y)*g_replay.tap_height,snapshot.epoch);
+                      (tile->y-g_replay.screen_tap->y)*g_replay.tap_height,snapshot.epoch,
+                      bool(g_replay.snapped_blip));
         }
       }
     }
