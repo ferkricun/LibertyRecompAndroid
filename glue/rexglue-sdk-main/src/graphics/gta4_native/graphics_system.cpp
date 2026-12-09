@@ -5004,6 +5004,19 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
           device_state.subspan(kVertexConstantsOffset, kVertexConstantsSize);
       const std::span<const uint8_t> pixel_source =
           device_state.subspan(kPixelConstantsOffset, kPixelConstantsSize);
+#if defined(__ANDROID__)
+      static_assert(kVertexConstantsSize == NativeConstantCapturePayloadPool::kVertexBytes);
+      static_assert(kPixelConstantsSize == NativeConstantCapturePayloadPool::kPixelBytes);
+      // The next capture always overwrites the complete logical payload. Only
+      // take storage when the recycled command would otherwise need to grow.
+      if (full_semantic_capture && REXCVAR_GET(gta4_native_recycle_commands)) {
+        auto& bank_pool = ConstantCapturePayloadPool();
+        bank_pool.TakeInto(native_command.shader_constant_delta.vertex_constants.payload,
+                           vertex_source.size());
+        bank_pool.TakeInto(native_command.shader_constant_delta.pixel_constants.payload,
+                           pixel_source.size());
+      }
+#endif
       const bool vertex_captured =
           full_semantic_capture
               ? CaptureCompleteConstantSnapshot(
