@@ -4430,3 +4430,49 @@ experiments remain separate. No full NDK build or device temperature/
 FPS gain established. Do not claim that pinning threads to big cores
 improves this phone: its big-core ceilings fall below policy0's
 ceiling when hot and scheduler/cpuset constraints still apply.
+
+
+## Capture payload pool: independent size-class locks
+
+The default Android buffer capture recycler previously used one try-lock
+for all seven capacity bins. A return from an unrelated size class could
+therefore make the producer miss a reusable allocation. Each bucket now
+has an independent, cache-line-aligned mutex. Take searches the same
+eligible bins in ascending order, releases each lock before trying the
+next, and aborts on contention rather than waiting. Return locks only
+the capacity's bucket. Best-fit, slack, four-slot bin limits, exact
+payload initialization, and last-owner release are unchanged. Under
+concurrent mutation the search is no longer a single global snapshot;
+no resource ownership or lifetime semantics depend on cache hits.
+No retained payload budget increase; seven locks and alignment padding
+increase the small metadata footprint.
+
+Actual previous and new header blobs d239eadedd3a7aa3f671a25129397dfc1dd8f421
+and 013e879abd863c2cc04455a17ac21490a04b4c41. Unchanged regression blob
+2a0bb32948f181d8743ed4b027626a6f3ecd1c99 passed GCC -O3 and Clang
+ASan/UBSan (no recovery), including 40,000 concurrent transfers,
+capacity limits and cross-bin best-fit. Synthetic host benchmark:
+four threads, 100,000 take/return operations each, reserve on miss,
+no payload writes, medians of seven alternating trials:
+
+| Workload | Clang time old/new ms | Clang hits old/new | GCC time old/new ms | GCC hits old/new |
+|---|---:|---:|---:|---:|
+| Separate bins | 39.574 / 12.631 | 183762 / 399996 | 30.289 / 31.405 | 143374 / 399996 |
+| Same bin | 37.404 / 38.191 | 173432 / 146843 | 28.953 / 28.206 | 138059 / 136127 |
+| Mixed bins | 38.900 / 34.513 | 347998 / 377765 | 34.937 / 33.249 | 343954 / 375131 |
+
+Timing and hit-rate medians are independent; scheduling and allocator
+behavior vary. The same-bin case showed lower hit rates on Clang;
+the independent-bin case improved hits but GCC time did not improve.
+These are synthetic x86-64 pool microbenchmarks, not Android frame,
+energy, allocation-fault or thermal measurements. The actual workload
+has producer/retirement handoff rather than symmetric threads; pool
+hit rates, class distribution and device effects remain unknown.
+
+Two default snapshot allocator alternatives were also tried and rejected:
+separating owner/returned fields onto different cache lines regressed
+mixed Clang workloads (45.020 to 69.261 ms and 146.972 to 261.272 ms).
+Grouping adjacent returned chunks by rounded size and publishing their
+head once did not give consistent timing gains. Neither was published.
+Retain default snapshot synchronization. No population, graphics, audio,
+clock or thermal policy change. Full Android build remains pending.

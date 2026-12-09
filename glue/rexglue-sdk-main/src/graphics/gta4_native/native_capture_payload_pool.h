@@ -24,8 +24,6 @@ class NativeCapturePayloadPool {
   Buffer Take(size_t size) {
     const size_t bin = Bin(size);
     if (bin == kBinCount) return {};
-    std::unique_lock lock(mutex_, std::try_to_lock);
-    if (!lock.owns_lock()) return {};
     const size_t max_slack = std::min(size / 4, size_t{16384});
     // The permitted slack can cross a power-of-two boundary. Search only
     // bins that can contain eligible capacities, preferring the smallest
@@ -33,6 +31,8 @@ class NativeCapturePayloadPool {
     const size_t last_bin = Bin(std::min(kMaximumCapacity, size + max_slack));
     for (size_t candidate = bin; candidate <= last_bin; ++candidate) {
       auto& bucket = bins_[candidate];
+      std::unique_lock lock(bucket.mutex, std::try_to_lock);
+      if (!lock.owns_lock()) return {};
       size_t best = bucket.count;
       size_t best_capacity = kMaximumCapacity + 1;
       for (size_t i = bucket.count; i != 0; --i) {
@@ -55,9 +55,9 @@ class NativeCapturePayloadPool {
   void Return(Buffer& buffer) noexcept {
     const size_t bin = Bin(buffer.capacity());
     if (bin == kBinCount) return;
-    std::unique_lock lock(mutex_, std::try_to_lock);
-    if (!lock.owns_lock()) return;
     auto& bucket = bins_[bin];
+    std::unique_lock lock(bucket.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return;
     if (bucket.count == kSlotsPerBin) return;
     buffer.clear();
     // Empty slots have no storage. Ownership moves into the cache, while
@@ -70,11 +70,13 @@ class NativeCapturePayloadPool {
     if (bytes < kMinimumCapacity || bytes > kMaximumCapacity) return kBinCount;
     return std::bit_width(bytes - 1) - std::bit_width(kMinimumCapacity - 1);
   }
-  struct Bucket {
+  // Independent size classes need not contend on one cache-wide mutex.
+  // Only one bucket is ever locked; keep the bounded nonblocking fallback.
+  struct alignas(64) Bucket {
+    std::mutex mutex;
     std::array<Buffer, kSlotsPerBin> slots;
     size_t count = 0;
   };
-  std::mutex mutex_;
   std::array<Bucket, kBinCount> bins_;
 };
 
