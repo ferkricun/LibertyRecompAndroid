@@ -16,6 +16,7 @@
 #include <vector>
 #include "native_retire_enqueue.h"
 #include "native_snapshot_resource.h"
+#include "native_constant_snapshot_banks.h"
 #if defined(__ANDROID__)
 #include <pthread.h>
 #endif
@@ -360,6 +361,11 @@ class NativeCommandRetirer {
       lock.unlock();
       {
         [[maybe_unused]] NativeSnapshotReturnBatch returns(snapshots_, constants_);
+#if defined(__ANDROID__) && defined(LIBERTY_ANDROID_BATCH_SNAPSHOT_RETURNS)
+        [[maybe_unused]] NativeConstantBankReturnScope bank_returns(
+            constants_ ? FindNativeConstantSnapshotBank(4096) : nullptr,
+            constants_ ? FindNativeConstantSnapshotBank(3584) : nullptr);
+#endif
         pool_.RetireBatch(batch);
       }
       lock.lock();
