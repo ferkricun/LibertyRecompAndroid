@@ -512,9 +512,14 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
       auto pixel_ranges = keep(shader_constant_delta.pixel_constants.ranges);
       auto pixel_payload = keep(shader_constant_delta.pixel_constants.payload);
       auto kept_pending_state = keep(pending_state);
+      // DrawPrimitiveUp uses an immutable copied vertex payload. Retain only
+      // small allocations (as for constant deltas); the next owner sees an
+      // empty vector, and large transient vertex arrays are still released.
+      auto kept_payload = keep(payload);
       std::destroy_at(this);
       std::construct_at(this);
       pending_state = std::move(kept_pending_state);
+      payload = std::move(kept_payload);
       shader_constant_delta.vertex_constants.ranges = std::move(vertex_ranges);
       shader_constant_delta.vertex_constants.payload = std::move(vertex_payload);
       shader_constant_delta.pixel_constants.ranges = std::move(pixel_ranges);
