@@ -76,6 +76,15 @@ bool ContextTouchHudLayoutActive() noexcept;
 // epoch == 0 selects the latest frozen poll for host adapters.
 bool GetTouchNativePadState(uint64_t epoch, TouchNativePadState* output) noexcept;
 
+// Frozen excess motion is read-only; the native camera hook owns per-camera
+// epoch admission. The usual bounded native pad path remains intact.
+struct TouchCameraBoostSample {
+  uint64_t epoch = 0;
+  double x = 0;
+  double y = 0;
+};
+TouchCameraBoostSample GetTouchCameraBoost(uint32_t input_user) noexcept;
+
 // Retail type-6 button masks, scoped exclusively to the native melee
 // registration group (control + 776). Never publish as global XInput.
 constexpr uint32_t kTouchMeleeKickMask = 0x80;
