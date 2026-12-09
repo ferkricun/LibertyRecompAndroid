@@ -4705,3 +4705,62 @@ No new device compilation requested for this isolated change.
 Continue auditing actual hot work before collecting a new representative
 full-density thermal baseline; do not ascribe the isolated hash
 benchmark improvement to game FPS.
+
+
+## Descriptor working set: bounded per-stage sampler memo
+
+The Vulkan indexed working-set path still resolves non-null sampler IDs
+through a frame-generation hash map on each non-reused draw. Current-page
+assignments are append-only until Page::Reset. Cache the last successful
+nonzero sampler identity and slot per texture stage, retain it across null
+bindings, and invalidate all keys when the page is reset. Compare complete
+64-bit identities. Admission checks, previous-page slot preference,
+image assignments, sampler assignment order, page rollover, failure
+behavior and fence checks are unchanged. No Vulkan calls or descriptors
+are omitted, and no resource ownership or rendering settings change.
+
+Use the memo only while the current page contains at most 64 sampler
+identities (including null), selected once per draw. The count cannot
+shrink within the page. A high-diversity page takes the original inner
+loop, avoiding repeated memo misses. This threshold is a host benchmark
+heuristic, not a device-derived optimum. Default on Android with Clang;
+desktop default remains the original path, without the memo arrays.
+Define LIBERTY_ANDROID_DISABLE_DESCRIPTOR_SAMPLER_MEMO at compilation
+to restore the original Android path. Additional payload per enabled
+page is 12 bytes per stage plus alignment (192 bytes for 16 stages).
+
+The unrestricted prototype regressed a dense random workload and was
+not published. Final header blob df5ebb9486a918ca31186ced07797823ec1ee7bf
+and regression blob 3a8db2c361ba5418a72a6a315d6a00bea33e1845 match
+the locally compiled files. The local dependency was a copied,
+equivalent implementation of the FrameGenerationMap operations used
+by this planner, not the full production header dependency graph.
+Clang and GCC -O3 and Clang ASan/UBSan (no recovery) each passed
+600000 differential assignments across 1, 16 and 32 stages (421540
+successful and 178460 rejected), varying capacities, page rollover,
+frame resets, exact slots and vector contents, nulls and fence checks.
+
+Synthetic x86-64 planner microbenchmark, 327680 assignments per trial,
+seven alternating trials, median ms, matching sampled checksums:
+
+| Workload | Clang original/memo | GCC original/memo |
+|---|---:|---:|
+| 3 populated stages, stable samplers | 44.143 / 31.826 | 25.835 / 22.529 |
+| 8 populated stages, mostly stable samplers | 57.407 / 55.674 | 43.757 / 42.085 |
+| 16 populated stages, 512 random sampler IDs | 170.564 / 166.850 | 76.240 / 75.317 |
+
+These timings measure a synthetic planner with the reproduced map,
+not the complete recorder, Vulkan driver, ARM64 throughput or energy.
+The dense timing was variable between benchmark runs. Actual sampler
+diversity and hit rate are not measured on the phone.
+
+    root=glue/rexglue-sdk-main
+    c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_descriptor_sampler_memo_test.cpp" \
+      -o /tmp/native-descriptor-sampler-memo
+    /tmp/native-descriptor-sampler-memo
+
+Full NDK build, Vulkan validation and device timing remain pending.
+No fresh compile requested for this isolated optimization. Preserve
+full population, graphics and audio quality and thermal protections.
