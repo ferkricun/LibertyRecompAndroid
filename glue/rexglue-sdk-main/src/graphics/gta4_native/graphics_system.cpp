@@ -305,6 +305,8 @@ REXCVAR_DEFINE_BOOL(gta4_native_buffer_validation_per_frame, true, "GTA IV/Graph
                     "frame, not on every draw that uses it");
 REXCVAR_DEFINE_BOOL(gta4_native_recycle_capture_payload, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
                     "Recycle bounded CPU-side vertex/index capture payload storage after final release");
+REXCVAR_DEFINE_UINT32(gta4_native_mutex_spin_attempts, 512, "GTA IV/Performance",
+                      "Renderer mutex try-lock attempts before blocking (0 disables spinning; max 512)");
 REXCVAR_DEFINE_BOOL(gta4_native_buffer_exact_front_cache, true, "GTA IV/Graphics/Native Renderer",
                     "Use the front cache with a full byte comparison on every capture in fallback");
 REXCVAR_DEFINE_BOOL(gta4_native_buffer_isolate_mismatch, false, "GTA IV/Diagnostics",
@@ -748,7 +750,10 @@ uint32_t MaxQueuedTitlePresents() {
 
 std::unique_lock<std::mutex> LockWithSpin(std::mutex& mutex) {
   std::unique_lock lock(mutex, std::defer_lock);
-  for (int attempt = 0; attempt < 512; ++attempt) {
+  // Keep the established default until a sustained device A/B demonstrates
+  // that shorter spinning lowers energy without increasing producer stalls.
+  const uint32_t attempts = std::min<uint32_t>(REXCVAR_GET(gta4_native_mutex_spin_attempts), 512);
+  for (uint32_t attempt = 0; attempt < attempts; ++attempt) {
     if (lock.try_lock()) return lock;
 #if defined(__aarch64__)
     asm volatile("yield");
