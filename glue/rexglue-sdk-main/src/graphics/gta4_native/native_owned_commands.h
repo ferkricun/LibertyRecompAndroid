@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 #include "native_retire_enqueue.h"
+#include "native_command_slab_growth.h"
 #include "native_snapshot_resource.h"
 #include "native_constant_snapshot_banks.h"
 #if defined(__ANDROID__)
@@ -178,26 +179,28 @@ class NativeCommandPool {
       // reading a link from a command freed on another core was a cache miss
       // on every allocation.
       if (local_.empty()) {
-        std::lock_guard lock(mutex_);
-        if (free_.empty()) {
-          // Either pointer array can become the shared retirement array after
-          // swap. Reserve for every slot before publishing the new slab, so
-          // retirement and deallocation cannot grow it under the pool mutex.
-          const size_t required = (slab_count_ + 1) * kSlotsPerSlab;
-          const auto reserve = [required](auto& slots) {
-            if (slots.capacity() < required) {
-              slots.reserve(std::max(required, slots.capacity() + slots.capacity() / 2));
-            }
-          };
-          reserve(local_);
-          reserve(free_);
-          // Nothing changes until allocation succeeds. Empty storage is not a T.
-          Slab* slab = new Slab;
-          slab->next = slabs_;
-          slabs_ = slab;
-          ++slab_count_;
-          for (Slot& slot : slab->slots) free_.push_back(&slot);
-        }
+        // Declare before the lock: an unused candidate is destroyed only
+        // after unlocking, including the reserve-failure path.
+        std::unique_ptr<Slab> candidate;
+        std::unique_lock lock(mutex_);
+        GrowNativeCommandSlab(lock, candidate, [&] { return free_.empty(); },
+            [&](auto& fresh) {
+              // Either pointer array can become the shared retirement array.
+              // Reserve before publication so returns never allocate here.
+              const size_t required = (slab_count_ + 1) * kSlotsPerSlab;
+              const auto reserve = [required](auto& slots) {
+                if (slots.capacity() < required) {
+                  slots.reserve(std::max(required, slots.capacity() + slots.capacity() / 2));
+                }
+              };
+              reserve(local_);
+              reserve(free_);
+              Slab* slab = fresh.release();
+              slab->next = slabs_;
+              slabs_ = slab;
+              ++slab_count_;
+              for (Slot& slot : slab->slots) free_.push_back(&slot);
+            });
         local_.swap(free_);
         live_ += local_.size();  // Counted as live while cached; never returned uncached.
       }
