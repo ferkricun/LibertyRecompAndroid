@@ -16,9 +16,11 @@ MouseRotation TakeMouseRotation(uint8_t* base, uint32_t control, uint32_t camera
   // same reviewed camera displacement sites as mouse input. Independent
   // epochs avoid consuming a physical mouse sample or changing its policy.
 #if defined(__ANDROID__)
-  const auto touch = GetTouchCameraBoost(user);
+  const auto touch = REXCVAR_GET(gta4_touch_direct_camera_boost)
+      ? GetTouchCameraBoost(user) : TouchCameraBoostSample{};
   if (touch.epoch) {
-    auto rotation = MouseDisplacement(touch.x, touch.y, 3.0, false, fov);
+    auto rotation = MouseDisplacement(touch.x, touch.y,
+        REXCVAR_GET(gta4_touch_direct_camera_scale), false, fov);
     if (wrap_yaw) rotation.yaw = WrapMouseYaw(rotation.yaw);
     thread_local MouseCameraEpochs touch_consumed;
     if (rotation.moving() && touch_consumed.Claim(touch.epoch, camera))
