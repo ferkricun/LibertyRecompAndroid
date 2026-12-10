@@ -5197,3 +5197,46 @@ tails and allocation churn are compared. Do not trim the snapshot
 allocator by the same method: its intrusive free links and class
 identification require a separate ownership-safe design.
 No population, graphics, audio or thermal policy changes.
+
+
+## Experimental mutex snapshot slab reclamation
+
+The snapshot allocator stores next pointers in free chunks, and returns
+may remain staged in a retirement batch. Reclamation must therefore
+prove membership in the two published lists, not infer it from aggregate
+counts. The opt-in LIBERTY_ANDROID_TRIM_IDLE_SNAPSHOT_SLABS build records
+each slab's size class, attempts one round-robin candidate per 4096
+eligible allocations on the allocating owner, skips partially issued
+fresh slabs and uses try-lock on the existing return mutex. The bounded
+scan accepts only all 64 distinct candidate slots, retains at least 64
+published free chunks of the same class, and refuses scans beyond 32768
+nodes. Detachment preserves other list order. Slab deletion is outside
+the return lock. Staged returns and live snapshots cannot qualify.
+The original default path is compiled unchanged; atomic and sharded
+variants cannot be combined with this experiment.
+
+The exact standalone helper c039e6d69ec5f48779ab730bb8bf2f9a879bc07f
+and fixture e1d25ee187d87555a0b14c0e3352d62f8985e16a passed GCC -O3
+and Clang ASan/UBSan: 100000 randomized trials each (62339 accepted,
+37661 rejected), exact list order, rejection without mutation and
+explicit duplicate membership rejection. The full integration fixture
+is added but not yet run against the actual checkout. No device
+timing, RSS, swap or energy improvement is established. Scanning
+and future slab regrowth may cost CPU; reserved virtual storage is
+not equivalent to RSS. No streaming lifetime, image quality, population
+or thermal policy changes.
+
+    root=glue/rexglue-sdk-main
+    c++ -std=c++20 -O3 -Wall -Wextra -Werror -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_idle_snapshot_slab_test.cpp" -o /tmp/snapshot-idle
+    /tmp/snapshot-idle
+    c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
+      -DLIBERTY_ANDROID_TRIM_IDLE_SNAPSHOT_SLABS \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_idle_snapshot_integration_test.cpp" -o /tmp/snapshot-idle-integration
+    /tmp/snapshot-idle-integration
+
+Build separately with LIBERTY_ANDROID_TRIM_IDLE_SNAPSHOT_SLABS=ON
+bash os/android/scripts/build_native_bundle.sh; default OFF. Compare
+with the same workload, starting thermal state and other flags. The
+immutable resource payload and streaming copy investigation remains open.
