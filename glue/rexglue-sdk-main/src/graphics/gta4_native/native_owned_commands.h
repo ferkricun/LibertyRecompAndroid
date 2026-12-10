@@ -16,6 +16,7 @@
 #include <vector>
 #include "native_retire_enqueue.h"
 #include "native_command_slab_growth.h"
+#include "native_idle_slab_trim.h"
 #include "native_snapshot_resource.h"
 #include "native_constant_snapshot_banks.h"
 #if defined(__ANDROID__)
@@ -90,6 +91,8 @@ class NativeCommandPool {
     }
   }
   Statistics GetStatistics() const { return resource_.GetStatistics(); }
+  // Only the serialized allocating producer may call this, never retirement.
+  size_t TryTrimIdleSlab() { return resource_.TryTrimIdleSlab(); }
 
   // Retire one completed batch without taking the shared free-list mutex for
   // each command. Destructors keep their original order and run outside the
@@ -164,6 +167,35 @@ class NativeCommandPool {
       }
       live_ -= count;
     }
+    size_t TryTrimIdleSlab() {
+      // Keep destruction outside the return-list mutex. The producer owns
+      // local_, and retirement cannot publish a detached slot.
+      std::unique_ptr<Slab> retired;
+      {
+        std::unique_lock lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock() || !slabs_) return 0;
+        constexpr size_t kReserve = 2048;
+        constexpr size_t kScanLimit = 32768;
+        const size_t total_free = local_.size() + free_.size();
+        if (total_free < kReserve + kSlotsPerSlab || total_free > kScanLimit) return 0;
+        Slab* candidate = trim_cursor_ ? trim_cursor_ : slabs_;
+        trim_cursor_ = candidate->next;
+        const auto local_removed = DetachNativeIdleSlab(
+            candidate->slots, local_, free_, kReserve, kScanLimit);
+        if (!local_removed) return 0;
+        Slab** link = &slabs_;
+        while (*link != candidate) link = &(*link)->next;
+        *link = candidate->next;
+        assert(live_ >= *local_removed);
+        live_ -= *local_removed;
+        --slab_count_;
+        retired.reset(candidate);
+      }
+      for (Slot& slot : retired->slots)
+        if (slot.constructed)
+          std::destroy_at(std::launder(reinterpret_cast<T*>(slot.storage)));
+      return sizeof(Slab);
+    }
     Statistics GetStatistics() const {
       std::lock_guard lock(mutex_);
       return {slab_count_, live_, slab_count_ * kSlotsPerSlab - live_,
@@ -235,6 +267,7 @@ class NativeCommandPool {
     std::vector<Slot*> local_;  // Allocator-private free slots.
     std::vector<Slot*> free_;   // Shared, under mutex_.
     Slab* slabs_ = nullptr;
+    Slab* trim_cursor_ = nullptr;  // Producer-only cursor; advanced before unlink.
     size_t slab_count_ = 0;
     size_t live_ = 0;
   };
