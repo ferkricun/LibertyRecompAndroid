@@ -25,13 +25,15 @@ class NativeImageReusePool {
   };
   NativeImageReusePool(uint64_t bytes, size_t entries)
       : byte_limit_(bytes), entry_limit_(entries) {}
-  bool CanRetain(uint64_t bytes, uint64_t last_submission, uint64_t completed_submission) const {
-    return bytes && last_submission <= completed_submission && entries_.size() < entry_limit_ &&
+  bool CanRetain(uint64_t bytes, uint64_t last_submission, uint64_t completed_submission,
+                 bool pressure = false) const {
+    return !pressure && bytes && last_submission <= completed_submission && entries_.size() < entry_limit_ &&
            bytes <= byte_limit_ && bytes_ <= byte_limit_ - bytes;
   }
   bool Retain(const NativeImageAllocationKey& key, Allocation allocation, uint64_t bytes,
-              uint64_t last_submission, uint64_t completed_submission, uint32_t frame) {
-    if (!CanRetain(bytes, last_submission, completed_submission))
+              uint64_t last_submission, uint64_t completed_submission, uint32_t frame,
+              bool pressure = false) {
+    if (!CanRetain(bytes, last_submission, completed_submission, pressure))
       return false;
     entries_.push_back({key, std::move(allocation), bytes, frame});
     bytes_ += bytes;
@@ -59,6 +61,13 @@ class NativeImageReusePool {
       it = entries_.erase(it);
       --maximum;
     }
+  }
+  // Only completed, descriptor-reclaimed allocations enter this pool. Under
+  // pressure discard those idle allocations sooner, but preserve the normal
+  // per-frame destruction budget and permit exact-key reuse until trimmed.
+  template <typename Release>
+  void TrimForFrame(uint32_t frame, bool all, bool pressure, Release release) {
+    Trim(frame, (all || pressure) ? 0 : 600, all ? SIZE_MAX : 4, release);
   }
   uint64_t bytes() const { return bytes_; }
   size_t size() const { return entries_.size(); }
