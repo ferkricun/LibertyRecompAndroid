@@ -4817,3 +4817,53 @@ No Android build/device test yet.
     /tmp/native-descriptor-publish-tail
 
 No quality, population, audio, scheduling or thermal policy changes.
+
+
+## Reuse deferred constant-owner arrays across frames
+
+ResetImmutableBindings transfers immutable constant version owners to
+GtaConstFree and reserves a new owner-vector allocation for the next
+recording. The deferred releaser now retains one empty vector after
+clearing the retired owners. TakeSpare uses try_lock and returns only
+a sufficiently large empty vector. Reset exchanges it with the live
+owner array; the existing reserve remains the fallback on a miss.
+An empty owner set resets without discarding its existing capacity.
+No live owners enter the spare, and the worker still clears queued
+batches in FIFO order, outside its mutex. Displaced or oversized vector
+storage is also freed outside the lock. Fence and arena-generation
+checks, asynchronous release policy, shared ownership and rendering
+contents remain unchanged.
+
+Spare capacity is limited to 32768 shared_ptr elements (approximately
+512 KiB for a 16-byte shared_ptr), one vector per releaser, separate
+from the existing pending queue. The new path adds a nonblocking
+checkout and a worker-side mutex acquisition per eligible batch.
+If the worker falls behind or checkout contends, ordinary allocation
+continues. There is no new bound on existing pending work. The cap
+is a conservative implementation choice, not device-tuned. Enabled
+when the existing asynchronous constant release path is used.
+
+Actual original header blob 432ae5b5214de68fb3e3c9181f0dafd635696274,
+new header blob 7732981efefd384b1a7bed0efb3db1cef7832255 and test blob
+2a668687e757ac99e71efc64d535cc5f291e1a58 were compiled on x86-64.
+GCC and Clang -O3 -Wall -Wextra -Werror, and Clang ASan/UBSan with
+recovery disabled, passed 544515 observed owner destructions, 1000
+paced spare exchanges and 1000 backlogged batches. The test uses the
+actual deferred releaser and a model of the renderer's swap/reserve
+sequence. It covers empty and oversized requests, maximum retained
+capacity, reclamation before reuse and destructor drain. In the
+controlled paced case, each of 1000 reserves could use recycled
+capacity; scheduling on the phone may prevent such a hit rate.
+No timing benchmark, device allocation reduction, or frame-rate
+benefit has been measured. Renderer integration was source-reviewed
+only; full NDK build and device verification remain pending.
+
+    root=glue/rexglue-sdk-main
+    c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_deferred_release_spare_test.cpp" \
+      -o /tmp/native-deferred-release-spare
+    /tmp/native-deferred-release-spare
+
+No population, graphics, DSP quality, scheduling priorities or thermal
+protection changes. No new compile requested for this isolated change.
