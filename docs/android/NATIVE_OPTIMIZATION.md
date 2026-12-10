@@ -5005,3 +5005,73 @@ then collect a matched 600-second full-density thermal baseline with
 per-thread CPU and guest cadence. Use the new profile to choose the
 next structural bottleneck, before testing the NEON mixer and thermal
 experiments independently.
+
+
+## Dec 10 max-performance capture: memory residency investigation
+
+Reopened thermal-maxperf-20261210-175628.tar.gz (SM-F741U1,
+Android 17, PID 22520, 600 s, initially 26% battery and USB powered).
+Requested flags include grouped NEON, index binding deduplication,
+64-spin mutex, thermal hint gate and engine timeline. The archive
+does not prove build-time LZX flags or installed APK commit.
+11432 consecutive guest frames, 18.906 guest FPS, p50/p95
+49.496/86.053 ms, recorder 21.800/41.916 ms, 2744.51 process CPU
+seconds over 600.245 s. 5422 major and 632175 minor process faults.
+Previous Dec 9 capture had 201 major faults, but scene and battery
+conditions differ. The thread CPU window is separately timed
+(603.33 s). XThread2C9DAE40: 511314 minor, 2940 major faults,
+436.8 CPU seconds; XThread37B9BE40: 1248 major faults;
+Main XThread: 708 major faults. These names are not function
+identities. Startup records were not retained in this archive.
+
+dumpsys meminfo (KiB), before/after:
+native heap RSS 737996/550960; native heap allocated 748759/810459;
+graphics PSS 745912/900640; total SwapPss 131/275915, of which
+native heap SwapPss 26/266766. Evidence of actual process swapping,
+not proof that any particular cache caused it. Major faults can
+also be file-backed. 2755 of the 5415 faults observed by the periodic
+process samples occurred by the sample beginning at 110 s;
+only 95 across samples beginning 184 through 242 s, overlapping
+the worst guest cadence (13.81 FPS in minute four). Do not attribute
+the sustained FPS drop exclusively to swapping. The thermal hint
+gate paused at log epoch 1796936216.437 (~25 s after first retained
+guest frame), and remained paused through the final power log.
+No controlled A/B identifies the effect of ADPF or the other flags.
+
+Add optional --memory-pressure to native_baseline.py. Before and after
+the timed capture record process status, smaps_rollup and system
+meminfo/vmstat/memory PSI; at thermal sample intervals record cheap
+status and system counter reads, with independent host midpoint
+timestamps. Keep raw output and only parse accessible selected fields;
+preserve earlier sections when PSI is denied. System deltas are not
+game-specific; missing or decreasing counters are omitted. The existing
+thread-start log includes Linux TID, guest startup/entry and context
+words; retain filtered logs before and after the capture, outside the
+timed window, without changing names or scheduling. Early records may
+already have rotated out; capture them immediately after a clean launch
+when possible. Do not match TIDs across lifetimes without evidence.
+
+Actual helper blob 481896260c36af8bc4673f2c968c7f31834c5dd5 and test
+31dd56b35bfc0044dd3747f7cb8540f1955b074b match locally tested files.
+Four Python unit tests passed; actual local Linux proc reads parsed
+successfully even when memory PSI was inaccessible. Android SELinux
+availability, integration and timing overhead remain unverified.
+No native code changes or new APK required for the host collector.
+
+    python3 os/android/scripts/native_baseline.py --scene dense-memory \
+      --seconds 600 --thermal-interval 15 --thread-cpu --memory-pressure \
+      --out out/dense-memory
+
+Existing gta4_native_texture_memory_limit_mb (0 = driver budget)
+is a renderer-owned texture allocation cap per heap, not total app
+PSS or a guaranteed hard cap. Eviction retains the existing age,
+protection and GPU lifetime checks. Lowering it can increase texture
+recreation, upload traffic and CPU heat. A separate matched experiment
+with 512 MiB is reasonable as an initial hypothesis, not a measured
+optimum; use the identical APK, other CVars, route and initial
+temperature/charging state, and compare swap/PSI, guest FPS and tails.
+Do not enable it by default or infer texture allocations from total
+graphics PSS. No density or image quality changes, no pinning, mlock,
+global swap or thermal policy modifications. A short simpleperf
+capture separate from thermal testing, with thread-start records,
+is needed to identify guest hot functions.
