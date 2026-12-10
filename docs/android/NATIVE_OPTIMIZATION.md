@@ -5575,3 +5575,51 @@ not exercised. Example:
 No new experimental performance option enabled, no population, quality,
 audio or thermal change. Collect a new matched baseline after the next
 full Android build, before choosing further native guest substitutions.
+
+
+## Android reduced texture mip capture experiment
+
+Launch option --gta4_native_texture_mip_drop=0 (original, default),
+1 (one top level), or 2 (up to two). Restart required; latched at
+first ordinary texture capture. Safe mode forces 0. Only Android,
+ordinary nonvirtual, nonstacked tiled 2D DXT1/DXT2_3/DXT4_5
+power-of-two assets, original min mip 0, valid mip address, at least
+512 pixels on long side and 256 on short side. Preserve at least
+128 pixels on short side and at least two retained levels. Exclude
+recognized font shapes/IDs, GPU-produced resolves, virtual surfaces,
+cube maps, volumes, non-power-of-two textures and small textures.
+These filters are conservative asset heuristics, not definitive UI
+classification: a large tiled compressed UI atlas may still qualify.
+
+Keep original guest fetch, TextureInfo, addresses, packed-mip layout
+and per-mip dimensions. Skip high-resolution mips before payload
+allocation, physical translation, CPU conversion, GPU detile job
+creation and hashing. Vulkan uses the smaller extent and fewer
+levels; rebase copy mip indices and sampler LOD bounds. Implicit
+normalized-coordinate sampling uses the reduced extent naturally.
+Explicit shader LODs and image size queries can change behavior;
+not a claim of shader equivalence. Guard against virtual/resolve
+identity conflicts. Cache generation equality includes the drop;
+do not change the setting in a live process.
+
+This does not modify GTA archives, guest streaming or guest LZX
+output sizes. Actual RAM, upload, GPU and thermal savings must be
+measured. Tile padding and block rounding can reduce theoretical
+75%/93.75% savings; do not interpret cumulative omitted guest visible
+bytes as actual live RSS savings or unique texture count.
+Log first 16 publications and every 128th with cumulative omitted
+visible compressed bytes, dimensions and actual retained payload.
+native_baseline.py captures requested option and available log lines
+in texture-mip-drop.txt (logcat can rotate early lines away).
+
+Helper and test blobs 2ae35302daeac9a3afce593a3eb54ba5453acbba and
+fc313c817d4a534807f32de7bf5f348cc8738490 match local files.
+GCC and Clang -O3 -Wall -Wextra -Werror and Clang ASan/UBSan
+(no recovery) each passed 200000 policy/layout cases (1886 reduced
+chains) including power-of-two extent, copy index and sampler
+rebasing. Does not exercise Vulkan or real asset payloads.
+Full NDK build, device visuals and sustained A/B pending. Compare
+same APK, launch flags, save/route, initial temperature and charging;
+test 0 vs 1 first, then 2 if visual quality permits. Inspect HUD,
+map, fonts, vehicles, roads, alpha cutouts, shadows and reflections.
+No density, render resolution, audio or thermal policy changes.

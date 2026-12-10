@@ -44,6 +44,7 @@ inline constexpr auto kRegistry = std::to_array<Entry>({
     {"gta4_native_upload_memo_first", Kind::kShortcut, "false", "buffers bound from their memoized GPU copy"},
     {"gta4_native_shared_key_memo", Kind::kShortcut, "false", "shared constants reused from the previous draw"},
     {"gta4_native_gpu_detile", Kind::kShortcut, "false", "textures untiled on the GPU"},
+    {"gta4_native_texture_mip_drop", Kind::kShortcut, "0", "reduced resolution of large compressed 2D assets"},
     {"gta4_native_ubo_shared_constants", Kind::kShortcut, "false", "shared constants through a uniform buffer"},
     {"gta4_native_sampled_stage_biases", Kind::kShortcut, "false", "LOD biases only for sampled stages"},
     {"gta4_native_prepared_binding_cache", Kind::kShortcut, "false", "texture bindings reused across draws"},

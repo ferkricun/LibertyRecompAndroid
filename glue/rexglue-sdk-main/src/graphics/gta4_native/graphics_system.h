@@ -422,6 +422,9 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     uint64_t generation = 0;
     xenos::xe_gpu_texture_fetch_t fetch{};
     TextureInfo info{};
+    // Guest TextureInfo and fetch remain original. Host level zero may
+    // correspond to a lower-resolution guest mip for ordinary assets.
+    uint32_t first_retained_mip = 0;
     // With detile_jobs, payload holds raw guest bytes (gta4_native_gpu_detile)
     // and the converted texels (converted_payload_size bytes) are produced on
     // the GPU before the image copies.

@@ -319,7 +319,8 @@ def main():
                "--gta4_fps_guard", "--gta4_draw_distance",
                "--gta4_native_texture_memory_limit_mb", "--gta4_native_texture_budget_poll_frames",
                "--gta4_native_trim_idle_images_on_pressure",
-               "--gta4_native_trim_idle_command_slabs", "--gta4_native_command_pool_stats")
+               "--gta4_native_trim_idle_command_slabs", "--gta4_native_command_pool_stats",
+               "--gta4_native_texture_mip_drop")
     meta["requested_experiment_flags"] = (
         None if raw_args.startswith("UNAVAILABLE:") else
         [line for line in raw_args.splitlines() if line.strip().startswith(tracked)])
@@ -524,6 +525,8 @@ def main():
                         power_lines.append(line)
             (args.out / "power-policy.txt").write_text("\n".join(power_lines) + "\n")
             (args.out / "command-pool.txt").write_text("\n".join(command_pool_lines) + "\n")
+            (args.out / "texture-mip-drop.txt").write_text("\n".join(
+                line for line in audio_raw.splitlines() if "gta4-native-mip-drop:" in line) + "\n")
             (args.out / "engine-timeline.txt").write_text("\n".join(
                 line for line in audio_raw.splitlines() if "frame-timeline:" in line) + "\n")
         else:

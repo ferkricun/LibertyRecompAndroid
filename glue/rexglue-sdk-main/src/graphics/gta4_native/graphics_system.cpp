@@ -18,6 +18,7 @@
 #include "native_vertex_cache.h"
 #include "native_index_conversion.h"
 #include "native_texture_duplicate_probe.h"
+#include "native_texture_mip_drop.h"
 #if defined(LIBERTY_ANDROID_SPECIALIZE_VERTEX_FIXUPS)
 #include "native_vertex_fixup.h"
 #endif
@@ -634,6 +635,9 @@ REXCVAR_DEFINE_UINT32(
 REXCVAR_DEFINE_UINT32(
     gta4_native_texture_memory_limit_mb, 0, "GTA IV/Graphics/Native Renderer",
     "Optional native texture heap budget cap in MiB (0 uses the Vulkan driver budget)");
+REXCVAR_DEFINE_UINT32(gta4_native_texture_mip_drop, 0, "GTA IV/Graphics/Native Renderer",
+                      "Drop up to this many top mips of eligible tiled compressed 2D assets (restart required)")
+    .range(0, 2);
 REXCVAR_DEFINE_BOOL(gta4_native_trim_idle_images_on_pressure, REX_PLATFORM_ANDROID,
                     "GTA IV/Graphics/Native Renderer",
                     "Release retired idle image allocations sooner under texture budget pressure");
@@ -6035,6 +6039,20 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
   if (!guest_format_info || !host_format_info) {
     return reject("format-info");
   }
+  // Latch the launch setting for this process: immutable capture memo entries
+  // must not change quality without a new generation. This is not a LOD bias.
+  static const uint32_t requested_mip_drop = REXCVAR_GET(gta4_native_texture_mip_drop);
+  const bool mip_drop_eligible = REX_PLATFORM_ANDROID && !virtual_handle &&
+      !stock_font_shape && !vector_font_id && !vector_font_candidate &&
+      info.dimension == xenos::DataDimension::k2DOrStacked && !info.is_stacked &&
+      info.is_tiled && info.memory.mip_address != 0 &&
+      (base_format == xenos::TextureFormat::k_DXT1 ||
+       base_format == xenos::TextureFormat::k_DXT2_3 ||
+       base_format == xenos::TextureFormat::k_DXT4_5);
+  const uint32_t mip_drop = SelectNativeTextureMipDrop(
+      requested_mip_drop, info.width + 1, info.height + 1, info.mip_min_level,
+      info.mip_max_level, mip_drop_eligible);
+  const uint32_t first_capture_mip = info.mip_min_level + mip_drop;
   const uint32_t guest_bytes_per_block = guest_format_info->bytes_per_block();
   const uint32_t host_bytes_per_block = host_format_info->bytes_per_block();
   if (!guest_bytes_per_block || !host_bytes_per_block || !rex::is_pow2(guest_bytes_per_block) ||
@@ -6078,7 +6096,10 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
       info.dimension, info.pitch >> 5, info.width + 1, info.height + 1, info.depth + 1,
       info.is_tiled, info.format, info.has_packed_mips, info.memory.base_address != 0,
       info.mip_max_level);
-  for (uint32_t mip = info.mip_min_level; mip <= info.mip_max_level; ++mip) {
+  // Guest addresses, packed offsets and pitches still use the original
+  // TextureInfo and guest mip numbers. Skip top levels before any payload
+  // allocation, physical translation, CPU conversion or GPU detile job.
+  for (uint32_t mip = first_capture_mip; mip <= info.mip_max_level; ++mip) {
     uint32_t mip_width = 0;
     uint32_t mip_height = 0;
     info.GetMipSize(mip, &mip_width, &mip_height);
@@ -6126,7 +6147,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
     // Plan only ordinary CPU texture captures with multiple subresources.
     // Keep the existing layout and validation loop as the authority. A
     // rejected plan just leaves normal vector growth in place.
-    if (mip == info.mip_min_level && !gpu_detile && !convert_block_to_pixels &&
+    if (mip == first_capture_mip && !gpu_detile && !convert_block_to_pixels &&
         !vector_font_candidate && info.mip_max_level < 16 &&
         (mip < info.mip_max_level || subresource_count > 1)) {
       const size_t alignment = std::max<size_t>(4, host_bytes_per_block);
@@ -6414,6 +6435,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
         resource->content_hash == content_hash &&
         resource->vector_font_id == vector_font_id &&
         resource->vector_font_replacement == wants_vector_font &&
+        resource->first_retained_mip == mip_drop &&
         resource->detile_jobs.empty() == detile_jobs.empty() &&
         (resource->vector_font_replacement || resource->payload == payload)) {
       if (ShouldClearNativeTextureDirtyFlag(cache_entry_dirty, true)) {
@@ -6430,6 +6452,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
   resource->fetch = fetch;
   resource->info = info;
   resource->origin = NativeTextureOrigin::kGuestSnapshot;
+  resource->first_retained_mip = mip_drop;
   resource->virtual_lifetime = virtual_guest_lifetime;
   resource->vector_font_id = vector_font_id;
   if (vector_font) {
@@ -6489,6 +6512,27 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
     resource->converted_payload_size = converted_size;
     resource->detile_reference = std::move(detile_reference);
     resource->mip_levels = std::move(mip_levels);
+  }
+  if (mip_drop) {
+    // Publication only, not each draw or recapture that hits exact equality.
+    static uint64_t reduced_generations = 0;
+    static uint64_t omitted_guest_visible_bytes = 0;
+    for (uint32_t m = 0; m < mip_drop; ++m) {
+      const uint64_t w = std::max(1u, (info.width + 1) >> m);
+      const uint64_t h = std::max(1u, (info.height + 1) >> m);
+      omitted_guest_visible_bytes += ((w + guest_format_info->block_width - 1) /
+          guest_format_info->block_width) * ((h + guest_format_info->block_height - 1) /
+          guest_format_info->block_height) * guest_bytes_per_block;
+    }
+    const uint64_t count = ++reduced_generations;  // registry mutex held
+    if (count <= 16 || !(count % 128)) {
+      REXLOG_INFO("gta4-native-mip-drop: generations={} requested={} drop={} "
+                  "handle={:08X} guest={}x{} host={}x{} retained-payload={} "
+                  "omitted-guest-visible-bytes-total={} gpu-detile={}",
+                  count, requested_mip_drop, mip_drop, handle, info.width + 1, info.height + 1,
+                  (info.width + 1) >> mip_drop, (info.height + 1) >> mip_drop,
+                  resource->payload.size(), omitted_guest_visible_bytes, gpu_detile);
+    }
   }
   if (existing != texture_resources_.end() && existing->second &&
       ShouldRetireSupersededNativeTextureGeneration(existing->second->generation,
@@ -19047,12 +19091,25 @@ Gta4NativeGraphicsSystem::NativeTextureImage* Gta4NativeGraphicsSystem::GetOrCre
     }
   }
   image->guest_mip_levels = texture->info.mip_max_level + 1;
+  const uint32_t mip_drop = texture->first_retained_mip;
+  if (mip_drop) {
+    // The capture policy only permits ordinary 2D sampled assets. Never
+    // silently rebase an image if a virtual/resolve identity intervened.
+    if (has_virtual_registration || packed_source || image->is_reflection ||
+        texture->gpu_produced || is_3d || is_cube || is_2d_array ||
+        mip_drop >= image->guest_mip_levels || texture->mip_levels.empty() ||
+        texture->mip_levels.front().level != mip_drop) {
+      return reject("mip-drop-incompatible-image");
+    }
+    image->width >>= mip_drop;
+    image->height >>= mip_drop;
+  }
   // Preserve the title's exact environment-map LOD contract. Native
   // resolution changes texel density, not the number of title-authored mip
   // levels that stock GTA shaders are permitted to sample.
   image->mip_levels = image->is_reflection ? GetNativeReflectionStorageMipLevelCount(
                                                  image->reflection, image->guest_mip_levels)
-                                           : image->guest_mip_levels;
+                                           : image->guest_mip_levels - mip_drop;
   VkImageCreateInfo image_info{};
   image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   image_info.flags = is_cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
@@ -19206,7 +19263,7 @@ Gta4NativeGraphicsSystem::NativeTextureImage* Gta4NativeGraphicsSystem::GetOrCre
       copy.bufferRowLength = mip.buffer_row_length;
       copy.bufferImageHeight = mip.buffer_image_height;
       copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-      copy.imageSubresource.mipLevel = mip.level;
+      copy.imageSubresource.mipLevel = RebaseNativeTextureMip(mip.level, mip_drop);
       copy.imageSubresource.baseArrayLayer = mip.base_array_layer;
       copy.imageSubresource.layerCount = mip.layer_count;
       copy.imageExtent = {mip.width, mip.height, mip.depth};
@@ -19444,6 +19501,11 @@ Gta4NativeGraphicsSystem::NativeSampler* Gta4NativeGraphicsSystem::GetOrCreateSa
   }
 
   if (image) {
+    // Retained guest mip N is host level zero. Implicit derivative LOD
+    // naturally follows the smaller image extent; rebase sampler limits.
+    const uint32_t drop = image->source ? image->source->first_retained_mip : 0;
+    key.mip_min_level = RebaseNativeTextureMip(key.mip_min_level, drop);
+    key.mip_max_level = RebaseNativeTextureMip(key.mip_max_level, drop);
     const uint32_t maximum_image_mip = image->mip_levels ? image->mip_levels - 1 : 0;
     key.mip_min_level = std::min(key.mip_min_level, maximum_image_mip);
     key.mip_max_level = std::min(std::max(key.mip_min_level, key.mip_max_level), maximum_image_mip);
