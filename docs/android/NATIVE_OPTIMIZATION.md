@@ -4764,3 +4764,56 @@ diversity and hit rate are not measured on the phone.
 Full NDK build, Vulkan validation and device timing remain pending.
 No fresh compile requested for this isolated optimization. Preserve
 full population, graphics and audio quality and thermal protections.
+
+
+## Descriptor publication: coalesce the unpublished tail
+
+The indexed working-set publication previously walked every requested image
+and sampler slot, including slots beyond the previous published vector.
+Such a tail is unconditionally changed: the four image bindings and the
+sampler binding all require publication. Compare only the shared prefix,
+then extend open image runs and the final sampler run through the tail.
+The run count, exact start/end positions, emission order and descriptor
+entries written are unchanged. A completely unpublished page needs no
+per-slot change-detection scan. The actual descriptor initialization,
+stale-slot clearing, scratch storage, Vulkan writes, snapshots and fence
+handling remain unchanged.
+
+Actual production helper blob 94fc7a6c4a4fe51810dca731b5a8f0a4b454d141
+and regression blob 91339166556820401cdd5f69e3b28604e4c406e4 match
+the locally executed files. GCC and Clang -O3, and Clang ASan/UBSan
+with recovery disabled, each passed 100000 randomized cases comparing
+the exact ordered image and sampler run sequences against the prior
+implementations. Includes empty, shrinking/growing pages, generation
+changes, individual view/handle changes and suffix merging. Also
+checked entirely unpublished spans of UINT32_MAX without reading
+the input pointers (helper test only, not a real descriptor capacity).
+
+Local x86-64 synthetic change-detection benchmark, 4000 repetitions
+of 4096 slots per binding set, 7 alternating trials, matching
+checksums, median milliseconds:
+
+| Previously published slots | Clang old/new | GCC old/new |
+|---|---:|---:|
+| 0 | 22.383 / 0.034 | 25.955 / 0.025 |
+| 1024 | 31.665 / 11.221 | 33.071 / 14.210 |
+| 3072 | 39.026 / 34.367 | 48.375 / 40.859 |
+| 4096 | 45.546 / 45.812 | 57.487 / 60.458 |
+
+The benchmark uses a fixed synthetic working set and an emit callback
+that accumulates a checksum rather than generating Vulkan writes.
+The gain is confined mainly to initial publication and page growth;
+the already-published case is approximately neutral with Clang and
+regressed about 5% with GCC in this run. Do not infer a renderer,
+streaming, FPS or power improvement from these scanner timings.
+The Vulkan integration was source-reviewed, not compiled here.
+No Android build/device test yet.
+
+    root=glue/rexglue-sdk-main
+    c++ -std=c++20 -O3 -Wall -Wextra -Werror \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_descriptor_publish_tail_test.cpp" \
+      -o /tmp/native-descriptor-publish-tail
+    /tmp/native-descriptor-publish-tail
+
+No quality, population, audio, scheduling or thermal policy changes.
