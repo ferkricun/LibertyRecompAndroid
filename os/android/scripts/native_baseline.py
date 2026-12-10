@@ -316,7 +316,8 @@ def main():
                "--gta4_native_frame_timeline", "--gta4_android_adaptive",
                "--gta4_fps_guard", "--gta4_draw_distance",
                "--gta4_native_texture_memory_limit_mb", "--gta4_native_texture_budget_poll_frames",
-               "--gta4_native_trim_idle_images_on_pressure")
+               "--gta4_native_trim_idle_images_on_pressure",
+               "--gta4_native_trim_idle_command_slabs", "--gta4_native_command_pool_stats")
     meta["requested_experiment_flags"] = (
         None if raw_args.startswith("UNAVAILABLE:") else
         [line for line in raw_args.splitlines() if line.strip().startswith(tracked)])
@@ -489,16 +490,22 @@ def main():
             summary["engine"] = summarize_engine(audio_raw, int(audio_start), int(audio_end) + 1)
             # Keep the hint session and gate status alongside temperature samples.
             power_lines = []
+            command_pool_lines = []
             for line in audio_raw.splitlines():
-                if "power:" not in line and "thermal-guard:" not in line and "thread-pinning:" not in line:
+                is_pool = "LibertyRecomp: command-pool:" in line
+                if not is_pool and "power:" not in line and "thermal-guard:" not in line and "thread-pinning:" not in line:
                     continue
                 try:
                     stamp = float(line.split(maxsplit=1)[0])
                 except (IndexError, ValueError):
                     continue
                 if int(audio_start) <= stamp <= int(audio_end) + 1:
-                    power_lines.append(line)
+                    if is_pool:
+                        command_pool_lines.append(line)
+                    else:
+                        power_lines.append(line)
             (args.out / "power-policy.txt").write_text("\n".join(power_lines) + "\n")
+            (args.out / "command-pool.txt").write_text("\n".join(command_pool_lines) + "\n")
             (args.out / "engine-timeline.txt").write_text("\n".join(
                 line for line in audio_raw.splitlines() if "frame-timeline:" in line) + "\n")
         else:
