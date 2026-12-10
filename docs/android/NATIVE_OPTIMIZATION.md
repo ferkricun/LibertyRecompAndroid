@@ -4867,3 +4867,66 @@ only; full NDK build and device verification remain pending.
 
 No population, graphics, DSP quality, scheduling priorities or thermal
 protection changes. No new compile requested for this isolated change.
+
+
+## Experimental LZX short disjoint match copies
+
+The existing nonwrapping dictionary helper uses a forward byte loop
+for matches shorter than 24 bytes, regardless of overlap. For 4..23
+bytes with distance >= count, two fixed-size memcpy calls (4, 8 or 16
+bytes each) cover the match without a variable-size libc call. The
+first and last copies may overlap in their destination but neither
+reads or writes outside its respective validated match span; the
+entire source and destination are disjoint. Short overlapping matches,
+zero-distance behavior, long matches, wrapping matches and dictionary
+bounds checks retain the previous algorithm. No bitstream, input
+ownership, XMem padding or decoder state changes.
+
+The initial prototype used sequential fixed-size 16/8/4/2/1-byte
+copies and was rejected because several synthetic workloads regressed.
+The final candidate is default OFF, opt in with
+LIBERTY_ANDROID_FAST_LZX_SHORT_DISJOINT=ON, passed through
+os/android/scripts/build_native.sh. Requires the existing Android
+fast match transformation; mspack alone receives the compile definition.
+No submodule changes. A normal build explicitly resets the option OFF.
+
+Exact original header blob ce5b9432a94c5e2a1f9b0d068d16dc17fc64aeab,
+new helper 04990fad027217e70695d4fb193c7fa2ff616cc9 and fixture
+8b017a3c97737b86332560b8aa99a913311b1c5b match the local files.
+GCC and Clang -O3 -Wall -Wextra -Werror, and Clang ASan/UBSan
+(no recovery), each passed 184296 whole-dictionary comparisons
+against the forward-byte reference: 84296 systematic cases
+(distances 0..256, lengths 0..40, eight offsets) and 100000 random
+cases (distances 0..384, lengths 0..257). This is the actual helper,
+not the complete decoder. The test also verifies sampled checksums
+against the previous helper for each benchmark trial.
+
+Local x86-64 benchmark, 1048576 sequential synthetic match operations
+per trial, median of seven alternating runs, milliseconds. The final
+published helper and fixture yielded:
+
+| Distribution | Clang old/new | GCC old/new |
+|---|---:|---:|
+| Short 2..23 bytes, disjoint | 17.781 / 8.530 | 14.338 / 7.894 |
+| Short, distance uniformly 1..length (mostly overlapping) | 16.200 / 16.622 | 15.256 / 14.616 |
+| Short, random distance 1..384 | 20.483 / 9.800 | 14.403 / 8.306 |
+| Long 24..257 bytes, disjoint | 8.849 / 9.217 | 9.312 / 8.978 |
+| Mixed lengths 2..257, random distance 1..384 | 20.310 / 19.407 | 19.446 / 18.911 |
+
+The overlap and long cases vary between runs; neither is claimed as
+an improvement. Mixed workloads show small gains or near-neutral
+results across trials. Actual game match distribution is unknown.
+Do not infer LZX whole-decoder throughput, frame time or energy from
+these synthetic dictionary tests. CMake/script integration is
+source-reviewed only; full linked asset decoding, NDK build and
+ARM64 device A/B remain pending. Keep the option OFF until validated.
+
+    root=glue/rexglue-sdk-main
+    clang -std=c11 -O3 -Wall -Wextra -Werror \
+      -I "$root/src/system" "$root/tests/regression/lzx_short_disjoint_test.c" \
+      -o /tmp/lzx-short-disjoint
+    /tmp/lzx-short-disjoint
+    /tmp/lzx-short-disjoint bench
+
+No fresh compile requested solely for this experiment. Population,
+graphics, audio quality and thermal protections are unchanged.
