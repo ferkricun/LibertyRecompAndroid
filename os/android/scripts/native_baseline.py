@@ -315,7 +315,8 @@ def main():
                "--gta4_android_guest_mixer_priority",
                "--gta4_native_frame_timeline", "--gta4_android_adaptive",
                "--gta4_fps_guard", "--gta4_draw_distance",
-               "--gta4_native_texture_memory_limit_mb", "--gta4_native_texture_budget_poll_frames")
+               "--gta4_native_texture_memory_limit_mb", "--gta4_native_texture_budget_poll_frames",
+               "--gta4_native_trim_idle_images_on_pressure")
     meta["requested_experiment_flags"] = (
         None if raw_args.startswith("UNAVAILABLE:") else
         [line for line in raw_args.splitlines() if line.strip().startswith(tracked)])
