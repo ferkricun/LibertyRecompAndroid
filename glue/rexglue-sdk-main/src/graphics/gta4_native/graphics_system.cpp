@@ -20565,10 +20565,12 @@ void Gta4NativeGraphicsSystem::AppendQueuedTextureProtection(std::unordered_set<
 }
 
 bool Gta4NativeGraphicsSystem::ResetImmutableBindings(NativeFrameConstantArena& arena) {
-  if (!REXCVAR_GET(gta4_native_async_constant_release)) {
+  if (!REXCVAR_GET(gta4_native_async_constant_release) || !arena.immutable_bindings.owner_count()) {
     return arena.immutable_bindings.Reset();
   }
-  std::vector<std::shared_ptr<const ConstantStateVersion>> released;
+  // Take only empty, already-retired owner storage. Reset swaps it into
+  // the arena and reserves as before if the nonblocking checkout misses.
+  auto released = constant_releaser_.TakeSpare(arena.immutable_bindings.owner_count());
   if (!arena.immutable_bindings.Reset(&released)) return false;
   constant_releaser_.Release(std::move(released));
   return true;
