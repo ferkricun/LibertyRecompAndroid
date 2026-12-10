@@ -5287,3 +5287,50 @@ persistent-buffer cache miss/reupload behavior.
       -I "$root/src/graphics/gta4_native" \
       "$root/tests/regression/native_padded_texture_append_test.cpp" -o /tmp/padded-texture
     /tmp/padded-texture bench
+
+
+## Experimental persistent vertex conversion retention
+
+The immutable NativeBufferResource retains guest bytes, converted vertex
+variants and converted index bytes. Persistent GPU entries remain alive
+until the owner expires and its last submission completes (or an explicit
+cache clear changes the epoch). Audit of UploadBufferResource and
+host_data uses in graphics_system.cpp: the two vertex stream callers
+consume only buffer and offset, whereas indices feed CPU quad/fan/restart
+expansion and vertex-cache ordering. Do not discard index conversions.
+
+With LIBERTY_ANDROID_DISCARD_PERSISTENT_VERTEX_CONVERSIONS=ON, a missing
+CPU vertex variant may resolve an existing persistent entry using the
+same complete key and existing memo/map/touch path. A null vertex
+source is lookup-only: a miss returns before arena reservation or copy.
+Keep all existing stride, bounds and generation gates. After a successful
+persistent upload, its source has been copied synchronously into mapped
+GPU memory or staging storage; discard the selected CPU conversion and
+record its destruction. Clear vertex host_data before frame-map insertion
+even for the fallback path. Keep conversions after nonpersistent uploads;
+on persistent cache clear/miss reconstruct from the immutable guest bytes.
+No change to index paths, submission lifetime, resource identity,
+GPU barriers, texture policy or population. The default build retains
+the previous behavior. New persistent keys may incur an extra map probe;
+cache resets or disabled persistence may increase conversion churn.
+
+Exact standalone helper ecdad7d68c67d9e1272c27d76df85e09201708fc and
+fixture e0ca74855ab10ca204e7e31287db06c401ccbcb7 passed GCC and Clang
+-O3 -Wall -Wextra -Werror and Clang ASan/UBSan (no recovery), each
+100000 randomized removal/fallback cases (49943 discarded, 50057
+retained). Checked remaining order/content, staged byte copy, exact
+destruction callback and cleared host_data. This exercises the actual
+discard helper, not persistent lookup integration, driver execution
+or Android timing. Integrated source reviewed; full build and
+device A/B pending. Measure HostVertexConversions logical/capacity
+bytes, persistent hits/misses, conversion CPU time, RSS/swap and frame
+tails before selecting this option. No claimed FPS or RAM savings yet.
+
+    root=glue/rexglue-sdk-main
+    clang++ -std=c++20 -O3 -Wall -Wextra -Werror \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_vertex_conversion_retention_test.cpp" -o /tmp/vertex-retention
+    /tmp/vertex-retention
+
+Build separately with LIBERTY_ANDROID_DISCARD_PERSISTENT_VERTEX_CONVERSIONS=ON
+bash os/android/scripts/build_native_bundle.sh (OFF by default).

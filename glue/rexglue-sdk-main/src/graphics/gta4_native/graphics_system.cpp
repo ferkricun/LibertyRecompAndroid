@@ -17,6 +17,9 @@
 #include "native_spirv_legacy_mul.h"
 #include "native_vertex_cache.h"
 #include "native_index_conversion.h"
+#if defined(LIBERTY_ANDROID_DISCARD_PERSISTENT_VERTEX_CONVERSIONS)
+#include "native_vertex_conversion_retention.h"
+#endif
 #include "native_spirv_relaxed.h"
 #include "native_spirv_early_tests.h"
 #include "native_spirv_colorless.h"
@@ -9561,7 +9564,12 @@ bool Gta4NativeGraphicsSystem::GetOrCreatePersistentBuffer(
     NativeUploadKind upload_kind, NativeUploadAllocation& allocation) {
   const profile::CpuScope profile_scope(profile::CpuOp::kPersistentBuffer);
 
-  if (!REXCVAR_GET(gta4_native_persistent_buffers) || !command_buffer || !owner || !source ||
+  if (!REXCVAR_GET(gta4_native_persistent_buffers) || !command_buffer || !owner ||
+#if defined(LIBERTY_ANDROID_DISCARD_PERSISTENT_VERTEX_CONVERSIONS)
+      (!source && key.kind != NativePersistentBufferKind::kVertex) ||
+#else
+      !source ||
+#endif
       !size) {
     return false;
   }
@@ -9602,6 +9610,11 @@ bool Gta4NativeGraphicsSystem::GetOrCreatePersistentBuffer(
     return true;
   }
 
+#if defined(LIBERTY_ANDROID_DISCARD_PERSISTENT_VERTEX_CONVERSIONS)
+  // Null source is a lookup-only request for an already uploaded vertex
+  // generation. Never reserve GPU storage or copy from it on a miss.
+  if (!source) return false;
+#endif
   if (!persistent_buffer_arena_) {
     persistent_buffer_arena_ = std::make_unique<NativeBufferArena>(NativeBufferArenaConfig{
         uint64_t(kNativePersistentBufferBlockSize),
@@ -23106,6 +23119,18 @@ bool Gta4NativeGraphicsSystem::UploadBufferResource(
       break;
     }
   }
+#if defined(LIBERTY_ANDROID_DISCARD_PERSISTENT_VERTEX_CONVERSIONS)
+  // The owner keeps the original immutable guest bytes, but a matching GPU
+  // entry needs neither them nor the converted CPU payload to bind a vertex
+  // stream. Use the normal persistent lookup/touch path before reconverting.
+  if (!converted_payload &&
+      GetOrCreatePersistentBuffer(command_buffer, resource, persistent_key, nullptr,
+                                  VkDeviceSize(resource->payload.size()),
+                                  NativeUploadKind::kVertex, allocation)) {
+    allocation.host_data = nullptr;
+    return uploads.Insert(persistent_key, allocation);
+  }
+#endif
   VertexPayloadConversionCounts conversions{};
   if (!converted_payload) {
     if (resource->converted_vertex_payloads.size() >= kNativeMaximumVertexConversionsPerBuffer) {
@@ -23157,9 +23182,10 @@ bool Gta4NativeGraphicsSystem::UploadBufferResource(
           conversions.color_uint);
     }
   }
-  if (!GetOrCreatePersistentBuffer(
+  const bool persistent_upload = GetOrCreatePersistentBuffer(
           command_buffer, resource, persistent_key, converted_payload->payload.data(),
-          VkDeviceSize(converted_payload->payload.size()), NativeUploadKind::kVertex, allocation)) {
+          VkDeviceSize(converted_payload->payload.size()), NativeUploadKind::kVertex, allocation);
+  if (!persistent_upload) {
     if (!AllocateUpload(resource->payload.size(), kNativePersistentBufferAlignment, allocation,
                         NativeUploadKind::kVertex)) {
       return false;
@@ -23167,6 +23193,19 @@ bool Gta4NativeGraphicsSystem::UploadBufferResource(
     std::memcpy(allocation.mapping, converted_payload->payload.data(),
                 converted_payload->payload.size());
   }
+#if defined(LIBERTY_ANDROID_DISCARD_PERSISTENT_VERTEX_CONVERSIONS)
+  // No vertex upload consumer reads host_data. Index conversions intentionally
+  // keep their CPU bytes for primitive expansion and reordering.
+  FinishNativeVertexUpload(resource->converted_vertex_payloads, converted_payload,
+      allocation, persistent_upload,
+      [&](const NativeBufferResource::ConvertedVertexPayload& discarded) {
+        RecordNativeMemoryLifecycle(
+            memory::ResourceKind::kVertexConversion, memory::LifecycleAction::kDestroy,
+            memory::LifecycleReason::kUnused, discarded.declaration_hash, resource->generation,
+            resource->handle, discarded.payload.size(), discarded.payload.capacity(), 0,
+            discarded.last_used_frame, discarded.stream);
+      });
+#endif
   if (!uploads.Insert(persistent_key, allocation)) return false;
   return true;
 }
