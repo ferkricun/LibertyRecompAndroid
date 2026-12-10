@@ -5388,3 +5388,52 @@ contract: capture uses exact payload equality (not just hash), GPU
 image eviction/recreation and detile uploads use immutable bytes, and
 font and diagnostic consumers read them. Do not clear the shared
 texture vector or trust a hash as proof of equality.
+
+
+## Experimental exact CPU mip-chain payload reservation
+
+The CPU texture capture grows its byte vector one subresource at a time.
+Repeated growth can copy earlier mips and keep excess capacity for the
+lifetime of the immutable texture. With LIBERTY_ANDROID_RESERVE_TEXTURE_MIP_PAYLOAD,
+after validating the first mip and translating its guest source, plan the
+full ordinary host payload with the same host extent and per-layer alignment.
+Exclude block-to-pixel conversions, GPU detile/reference captures, vector
+font candidates, single-subresource textures and mip levels >= 16.
+Only reserve plans >= 256 KiB within the existing payload limit; invalid
+plans leave normal growth untouched. The original source translations,
+per-subresource checks, byte conversion, hashing, mip metadata, publication
+and lifetime are unchanged. No prepass reads guest payload bytes.
+The plan is a capacity hint, not a new validation or rejection gate.
+It can allocate earlier than normal if a later source translation fails;
+the extra metadata pass may regress small workloads. Default OFF.
+
+Local x86-64 actual-helper regression, GCC/Clang -O3 -Wall -Wextra -Werror
+and Clang ASan/UBSan with no recovery: 200000 randomized cases per run
+(28022 accepted, 171978 rejected), independent per-layer arithmetic,
+unchanged totals on rejection, SIZE_MAX and invalid alignment cases.
+Exact tested helper blob 6dfd9964417dee1e80205538ee88a0e727a00ea3 and test
+7f22a76f3b69099b973d07cf50f084fdaeec2cbc. Synthetic vector build benchmark,
+five alternating trials, matching complete payload and sampled checksums,
+medians in ms:
+
+| Extent/layers | GCC old/new | Clang old/new | capacity old/new bytes |
+|---|---:|---:|---:|
+| 256/1 | 4.742/2.894 | 4.674/3.088 | 524288/349524 |
+| 1024/1 | 7.057/3.597 | 5.576/3.317 | 8388608/5592404 |
+| 256/6 | 5.324/3.030 | 5.214/3.443 | 2097152/2097144 |
+| 1024/6 | 105.823/74.991 | 105.433/68.870 | 33554432/33554424 |
+
+The fixture uses ordinary vector resize plus memcpy and does not include
+the production layout prepass, guest tiling/conversion, Vulkan, allocator
+differences or actual texture distributions. Do not interpret capacity
+as RSS or these timings as frame-time gains. Full NDK integration and
+device A/B pending. No quality, population, audio or thermal changes.
+
+    root=glue/rexglue-sdk-main
+    clang++ -std=c++20 -O3 -Wall -Wextra -Werror \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_texture_payload_plan_test.cpp" -o /tmp/mip-plan
+    /tmp/mip-plan bench
+
+Build with LIBERTY_ANDROID_RESERVE_TEXTURE_MIP_PAYLOAD=ON
+bash os/android/scripts/build_native_bundle.sh.

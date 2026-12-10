@@ -38,6 +38,9 @@
 #include "native_raw_texture_append.h"
 #include "native_linear_texture_rows.h"
 #include "native_linear_texture_append.h"
+#if defined(LIBERTY_ANDROID_RESERVE_TEXTURE_MIP_PAYLOAD)
+#include "native_texture_payload_plan.h"
+#endif
 #include "native_tiled_2d_row.h"
 #include "native_tiled_3d_row.h"
 #include "native_gpu_profile_policy.h"
@@ -6104,6 +6107,36 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
     const texture_util::TextureGuestLayout::Level& level_layout =
         mip == 0 ? guest_layout.base : guest_layout.mips[mip];
     const uint32_t subresource_count = is_3d ? 1 : array_layer_count;
+#if defined(LIBERTY_ANDROID_RESERVE_TEXTURE_MIP_PAYLOAD)
+    // Plan only ordinary CPU texture captures with multiple subresources.
+    // Keep the existing layout and validation loop as the authority. A
+    // rejected plan just leaves normal vector growth in place.
+    if (mip == info.mip_min_level && !gpu_detile && !convert_block_to_pixels &&
+        !vector_font_candidate && info.mip_max_level < 16 &&
+        (mip < info.mip_max_level || subresource_count > 1)) {
+      const size_t alignment = std::max<size_t>(4, host_bytes_per_block);
+      size_t planned = 0;
+      bool valid = TryAccumulateTexturePayload(
+          planned, size_t(subresource_payload_size), subresource_count,
+          alignment, kMaximumResourcePayloadSize);
+      for (uint32_t next = mip + 1; valid && next <= info.mip_max_level; ++next) {
+        uint32_t width = 0, height = 0;
+        info.GetMipSize(next, &width, &height);
+        const uint32_t depth =
+            is_3d ? std::max((info.depth + 1) >> next, uint32_t(1)) : uint32_t(1);
+        const TextureExtent extent = TextureExtent::Calculate(
+            host_format_info, width, height, depth, false, false);
+        const uint64_t bytes = uint64_t(extent.visible_blocks()) * host_bytes_per_block;
+        valid = bytes <= kMaximumResourcePayloadSize &&
+            TryAccumulateTexturePayload(planned, size_t(bytes), subresource_count,
+                                       alignment, kMaximumResourcePayloadSize);
+      }
+      // Avoid a second layout walk for trivial allocations in the common
+      // single-subresource case; small chains retain the original growth.
+      if (valid && planned >= 256 * 1024 && planned <= payload.max_size())
+        payload.reserve(planned);
+    }
+#endif
     for (uint32_t layer = 0; layer < subresource_count; ++layer) {
       const size_t payload_alignment = std::max<size_t>(4, host_bytes_per_block);
       // The first subresource starts at byte zero. rex::round_up defaults to
