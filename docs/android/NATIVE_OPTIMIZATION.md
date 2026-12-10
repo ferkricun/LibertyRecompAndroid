@@ -5075,3 +5075,60 @@ graphics PSS. No density or image quality changes, no pinning, mlock,
 global swap or thermal policy modifications. A short simpleperf
 capture separate from thermal testing, with thread-start records,
 is needed to identify guest hot functions.
+
+
+## Pressure-aware idle Vulkan image allocation reuse
+
+The existing worker-owned image reuse pool retains up to 32 MiB and 64
+entries, including allocations that are no longer referenced by any
+descriptor or in-flight GPU work. Normal housekeeping trims at most
+four entries per call after 600 frames of age. Previously the pool
+could keep accepting allocations after the texture-budget pressure
+state became active, although pending and pooled allocations count
+toward the native texture usage estimate.
+
+On Android, default-on gta4_native_trim_idle_images_on_pressure uses
+the existing texture-budget pressure state to reject new idle pool
+admissions and remove the age gate for the existing four-entry trim.
+The pressure state is the last texture budget poll result, not an
+Android system PSI or swap sensor. The initial pressure transition
+may therefore take effect on the next housekeeping call. Keep the
+existing synchronous pool destruction path and count budget; newly
+retired images bypass the pool and use the existing deferred reclaimer
+when eligible, otherwise the existing destruction fallback. Exact-key
+reuse of remaining entries is still permitted. When pressure clears,
+ordinary admissions and 600-frame trim age resume. Existing full
+drain/allocation recovery is unchanged. No modifications to active
+texture eviction, descriptors, completion checks, GPU fences,
+texture content or graphics settings. Set
+--gta4_native_trim_idle_images_on_pressure=false to restore prior behavior
+without rebuilding, or compare with the option enabled on the same APK.
+
+Exact tested header blob 4967d93df0294203ba09f5e15f842bdde51736ca
+and fixture 0033391697d41aaa881ca66591d639518f8f71fd.
+GCC and Clang -O3 -Wall -Wextra -Werror, and Clang ASan/UBSan -O1
+with no recovery each passed 200000 randomized operations against
+an independent deque model: 8850 admitted, 91141 rejected, 2758 reused,
+6090 trimmed, with exact bytes and order at every operation, frame
+reset, pressure transitions, full drain and submission eligibility.
+Explicit full-pool test verifies 32 MiB/64 entries, four immediate
+retirements under pressure, exact reuse, recovery and empty drain.
+No actual Vulkan handles, driver timing or complete NDK build tested.
+The maximum idle-pool retention affected is 32 MiB, not the full
+275915 KiB observed SwapPss. More allocation churn under pressure is
+possible; on-device benefit is unmeasured. Integration source-reviewed
+only. The baseline collector tracks the requested flag separately from
+effective runtime state.
+
+    root=glue/rexglue-sdk-main
+    clang++ -std=c++20 -O3 -Wall -Wextra -Werror \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_image_pressure_test.cpp" \
+      -o /tmp/native-image-pressure-test
+    /tmp/native-image-pressure-test
+
+Do not assume this resolves native heap swapping. Larger candidates
+include high-water retention of snapshot/command slab pools and the
+resident immutable resource payloads, which require measured lifetime
+and size distributions before reclamation changes. No global memory
+policy, clock or population change.
