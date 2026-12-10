@@ -17,6 +17,7 @@
 #include "native_spirv_legacy_mul.h"
 #include "native_vertex_cache.h"
 #include "native_index_conversion.h"
+#include "native_texture_duplicate_probe.h"
 #if defined(LIBERTY_ANDROID_SPECIALIZE_VERTEX_FIXUPS)
 #include "native_vertex_fixup.h"
 #endif
@@ -12243,6 +12244,14 @@ void Gta4NativeGraphicsSystem::CaptureNativeRetainedResources(uint32_t submitted
     }
   }
   std::unordered_set<uint64_t> superseded_generations;
+  // Deep-profile-only bounded sample. Keep owners alive while comparing
+  // outside the capture mutex; never read or alter guest memory here.
+  constexpr size_t kDuplicateSampleLimit = 4096;
+  constexpr size_t kDuplicateMinimumBytes = 64 * 1024;
+  constexpr uint64_t kDuplicateCompareBudget = 64ull * 1024 * 1024;
+  std::vector<std::shared_ptr<const NativeTextureResource>> duplicate_owners;
+  duplicate_owners.reserve(kDuplicateSampleLimit);
+  size_t duplicate_eligible = 0;
   {
     std::lock_guard lock(texture_resource_mutex_);
     superseded_generations = superseded_texture_release_generations_;
@@ -12261,7 +12270,29 @@ void Gta4NativeGraphicsSystem::CaptureNativeRetainedResources(uint32_t submitted
       resource.pending_release = superseded_generations.contains(texture->generation);
       resource.auxiliary = uint32_t(texture->info.format);
       append(resource);
+      if (!texture->gpu_produced && !texture->vector_font_replacement &&
+          texture->origin == NativeTextureOrigin::kGuestSnapshot &&
+          texture->detile_jobs.empty() &&
+          texture->payload.size() >= kDuplicateMinimumBytes) {
+        ++duplicate_eligible;
+        if (duplicate_owners.size() < kDuplicateSampleLimit)
+          duplicate_owners.push_back(texture);
+      }
     }
+  }
+  {
+    std::vector<NativeTexturePayloadView> views;
+    views.reserve(duplicate_owners.size());
+    for (const auto& texture : duplicate_owners)
+      views.push_back({texture->content_hash, texture->payload.data(), texture->payload.size()});
+    const auto duplicate_stats = ProbeNativeTextureDuplicates(views, kDuplicateCompareBudget);
+    REXLOG_INFO(
+        "gta4-native-texture-duplicates: frame={} eligible={} sampled={} unique_storage={} "
+        "sampled_bytes={} duplicate_count={} duplicate_bytes={} compared_bytes={} skipped_budget={}",
+        submitted_frame, duplicate_eligible, views.size(), duplicate_stats.unique_storage,
+        duplicate_stats.sampled_bytes, duplicate_stats.duplicate_count, duplicate_stats.duplicate_bytes,
+        duplicate_stats.compared_bytes, duplicate_stats.skipped_budget);
+    duplicate_owners.clear();
   }
   for (const auto& [generation, image] : native_texture_images_) {
     if (!image) {

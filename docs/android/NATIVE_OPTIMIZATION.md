@@ -5485,3 +5485,37 @@ byte storage separately from resource metadata requires auditing vector
 consumers, capture-pool destruction and unique-byte memory accounting.
 No evidence yet of sufficient exact duplicate content to justify the
 additional lookup/ownership overhead; measure duplicates first.
+
+
+### Exact cross-handle texture duplication probe
+
+Deep memory profiling (gta4_profile_native_memory_deep) now emits a
+gta4-native-texture-duplicates log at each retained-resource capture.
+Take at most 4096 immutable ordinary CPU guest texture owners with
+payload >= 64 KiB; exclude GPU-produced, replacement-font and detile
+resources. Hold owners only for this diagnostic and compare outside
+texture_resource_mutex_. Sort by stored content hash and size, count
+aliased storage once, and require exact memcmp with the first group
+representative. Comparison budget 64 MiB per capture. Report eligible,
+sampled, unique_storage, sampled_bytes, duplicate_count, duplicate_bytes,
+compared_bytes and skipped_budget. No deduplication or runtime texture
+lifetime change beyond temporary diagnostic owner pins. Hash collisions
+can hide duplicates, never establish equality. Sample truncation, hash
+collisions, comparison budget and exclusions make duplicate_bytes a
+lower bound for the sampled byte-storage opportunity, not RSS savings.
+The registry sample is not random; no extrapolation to all textures.
+Deep profiling adds sorting, comparison, potential paging and ownership
+overhead; run separately from the sustained performance benchmark.
+
+Local x86-64 GCC and Clang -O3 -Wall -Wextra -Werror and Clang ASan/UBSan
+(no recovery) each passed 20000 randomized alias/duplicate/budget cases
+and an explicit same-hash unequal-content collision. Actual helper blob
+4d293770c633ccf438d7bd327083a055a86a86e2, fixture
+fa59c88a610022b22a8a3c3fca0f6936dbe30fa7.
+NDK integration not compiled. No Android duplicate measurements yet.
+
+    root=glue/rexglue-sdk-main
+    clang++ -std=c++20 -O3 -Wall -Wextra -Werror \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_texture_duplicate_probe_test.cpp" -o /tmp/texture-duplicates
+    /tmp/texture-duplicates
