@@ -10,7 +10,19 @@ static inline void rex_lzx_copy_match(unsigned char *dest, size_t distance,
                                       size_t count) {
     const unsigned char *src = dest - distance;
     if (count < 24 || distance == 0) {
-        while (count--) *dest++ = *src++;
+#if defined(REX_LZX_FAST_SHORT_DISJOINT)
+        /* The two fixed-size transfers may overlap each other in the
+         * destination, but neither overlaps the source range. Every load
+         * and store remains inside the validated match. */
+        if (count >= 4 && distance >= count) {
+            if (count >= 16) { memcpy(dest, src, 16); memcpy(dest + count - 16, src + count - 16, 16); }
+            else if (count >= 8) { memcpy(dest, src, 8); memcpy(dest + count - 8, src + count - 8, 8); }
+            else { memcpy(dest, src, 4); memcpy(dest + count - 4, src + count - 4, 4); }
+        } else
+#endif
+        {
+            while (count--) *dest++ = *src++;
+        }
     } else if (distance >= count) {
         memcpy(dest, src, count);
     } else if (distance == 1) {
