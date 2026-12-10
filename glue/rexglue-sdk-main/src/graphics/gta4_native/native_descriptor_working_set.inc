@@ -152,17 +152,8 @@ bool Gta4NativeGraphicsSystem::PublishIndexedWorkingSet() {
                                        page.published_images.size(), images, emit);
     }
     if (page.samplers_dirty) {
-      const auto changed = [&](uint32_t i) {
-        return i >= page.published_samplers.size() ||
-               page.published_samplers[i].generation != page.sampler_slots[i].generation ||
-               page.published_samplers[i].sampler != page.sampler_slots[i].sampler;
-      };
-      for (uint32_t i = 0; i < samplers;) {
-        if (!changed(i)) { ++i; continue; }
-        const uint32_t first = i;
-        do { ++i; } while (i < samplers && changed(i));
-        emit(4, first, i);
-      }
+      NativeDescriptorSamplerChangedRuns(page.sampler_slots.data(), page.published_samplers.data(),
+                                         page.published_samplers.size(), samplers, emit);
     }
     if (!page.update_writes.empty())
       device->functions().vkUpdateDescriptorSets(device->device(), uint32_t(page.update_writes.size()),
