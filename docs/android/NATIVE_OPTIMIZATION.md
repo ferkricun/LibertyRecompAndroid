@@ -4930,3 +4930,78 @@ ARM64 device A/B remain pending. Keep the option OFF until validated.
 
 No fresh compile requested solely for this experiment. Population,
 graphics, audio quality and thermal protections are unchanged.
+
+
+## DSP follow-up: rejected peak scan and filter2 register candidates
+
+Do not keep accumulating speculative DSP substitutions without a
+representative device profile. Two isolated compressor peak-window
+prototypes (separate fixed-size full/tail scans, then interleaved
+prefix/suffix scans) were compared against the exact current header
+bfa80a41d0df947bc7ea10a93bc48cc243537adc. Both passed 20000 cases
+per compiler, including independent naive peak comparisons and
+exceptional-input fallback. Neither was published: the fixed full/tail
+variant was slower for descending input with Clang (37.438/43.862 ms)
+and random input with GCC (38.426/41.859 ms); interleaved scans regressed
+all five Clang patterns despite improving GCC. These are synthetic
+65536-block host trials (median of seven), not device timings.
+
+Re-inspected the actual sub_82936CE0 loops in the generated TU 74,
+with the existing redundant mode checks removed. Prototype 1 copies
+only live-in context FP registers into scalar locals and writes back
+only modified FP registers after the loop. Prototype 2 instead keeps
+r10/r11 (counter and address) local. Both retain the gain loads at their
+original positions, the separate double FMA then float rounding, all
+volatile reads/stores and all group branches. No changes were made to
+the production transform or generated code. Moving context writes
+could also change fault-time context observation; that is not tested.
+
+The standalone generator and fixture (blobs
+05927a7e14c31bdc8c669c5ba933e76d54f2ab16 and
+e9aecbdace418ca95bdd1d5936d3d97592a8c657) allow rerunning this
+comparison from the reviewed generated TU. The two normalized loop
+bodies were independently extracted from the actual remote source and
+reconstructed locally, verified by matching FNV-1a fingerprints
+7908ac1979e43faa and a4e72133ae3dacc. The generator's generate() path
+was executed against those matching bodies; the complete source
+extraction CLI has not been run locally against TU 74. The C++ model
+uses a simplified context and ordinary volatile guest memory, not the
+full production PPC context or exception behavior. Clang/GCC -O3
+-march=native -ffp-contract=off and Clang ASan/UBSan -O1 with no
+recovery each passed 80000 comparisons of finite randomized 32-group
+loops (including gain/sample alias), full backing memory and modeled
+FP/address/count state. Arbitrary NaN payloads and ARM64 not tested.
+
+Final synthetic x86-64 benchmark, 16384 blocks per trial (includes
+fixture copy), seven alternating trials, medians in ms:
+
+| Candidate / loop | Clang original/new | GCC original/new |
+|---|---:|---:|
+| Local FP / A | 54.165 / 56.992 | 44.902 / 45.523 |
+| Local FP / B | 47.019 / 48.210 | 49.893 / 45.543 |
+| Local address/count / A | 45.432 / 46.694 | 49.389 / 48.492 |
+| Local address/count / B | 47.212 / 45.576 | 47.321 / 46.836 |
+
+Timings varied across runs; no consistent improvement with Clang.
+Reject both substitutions for now rather than enable unmeasured
+DSP changes. Reproduction (from repository root):
+
+    root=glue/rexglue-sdk-main
+    mkdir -p /tmp/filter2-experiment
+    python3 "$root/tests/regression/filter2_loop_experiment.py" \
+      "$root/gta4-recomp/generated/gta4_recomp.74.cpp" \
+      --output /tmp/filter2-experiment/loops.inc
+    clang++ -std=c++20 -O3 -march=native -ffp-contract=off \
+      -I /tmp/filter2-experiment "$root/tests/regression/filter2_loop_experiment.cpp" \
+      -o /tmp/filter2-experiment/test
+    /tmp/filter2-experiment/test bench
+
+This block changes only the standalone experiment and documentation.
+No game performance improvement claimed, no graphics, audio,
+population, clocks or thermal policy changes. Next useful step:
+compile the accumulated default changes, keeping all new experimental
+options OFF; verify actual APK provenance, full NDK build and correctness,
+then collect a matched 600-second full-density thermal baseline with
+per-thread CPU and guest cadence. Use the new profile to choose the
+next structural bottleneck, before testing the NEON mixer and thermal
+experiments independently.
