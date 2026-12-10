@@ -6179,7 +6179,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
           base_format != xenos::TextureFormat::k_DXT3A &&
           guest_bytes_per_block == host_bytes_per_block &&
           info.endianness == xenos::Endian::kNone &&
-          TryAppendContiguousLinearTexture(payload, payload_offset,
+          TryAppendLinearTexture(payload, payload_offset,
               size_t(subresource_payload_size), layer_source, copy_block_width,
               copy_block_height, mip_depth, packed_offset_x, packed_offset_y,
               guest_extent.block_pitch_h, guest_extent.block_pitch_v,

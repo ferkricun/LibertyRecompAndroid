@@ -5240,3 +5240,50 @@ Build separately with LIBERTY_ANDROID_TRIM_IDLE_SNAPSHOT_SLABS=ON
 bash os/android/scripts/build_native_bundle.sh; default OFF. Compare
 with the same workload, starting thermal state and other flags. The
 immutable resource payload and streaming copy investigation remains open.
+
+
+## Packed linear texture capture from padded source rows
+
+Extend the existing direct contiguous append path to linear guest textures
+with source row or slice padding when the host destination is completely
+packed and the append offset needs no alignment padding. Existing caller
+gates exclude endian conversion, tiling and format conversion. Validate
+all source arithmetic, dimensions and the original signed source-offset
+limit before mutating the payload. Append the visible row bytes directly,
+or a whole visible slice when source pitch equals visible width, instead
+of zero-filling the destination followed by a second write. Keep the old
+path for copy units below 256 bytes, padded destinations, and nonempty
+vectors requiring capacity growth. The original contiguous fast path is
+preserved. No guest lifetime, source snapshot, hash, GPU upload, format
+or image-quality changes.
+
+Actual helper c551147d9fe7a34de81f705b4ee4b964c81f718f and regression
+f2add31be120487df27f9dced4ba6b6dad3aba65 match the local tested files.
+GCC/Clang -O3 and Clang ASan/UBSan passed 50000 randomized layouts each
+(31412 accepted, 18588 fallback), comparing all output bytes, prefix
+preservation and rejection without mutation. Synthetic x86-64 host
+benchmark: four-byte blocks, square textures, sixteen extra source
+blocks per row, reused capacity, seven alternating trials, identical
+sampled checksums, median milliseconds:
+
+| Width | Clang old/new | GCC old/new |
+|---|---:|---:|
+| 64 | 4.199 / 3.537 | 4.261 / 3.783 |
+| 128 | 5.628 / 3.926 | 5.812 / 3.977 |
+| 256 | 5.945 / 3.924 | 5.704 / 4.059 |
+| 512 | 7.335 / 5.081 | 7.892 / 5.236 |
+| 1024 | 14.527 / 9.929 | 15.005 / 10.373 |
+
+Benchmark compares zero-fill plus row memcpy with direct vector append,
+not the full renderer. Actual texture layout distribution and device
+bandwidth, frame time and energy are unknown. No NDK integration build
+or visual validation yet. The immutable geometry conversion cache still
+holds CPU converted payloads alongside guest snapshots and GPU copies.
+Do not release them without auditing host_data pointer users and
+persistent-buffer cache miss/reupload behavior.
+
+    root=glue/rexglue-sdk-main
+    clang++ -std=c++20 -O3 -Wall -Wextra -Werror \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_padded_texture_append_test.cpp" -o /tmp/padded-texture
+    /tmp/padded-texture bench
