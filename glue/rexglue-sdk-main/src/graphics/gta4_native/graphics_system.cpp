@@ -617,6 +617,9 @@ REXCVAR_DEFINE_UINT32(
 REXCVAR_DEFINE_UINT32(
     gta4_native_texture_memory_limit_mb, 0, "GTA IV/Graphics/Native Renderer",
     "Optional native texture heap budget cap in MiB (0 uses the Vulkan driver budget)");
+REXCVAR_DEFINE_BOOL(gta4_native_trim_idle_images_on_pressure, REX_PLATFORM_ANDROID,
+                    "GTA IV/Graphics/Native Renderer",
+                    "Release retired idle image allocations sooner under texture budget pressure");
 
 namespace rex::graphics::gta4_native {
 
@@ -18508,11 +18511,13 @@ void Gta4NativeGraphicsSystem::DestroyNativeTextureImage(NativeTextureImage& ima
   }
   const auto& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
+  const bool pool_pressure = texture_budget_pressure_active_ &&
+      REXCVAR_GET(gta4_native_trim_idle_images_on_pressure);
   if (image_allocation_pool_enabled_ && image.memory_accounted && image.allocation_pool_compatible &&
       image.resource.image && image.resource.memory && image.source &&
       CanDiscardNativeTextureImageContents(image.source->gpu_produced, !image.source->payload.empty()) &&
       texture_allocation_pool_.CanRetain(image.allocation_size, image.last_used_submission,
-                                         completed_command_buffer_submission_)) {
+                                         completed_command_buffer_submission_, pool_pressure)) {
     ReusableNativeImage reusable;
     reusable.resource = image.resource;
     reusable.view_components = image.view_components;
@@ -18527,7 +18532,7 @@ void Gta4NativeGraphicsSystem::DestroyNativeTextureImage(NativeTextureImage& ima
     // moving handles, after all old descriptors and GPU uses have retired.
     const bool retained = texture_allocation_pool_.Retain(image.allocation_key, std::move(reusable),
         image.allocation_size, image.last_used_submission, completed_command_buffer_submission_,
-        active_texture_frame_);
+        active_texture_frame_, pool_pressure);
     assert_true(retained);
     image.resource = {};
     image.packed_stencil_view = VK_NULL_HANDLE;
@@ -18626,7 +18631,9 @@ void Gta4NativeGraphicsSystem::TrimTextureAllocationPool(bool all) {
   auto* provider=static_cast<ui::vulkan::VulkanProvider*>(provider_.get());
   const auto* device=provider ? provider->vulkan_device() : nullptr;
   if(!device)return;
-  texture_allocation_pool_.Trim(active_texture_frame_, all ? 0 : 600, all ? SIZE_MAX : 4,
+  const bool pool_pressure = texture_budget_pressure_active_ &&
+      REXCVAR_GET(gta4_native_trim_idle_images_on_pressure);
+  texture_allocation_pool_.TrimForFrame(active_texture_frame_, all, pool_pressure,
       [&](const ReusableNativeImage& allocation) {
         const auto destroy_view = [&](VkImageView view) {
           if (view) device->functions().vkDestroyImageView(device->device(), view, nullptr);
