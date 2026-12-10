@@ -4,7 +4,7 @@ import re
 SYSTEM_COMMAND = (
     "echo MEMINFO; cat /proc/meminfo 2>&1; "
     "echo VMSTAT; cat /proc/vmstat 2>&1; "
-    "echo PSI_MEMORY; cat /proc/pressure/memory 2>&1"
+    "echo PSI_MEMORY; cat /proc/pressure/memory 2>&1; true"
 )
 MEMINFO_KEYS = ('MemTotal', 'MemAvailable', 'SwapTotal', 'SwapFree',
                 'SwapCached', 'Active(anon)', 'Inactive(anon)', 'SReclaimable')
