@@ -93,6 +93,10 @@ class NativeCommandPool {
   Statistics GetStatistics() const { return resource_.GetStatistics(); }
   // Only the serialized allocating producer may call this, never retirement.
   size_t TryTrimIdleSlab() { return resource_.TryTrimIdleSlab(); }
+  // Unlike GetStatistics(), this producer-only snapshot excludes cached local slots from live.
+  std::optional<Statistics> TryGetProducerStatistics() const {
+    return resource_.TryGetProducerStatistics();
+  }
 
   // Retire one completed batch without taking the shared free-list mutex for
   // each command. Destructors keep their original order and run outside the
@@ -195,6 +199,14 @@ class NativeCommandPool {
         if (slot.constructed)
           std::destroy_at(std::launder(reinterpret_cast<T*>(slot.storage)));
       return sizeof(Slab);
+    }
+    std::optional<Statistics> TryGetProducerStatistics() const {
+      std::unique_lock lock(mutex_, std::try_to_lock);
+      if (!lock.owns_lock()) return std::nullopt;
+      assert(live_ >= local_.size());
+      const size_t live = live_ - local_.size();
+      return Statistics{slab_count_, live, slab_count_ * kSlotsPerSlab - live,
+                        slab_count_ * sizeof(Slab)};
     }
     Statistics GetStatistics() const {
       std::lock_guard lock(mutex_);
