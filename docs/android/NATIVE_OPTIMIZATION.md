@@ -5132,3 +5132,68 @@ include high-water retention of snapshot/command slab pools and the
 resident immutable resource payloads, which require measured lifetime
 and size distributions before reclamation changes. No global memory
 policy, clock or population change.
+
+
+## Experimental fully idle CPU command slab reclamation
+
+NativeCommandPool allocates 64 stable slots per slab and previously
+retained every slab until the pool was destroyed. This can retain
+storage and recycled vector capacities from an earlier peak. Actual
+device slab occupancy and resident bytes have not been measured.
+The new Android opt-in gta4_native_trim_idle_command_slabs attempts
+one candidate per 30 submitted presents, on the serialized producer
+under command_capture_mutex_ but outside render_mutex_. Only the
+producer may access its private local_ list. Try-lock the shared
+return-list mutex, skip contention, keep at least 2048 free slots,
+and skip scans over 32768 free pointers. Visit slabs round robin.
+Only a slab with all 64 slots present in the two unique free lists
+can be detached. Preserve other free-list order and subtract removed
+local slots from the existing live_ accounting (which counts the
+private free cache as live). Unlink the slab while locked, then
+destroy any recycled objects and delete the slab outside that lock.
+No new per-command bookkeeping, no relocation or eviction of live
+commands. Existing capacity checks and retirement publication remain.
+The producer capture lock is still held during the bounded scan and
+destruction; churn and contention overhead are not measured.
+This is not an automatic response to Android memory pressure and is
+OFF by default pending validation.
+
+Independent gta4_native_command_pool_stats logs exact producer-side
+slab occupancy every 120 submitted presents, using try-lock and
+subtracting local cached slots from live. Retiring but not yet
+published slots count as live. reserved_bytes is slab storage only,
+not retained vector capacity, allocator overhead or RSS. A successful
+trim can also log the slab bytes deleted; physical RAM reclamation
+depends on the native allocator. Baseline collector preserves the
+requested flags and command-pool.txt within capture time bounds.
+
+Actual helper blob 1b44cf33a616838ec05177d38566fd213a693f21 and
+fixture 46a3f3e30e5de5ed62388337543ac5fce043953c matched local
+files. GCC and Clang -O3 -Wall -Wextra -Werror and Clang ASan/UBSan
+each passed 100000 randomized detachment checks (51948 accepted,
+48052 rejected), independent exact pointer membership and remaining
+order comparison. This tests the detach helper only. Full allocator
+integration fixture native_command_pool_integration_test.cpp
+(blob 414d32a53975c30b5a74c85dac9597f53aabd9e8) is added for the
+checkout: grow, concurrent batch return, trim, live object preservation,
+regrow, final drain and lifetime accounting. It has NOT been run
+locally against the full dependency graph. Integration source-reviewed;
+NDK build and device performance remain pending.
+
+    root=glue/rexglue-sdk-main
+    clang++ -std=c++20 -O3 -Wall -Wextra -Werror \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_idle_slab_trim_test.cpp" \
+      -o /tmp/native-idle-slab-trim-test
+    /tmp/native-idle-slab-trim-test
+
+For a device experiment enable both flags:
+    --gta4_native_trim_idle_command_slabs=true
+    --gta4_native_command_pool_stats=true
+
+Use the stats flag independently to measure the original allocator.
+No performance claim until occupancy, trim count, RSS/swap, frame
+tails and allocation churn are compared. Do not trim the snapshot
+allocator by the same method: its intrusive free links and class
+identification require a separate ownership-safe design.
+No population, graphics, audio or thermal policy changes.
