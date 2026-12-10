@@ -18,6 +18,16 @@ template <typename T>
 class NativeDeferredReleaser {
  public:
   using Batch = std::vector<std::shared_ptr<const T>>;
+  // Retain at most one empty owner vector, independently of pending batches.
+  static constexpr size_t kMaximumSpareOwners = 32768;
+  Batch TakeSpare(size_t required) {
+    Batch replacement;
+    if (!required || required > kMaximumSpareOwners) return replacement;
+    std::unique_lock lock(mutex_, std::try_to_lock);
+    if (lock.owns_lock() && spare_.capacity() >= required)
+      replacement.swap(spare_);
+    return replacement;
+  }
   NativeDeferredReleaser() : thread_([this] { Run(); }) {}
   ~NativeDeferredReleaser() {
     {
@@ -43,20 +53,28 @@ class NativeDeferredReleaser {
 #if defined(__ANDROID__)
     pthread_setname_np(pthread_self(), "GtaConstFree");
 #endif
-    std::unique_lock lock(mutex_);
     for (;;) {
-      condition_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
-      if (pending_.empty()) return;
-      Batch batch = std::move(pending_.front());
-      pending_.pop_front();
-      lock.unlock();
+      Batch batch;
+      {
+        std::unique_lock lock(mutex_);
+        condition_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
+        if (pending_.empty()) return;
+        batch.swap(pending_.front());
+        pending_.pop_front();
+      }
+      // Destroy owners outside the mutex and before making storage reusable.
       batch.clear();
-      lock.lock();
+      if (batch.capacity() && batch.capacity() <= kMaximumSpareOwners) {
+        std::lock_guard lock(mutex_);
+        if (batch.capacity() > spare_.capacity()) batch.swap(spare_);
+      }
+      // Uncached storage (or the displaced spare) is freed outside the lock.
     }
   }
   std::mutex mutex_;
   std::condition_variable condition_;
   std::deque<Batch> pending_;
+  Batch spare_;
   bool stopping_ = false;
   std::thread thread_;
 };
