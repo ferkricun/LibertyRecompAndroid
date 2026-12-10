@@ -159,6 +159,10 @@ REXCVAR_DEFINE_STRING(gta4_depth_handoff_transport, "buffer", "GTA IV/Graphics/N
                       "experimental attachment load/store preservation")
     .allowed({"buffer", "attachment"});
 
+REXCVAR_DEFINE_BOOL(gta4_native_trim_idle_command_slabs, false, "GTA IV/Graphics/Native Renderer",
+                    "Experimental bounded reclamation of fully idle CPU command slabs");
+REXCVAR_DEFINE_BOOL(gta4_native_command_pool_stats, false, "GTA IV/Diagnostics",
+                    "Log command slab occupancy every 120 submitted frames");
 REXCVAR_DEFINE_BOOL(gta4_native_async_constant_release, true, "GTA IV/Graphics/Native Renderer",
                     "Release a completed frame's constant versions on a background thread");
 REXCVAR_DEFINE_BOOL(gta4_native_fast_capacity, true, "GTA IV/Graphics/Native Renderer",
@@ -4145,6 +4149,25 @@ bool Gta4NativeGraphicsSystem::SubmitTitleCommand(uint32_t title_id, uint32_t ab
     std::memcpy(&present, title_command, sizeof(present));
     SignalGuestFrameComplete(present.device, present.submitted_frame);
   }
+#if defined(__ANDROID__)
+  // Still inside command_capture_mutex_, but outside render_mutex_. Never
+  // trim from the recorder or retirement thread: the local list is producer-owned.
+  if (title_header.type == CommandType::kPresent) {
+    const auto epoch = diagnostic_producer_epoch_;
+    if (epoch % 30 == 0 && REXCVAR_GET(gta4_native_trim_idle_command_slabs)) {
+      const size_t bytes = native_command_pool_.TryTrimIdleSlab();
+      if (bytes && REXCVAR_GET(gta4_native_command_pool_stats))
+        __android_log_print(ANDROID_LOG_INFO, "LibertyRecomp",
+                            "command-pool: trimmed_bytes=%zu", bytes);
+    }
+    if (epoch % 120 == 0 && REXCVAR_GET(gta4_native_command_pool_stats)) {
+      if (const auto stats = native_command_pool_.TryGetProducerStatistics())
+        __android_log_print(ANDROID_LOG_INFO, "LibertyRecomp",
+                            "command-pool: slabs=%zu live=%zu free=%zu reserved_bytes=%zu",
+                            stats->slabs, stats->live, stats->free, stats->reserved_bytes);
+    }
+  }
+#endif
   return true;
 }
 
