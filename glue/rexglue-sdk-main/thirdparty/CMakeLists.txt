@@ -310,6 +310,12 @@ endif()
 add_library(mspack STATIC
     ${_mspack_lzx_source}
 )
+if(ANDROID)
+    option(LIBERTY_ANDROID_FAST_LZX_SHORT_DISJOINT "Use fixed-size copies for short disjoint LZX matches" OFF)
+    if(LIBERTY_ANDROID_FAST_LZX_SHORT_DISJOINT AND LIBERTY_ANDROID_FAST_LZX_MATCH)
+        target_compile_definitions(mspack PRIVATE REX_LZX_FAST_SHORT_DISJOINT=1)
+    endif()
+endif()
 target_include_directories(mspack PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src/system")
 target_include_directories(mspack PUBLIC
     $<BUILD_INTERFACE:${MSPACK_DIR}>
