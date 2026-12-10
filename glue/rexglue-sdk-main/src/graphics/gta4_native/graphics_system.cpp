@@ -17,6 +17,9 @@
 #include "native_spirv_legacy_mul.h"
 #include "native_vertex_cache.h"
 #include "native_index_conversion.h"
+#if defined(LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD)
+#include "native_vertex_word_upload.h"
+#endif
 #if defined(LIBERTY_ANDROID_DISCARD_PERSISTENT_VERTEX_CONVERSIONS)
 #include "native_vertex_conversion_retention.h"
 #endif
@@ -9561,8 +9564,16 @@ Gta4NativeGraphicsSystem::NativePersistentBufferEntry* Gta4NativeGraphicsSystem:
 bool Gta4NativeGraphicsSystem::GetOrCreatePersistentBuffer(
     VkCommandBuffer command_buffer, const std::shared_ptr<const NativeBufferResource>& owner,
     const NativePersistentBufferKey& key, const uint8_t* source, VkDeviceSize size,
-    NativeUploadKind upload_kind, NativeUploadAllocation& allocation) {
+    NativeUploadKind upload_kind, NativeUploadAllocation& allocation
+#if defined(LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD)
+    , bool guest_word_order
+#endif
+    ) {
   const profile::CpuScope profile_scope(profile::CpuOp::kPersistentBuffer);
+#if defined(LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD)
+  if (guest_word_order && (!source || key.kind != NativePersistentBufferKind::kVertex))
+    return false;
+#endif
 
   if (!REXCVAR_GET(gta4_native_persistent_buffers) || !command_buffer || !owner ||
 #if defined(LIBERTY_ANDROID_DISCARD_PERSISTENT_VERTEX_CONVERSIONS)
@@ -9600,7 +9611,11 @@ bool Gta4NativeGraphicsSystem::GetOrCreatePersistentBuffer(
     entry.last_used_frame = active_texture_frame_;
     allocation.buffer = entry.buffer;
     allocation.offset = entry.offset;
+#if defined(LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD)
+    allocation.host_data = guest_word_order ? nullptr : source;
+#else
     allocation.host_data = source;
+#endif
     StageNativeFlightResource(NativeFlightResourceKind::kPersistentBuffer,
                               NativeVulkanHandleIdentity(entry.buffer), 0, key.generation);
     gpu_flight::Record("native.persistent-reuse", NativeVulkanHandleIdentity(entry.buffer),
@@ -9653,7 +9668,12 @@ bool Gta4NativeGraphicsSystem::GetOrCreatePersistentBuffer(
 
   NativePersistentBufferBlock& block = block_entry->second;
   if (block.mapping) {
-    std::memcpy(block.mapping + reserved.offset, source, size_t(size));
+#if defined(LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD)
+    if (guest_word_order)
+      CopyNativeGuestWordsToHost(block.mapping + reserved.offset, source, size_t(size));
+    else
+#endif
+      std::memcpy(block.mapping + reserved.offset, source, size_t(size));
     ui::vulkan::util::FlushMappedMemoryRange(
         static_cast<ui::vulkan::VulkanProvider*>(provider_.get())->vulkan_device(), block.memory,
         block.memory_type, VkDeviceSize(reserved.offset), block.allocation_size, size);
@@ -9666,7 +9686,12 @@ bool Gta4NativeGraphicsSystem::GetOrCreatePersistentBuffer(
       }
       return false;
     }
-    std::memcpy(staging.mapping, source, size_t(size));
+#if defined(LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD)
+    if (guest_word_order)
+      CopyNativeGuestWordsToHost(staging.mapping, source, size_t(size));
+    else
+#endif
+      std::memcpy(staging.mapping, source, size_t(size));
     auto* vulkan_provider = static_cast<ui::vulkan::VulkanProvider*>(provider_.get());
     const auto& dfn = vulkan_provider->vulkan_device()->functions();
     VkBufferCopy copy{};
@@ -9709,7 +9734,11 @@ bool Gta4NativeGraphicsSystem::GetOrCreatePersistentBuffer(
   allocation.buffer = entry.buffer;
   allocation.offset = entry.offset;
   allocation.mapping = block.mapping ? block.mapping + entry.offset : nullptr;
-  allocation.host_data = source;
+#if defined(LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD)
+    allocation.host_data = guest_word_order ? nullptr : source;
+#else
+    allocation.host_data = source;
+#endif
   StageNativeFlightResource(NativeFlightResourceKind::kPersistentBuffer,
                             NativeVulkanHandleIdentity(entry.buffer), 0, key.generation);
   gpu_flight::Record("native.persistent-upload", NativeVulkanHandleIdentity(entry.buffer),
@@ -23119,11 +23148,27 @@ bool Gta4NativeGraphicsSystem::UploadBufferResource(
       break;
     }
   }
+#if defined(LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD)
+  // Known float32 streams require only a write-only endian conversion.
+  // Avoid reading back mapped memory or allocating a CPU conversion vector.
+  const bool direct_word_upload = !converted_payload && command_buffer &&
+      REXCVAR_GET(gta4_native_persistent_buffers) &&
+      NativeVertexStreamWordCopyOnly(declaration.elements, vertex_stream, stream_state.stride);
+  if (direct_word_upload &&
+      GetOrCreatePersistentBuffer(command_buffer, resource, persistent_key,
+                                  resource->payload.data(), VkDeviceSize(resource->payload.size()),
+                                  NativeUploadKind::kVertex, allocation, true)) {
+    return uploads.Insert(persistent_key, allocation);
+  }
+#endif
 #if defined(LIBERTY_ANDROID_DISCARD_PERSISTENT_VERTEX_CONVERSIONS)
   // The owner keeps the original immutable guest bytes, but a matching GPU
   // entry needs neither them nor the converted CPU payload to bind a vertex
   // stream. Use the normal persistent lookup/touch path before reconverting.
   if (!converted_payload &&
+#if defined(LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD)
+      !direct_word_upload &&
+#endif
       GetOrCreatePersistentBuffer(command_buffer, resource, persistent_key, nullptr,
                                   VkDeviceSize(resource->payload.size()),
                                   NativeUploadKind::kVertex, allocation)) {

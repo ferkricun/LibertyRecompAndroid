@@ -1951,7 +1951,11 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
                                    const std::shared_ptr<const NativeBufferResource>& owner,
                                    const NativePersistentBufferKey& key, const uint8_t* source,
                                    VkDeviceSize size, NativeUploadKind upload_kind,
-                                   NativeUploadAllocation& allocation);
+                                   NativeUploadAllocation& allocation
+#if defined(LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD)
+                                   , bool guest_word_order = false
+#endif
+                                   );
   bool EnsureFrameConstantArenaCapacity();
   bool FindFrameConstantBuffer(NativeConstantBufferKind kind, uint64_t immutable_identity,
                                NativeUploadAllocation& allocation) const;

@@ -5334,3 +5334,57 @@ tails before selecting this option. No claimed FPS or RAM savings yet.
 
 Build separately with LIBERTY_ANDROID_DISCARD_PERSISTENT_VERTEX_CONVERSIONS=ON
 bash os/android/scripts/build_native_bundle.sh (OFF by default).
+
+
+## Experimental direct word conversion for float32 vertex streams
+
+The previous retention experiment removes the CPU conversion after a
+persistent upload, but first allocates and writes that intermediate
+vector and then copies it into mapped or staging memory. The opt-in
+LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD path bypasses the intermediate
+for a missing CPU variant with only known float32 declaration elements
+in the active stream (types 2C83A4, 2C23A5, 2A23B9, 1A23A6). Elements
+in other streams or at/after stride are ignored as in the original.
+Unknown/packed/16-bit/color/DEC3N elements conservatively fall back;
+the existing full conversion can read back its output, which may be
+expensive on non-host-cached mapped Vulkan memory. Direct conversion is
+write-only and uses the same word swap and partial tail algorithm as
+CopyGuestWordsToHost. Source remains the immutable guest snapshot.
+No GPU allocation, submission, staging lifetime, barriers, flushes or
+persistent key changes. Persistent lookup hits skip the conversion;
+misses convert after the same successful reservation or staging
+allocation. Failure falls back to the existing conversion/upload
+path. Direct vertex uploads leave host_data null; index and other
+callers retain the original behavior. Independently selectable from
+DISCARD_PERSISTENT_VERTEX_CONVERSIONS; both may be enabled, and the
+redundant lookup-only request is skipped after a direct attempt.
+Default OFF; original code path retained when not compiled in.
+
+Exact helper blob 14a5484ae3bb5fd8fd5f51507b4d0acbcf3a54d3 and test
+c170bdd821aae0d0fa3134beeb6dd23434d25424 passed actual local x86-64
+GCC and Clang -O3 -Wall -Wextra -Werror and Clang ASan/UBSan
+(no recovery), 100000 comparisons each (64337 synthetic declaration
+gates accepted, 35663 rejected). Exact independent byte reversal,
+unaligned offsets, partial words, destination guards, stream/stride
+and format gating. Does not execute the AArch64 NEON path, real
+declarations, Vulkan integration or device workload. No performance
+claim; mapped writes may perform differently from memcpy on the
+driver's memory type. Measure eligible fraction, conversion time,
+persistent upload bytes, RSS/swap and sustained frame tails.
+
+    root=glue/rexglue-sdk-main
+    clang++ -std=c++20 -O3 -Wall -Wextra -Werror \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_vertex_word_upload_test.cpp" -o /tmp/vertex-word-upload
+    /tmp/vertex-word-upload
+
+Enable via LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD=ON
+bash os/android/scripts/build_native_bundle.sh. Full NDK and device
+validation pending. No population, audio, image quality or thermal
+policy changes.
+
+Active texture payload release remains unsafe without a reconstruction
+contract: capture uses exact payload equality (not just hash), GPU
+image eviction/recreation and detile uploads use immutable bytes, and
+font and diagnostic consumers read them. Do not clear the shared
+texture vector or trust a hash as proof of equality.
