@@ -17,6 +17,9 @@
 #include "native_spirv_legacy_mul.h"
 #include "native_vertex_cache.h"
 #include "native_index_conversion.h"
+#if defined(LIBERTY_ANDROID_SPECIALIZE_VERTEX_FIXUPS)
+#include "native_vertex_fixup.h"
+#endif
 #if defined(LIBERTY_ANDROID_DIRECT_VERTEX_WORD_UPLOAD)
 #include "native_vertex_word_upload.h"
 #endif
@@ -2705,6 +2708,16 @@ VertexPayloadConversionCounts ConvertGuestVertexPayload(uint8_t* destination, co
     }
 
     const uint32_t component_16_count = GetVertexElement16BitComponentCount(element.type);
+#if defined(LIBERTY_ANDROID_SPECIALIZE_VERTEX_FIXUPS)
+    using NumericType = std::remove_cvref_t<decltype(shader_input->numeric_type)>;
+    const uint64_t count = ApplyNativeVertexFixup(
+        destination, source, size, size_t(stream_offset) + element.offset,
+        stride, component_16_count, element.type,
+        shader_input->numeric_type == NumericType::kUnsignedInteger);
+    if (component_16_count) counts.components_16 += count;
+    else if (element.type == 0x1A2187) counts.dec3n += count;
+    else if (element.type == 0x182886) counts.color_uint += count;
+#else
     const size_t element_size =
         component_16_count ? size_t(component_16_count) * sizeof(uint16_t) : sizeof(uint32_t);
     for (size_t vertex_offset = size_t(stream_offset) + element.offset;
@@ -2736,6 +2749,7 @@ VertexPayloadConversionCounts ConvertGuestVertexPayload(uint8_t* destination, co
         ++counts.color_uint;
       }
     }
+#endif
   }
   return counts;
 }

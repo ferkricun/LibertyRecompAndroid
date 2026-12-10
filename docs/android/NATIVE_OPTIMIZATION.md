@@ -5437,3 +5437,51 @@ device A/B pending. No quality, population, audio or thermal changes.
 
 Build with LIBERTY_ANDROID_RESERVE_TEXTURE_MIP_PAYLOAD=ON
 bash os/android/scripts/build_native_bundle.sh.
+
+
+## Experimental element-specialized vertex fixups
+
+The complex vertex conversion path performs the initial word swap, then
+walks each declaration element's vertices. Dispatch format-specific
+fixups once per element and skip walks with no corrections. Preserve
+shader-input lookup, element order, 16-bit source reads, DEC3N/color
+destination read-modify-write, stride and exact counter totals, including
+overlapping elements. The helper also avoids a potentially wrapping
+last-offset increment. No mapped-memory lifetime change, no direct
+complex-format upload. Default OFF, because host Clang gains are mixed.
+
+Actual local x86-64 GCC and Clang -O3 -Wall -Wextra -Werror and Clang
+ASan/UBSan (no recovery) each passed 100000 randomized payloads,
+451275 ordered element comparisons, including overlapping writes,
+unaligned offsets, non-fixup types, invalid/short ranges and unchanged
+guard bytes. Helper blob f5057e049896addab7c779c4477ac36181067497,
+fixture d8e60f5c48ecf923fab8cfe6c3e0262c2c2402cf. Synthetic 1 MiB
+payload benchmark, 256 repetitions, seven alternating trials, includes
+initial memcpy (not the original full word conversion), median ms:
+
+| Workload | GCC old/new | Clang old/new |
+|---|---:|---:|
+| No fixups | 21.886/6.073 | 6.043/5.892 |
+| 16-bit components | 29.049/31.050 | 34.102/31.910 |
+| DEC3N and integer color | 15.744/14.822 | 17.058/15.351 |
+| Mixed | 31.040/24.676 | 29.395/29.832 |
+
+Not a uniform improvement. Actual compiler optimization, format mix,
+ARM64 timing, full renderer and Android NDK build remain untested.
+Do not infer FPS gains. No quality, population, audio or thermal changes.
+
+    root=glue/rexglue-sdk-main
+    clang++ -std=c++20 -O3 -Wall -Wextra -Werror \
+      -I "$root/src/graphics/gta4_native" \
+      "$root/tests/regression/native_vertex_fixup_test.cpp" -o /tmp/vertex-fixup
+    /tmp/vertex-fixup bench
+
+Build with LIBERTY_ANDROID_SPECIALIZE_VERTEX_FIXUPS=ON
+bash os/android/scripts/build_native_bundle.sh.
+
+Cross-handle texture deduplication must not merge resource generation,
+fetch identity, detile jobs or GPU image lifetimes. Sharing immutable
+byte storage separately from resource metadata requires auditing vector
+consumers, capture-pool destruction and unique-byte memory accounting.
+No evidence yet of sufficient exact duplicate content to justify the
+additional lookup/ownership overhead; measure duplicates first.
