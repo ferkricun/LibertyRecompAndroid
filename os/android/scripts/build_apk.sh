@@ -15,4 +15,5 @@ EOF
 
 cd "$APP_DIR"
 ./gradlew --no-daemon "$TASK"
+python "$APP_DIR/scripts/native_bundle.py" record-apk "$APP_DIR/app/build/outputs/apk/$VARIANT/app-$VARIANT.apk"
 ls -la "$APP_DIR/app/build/outputs/apk/$VARIANT/"

@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from native_build_provenance import read_native_cache, sha256_file
+
 ROOT = Path(__file__).resolve().parents[3]
 APP = ROOT / "os/android/app/src/main"
 STAMP = ROOT / "out/android-native-manifest.json"
@@ -77,16 +79,45 @@ def snapshot():
                         "ANDROID_HOST_TAG": "unknown"}.items()}}
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "record-apk":
+        apk = Path(sys.argv[2])
+        recorded = json.loads(STAMP.read_text(encoding="utf-8"))
+        build = recorded.get("build_provenance")
+        if not isinstance(build, dict):
+            raise SystemExit("Native build provenance missing; rebuild native libraries")
+        # build_apk.sh verifies the native manifest before packaging. Record
+        # the exact packaged APK, not the file currently installed on a phone.
+        record = {"schema": 1, "apk_sha256": sha256_file(apk), "native_build": build,
+                  "native_manifest_sha256": sha256_file(STAMP)}
+        sidecar = apk.with_suffix(".provenance.json")
+        temp = sidecar.with_suffix(".tmp")
+        temp.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        temp.replace(sidecar)
+        print("APK provenance recorded: " + str(sidecar))
+        return
     if len(sys.argv) != 2 or sys.argv[1] not in ("record", "verify"):
-        raise SystemExit("Usage: native_bundle.py record|verify")
+        raise SystemExit("Usage: native_bundle.py record|verify|record-apk APK")
     current = snapshot()
     if sys.argv[1] == "record":
+        cache = Path(os.environ["BUILD_DIR"]) / "CMakeCache.txt"
+        current["build_provenance"] = {
+            "source_commit": git("rev-parse", "HEAD").decode().strip(),
+            "options": read_native_cache(cache),
+            "note": "CMake cache at native staging; source fingerprints and staged outputs are in the native manifest. Requested options can be disabled by source guards.",
+        }
         STAMP.parent.mkdir(parents=True, exist_ok=True)
         temp = STAMP.with_suffix(".tmp")
         temp.write_text(json.dumps(current, sort_keys=True), encoding="utf-8")
         temp.replace(STAMP)
-    elif not STAMP.is_file() or json.loads(STAMP.read_text()) != current:
-        raise SystemExit("Native manifest missing or stale; rebuild native libraries")
+    else:
+        if not STAMP.is_file():
+            raise SystemExit("Native manifest missing or stale; rebuild native libraries")
+        recorded = json.loads(STAMP.read_text(encoding="utf-8"))
+        # Verification can run on an APK-only host with restored artifacts
+        # and no CMake build tree. Do not substitute that host's cache.
+        build = recorded.pop("build_provenance", None)
+        if not isinstance(build, dict) or recorded != current:
+            raise SystemExit("Native manifest missing or stale; rebuild native libraries")
     print("Native manifest " + sys.argv[1] + " OK")
 
 if __name__ == "__main__":

@@ -229,6 +229,8 @@ def main():
                         help="Optional per-thread CPU snapshots at capture endpoints and thermal samples")
     parser.add_argument("--memory-pressure", action="store_true",
                         help="Capture process residency, system swap/reclaim/PSI and guest thread-start logs")
+    parser.add_argument("--apk-provenance", type=Path,
+                        help="Optional build APK sidecar; verify installed single-APK SHA-256 before capture")
     parser.add_argument("--scene", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -321,6 +323,22 @@ def main():
     meta["requested_experiment_flags"] = (
         None if raw_args.startswith("UNAVAILABLE:") else
         [line for line in raw_args.splitlines() if line.strip().startswith(tracked)])
+    if args.apk_provenance:
+        from native_build_provenance import (
+            match_apk_record, parse_apk_sha256, parse_installed_apk_paths,
+        )
+        installed = parse_installed_apk_paths(optional("shell", "pm", "path", args.package))
+        installed_sha = parse_apk_sha256(optional("shell", "sha256sum " + shlex.quote(installed))) if installed else None
+        try:
+            record = json.loads(args.apk_provenance.read_text(encoding="utf-8"))
+            matched = match_apk_record(record, installed_sha)
+        except (OSError, ValueError):
+            matched = None
+        meta["installed_apk_sha256"] = installed_sha
+        meta["native_build_provenance"] = matched
+        meta["apk_provenance_status"] = "matched" if matched is not None else "unverified"
+        if matched is None:
+            print("WARNING: APK provenance unavailable or mismatched; no build options attributed")
     (args.out / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n")
     def memory_snapshot():
         begin = time.monotonic()

@@ -5519,3 +5519,59 @@ NDK integration not compiled. No Android duplicate measurements yet.
       -I "$root/src/graphics/gta4_native" \
       "$root/tests/regression/native_texture_duplicate_probe_test.cpp" -o /tmp/texture-duplicates
     /tmp/texture-duplicates
+
+
+## LZX repeat candidate rejected; native build provenance
+
+The existing nonwrapping LZX match helper was compared with a
+power-of-two repeated 64-bit pattern candidate for distances 1/2/4/8,
+length >= 8 and overlap. The input snapshot, dictionary ownership,
+wrapping matches and bit decoding were not changed. A local C model of
+the current default helper (short disjoint experiment OFF) passed
+200000 full-buffer differential comparisons against the scalar forward
+loop with GCC and Clang -O3 and Clang ASan/UBSan (3047 candidate
+matches); benchmark used 524288 successive operations per trial, seven
+alternating trials, identical sampled checksums. Median host ms:
+
+| Distribution | GCC old/new | Clang old/new |
+|---|---:|---:|
+| Power-of-two distance, short | 7.170/8.475 | 7.145/9.118 |
+| Power-of-two distance, long | 13.342/13.704 | 13.209/13.647 |
+| Power-of-two distance, mixed | 13.301/13.465 | 13.386/13.474 |
+| Random distance, mixed | 11.028/11.760 | 11.089/11.798 |
+
+Reject this candidate; no production decoder change. A whole-decoder
+asset corpus, actual ARM64 timings and fresh guest function samples
+are more useful than additional speculative match loops.
+
+The native manifest now records the source HEAD and selected actual
+CMake cache options at native staging, plus PGO mode/profile SHA-256
+rather than the profile path. Native verification still checks source,
+toolchain and staged output hashes without needing a CMake cache on
+the APK-only host. Package a sidecar next to the APK after Gradle:
+app-debug.provenance.json (or release equivalent). It records the APK
+SHA-256 and the native manifest digest. Pass --apk-provenance with that
+sidecar to native_baseline.py: before timed capture it hashes the
+installed APK using adb and attributes recorded build settings only
+if the single APK matches. Split APKs, inaccessible paths, malformed
+sidecars or mismatches are unverified. This is local build evidence,
+not a signed attestation or proof of effective CVar state, source-guard
+activation or compile definitions; the source HEAD does not prove a
+clean working tree. Existing native manifests lack the additional
+provenance and require rebuilding once. No runtime changes.
+
+Three local Python unit tests passed (cache options and PGO hashing,
+installed identity parsing, matching/mismatch), exact helper/test blobs
+5d1ff863f2d675b85251acb1b73832a4d5f1bed1 and
+80e289edcbf2bdd266265ab7a62c683c8666761c. Android Gradle/ADB integration
+not exercised. Example:
+
+    python3 os/android/scripts/native_build_provenance_test.py
+    python3 os/android/scripts/native_baseline.py --scene dense-memory \
+      --seconds 600 --thermal-interval 15 --thread-cpu --memory-pressure \
+      --apk-provenance os/android/app/build/outputs/apk/debug/app-debug.provenance.json \
+      --out out/dense-memory-verified
+
+No new experimental performance option enabled, no population, quality,
+audio or thermal change. Collect a new matched baseline after the next
+full Android build, before choosing further native guest substitutions.
