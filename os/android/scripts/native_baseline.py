@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 
 from native_baseline_metrics import (parse_thread_snapshot, summarize_guest_windows,
                                      summarize_thread_cpu)
+from native_memory_pressure import (SYSTEM_COMMAND, STATUS_KEYS, kib_fields,
+                                    system_memory, system_deltas, thread_start_lines)
 
 
 def summarize(samples):
@@ -225,6 +227,8 @@ def main():
                         help="Optional thermal/clock sampling interval in seconds (0 disables)")
     parser.add_argument("--thread-cpu", action="store_true",
                         help="Optional per-thread CPU snapshots at capture endpoints and thermal samples")
+    parser.add_argument("--memory-pressure", action="store_true",
+                        help="Capture process residency, system swap/reclaim/PSI and guest thread-start logs")
     parser.add_argument("--scene", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -300,6 +304,7 @@ def main():
         "pid": pid, "layer": layer,
         "thermal_interval_seconds": args.thermal_interval,
         "thread_cpu_enabled": args.thread_cpu,
+        "memory_pressure_enabled": args.memory_pressure,
     }
     # Record the requested launch flags, not a claim about effective runtime state.
     raw_args = optional("shell", "cat", "/sdcard/Android/data/" + args.package + "/files/args.txt")
@@ -309,12 +314,42 @@ def main():
                "--gta4_native_audio_ramped_mix", "--gta4_native_audio_filter",
                "--gta4_android_guest_mixer_priority",
                "--gta4_native_frame_timeline", "--gta4_android_adaptive",
-               "--gta4_fps_guard", "--gta4_draw_distance")
+               "--gta4_fps_guard", "--gta4_draw_distance",
+               "--gta4_native_texture_memory_limit_mb", "--gta4_native_texture_budget_poll_frames")
     meta["requested_experiment_flags"] = (
         None if raw_args.startswith("UNAVAILABLE:") else
         [line for line in raw_args.splitlines() if line.strip().startswith(tracked)])
     (args.out / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n")
+    def memory_snapshot():
+        begin = time.monotonic()
+        raw_system = optional("shell", SYSTEM_COMMAND)
+        system_time = (begin + time.monotonic()) / 2
+        begin = time.monotonic()
+        raw_status = optional("shell", "run-as " + shlex.quote(args.package) +
+                              " cat /proc/" + pid + "/status")
+        status_time = (begin + time.monotonic()) / 2
+        return {"system": system_memory(raw_system), "process_status_kib": kib_fields(raw_status, STATUS_KEYS),
+                "raw_system": raw_system, "raw_status": raw_status}, system_time, status_time
+
+    def memory_endpoint(name):
+        sample, _, _ = memory_snapshot()
+        (args.out / (name + "-memory-pressure.json")).write_text(json.dumps(sample, indent=2) + "\n")
+        raw_rollup = optional("shell", "run-as " + shlex.quote(args.package) +
+                              " cat /proc/" + pid + "/smaps_rollup")
+        (args.out / (name + "-smaps-rollup.txt")).write_text(raw_rollup)
+        return sample
+
+    def save_thread_starts(name, raw=None):
+        if raw is None:
+            raw = optional("logcat", "-d", "-v", "epoch", "--pid=" + pid, "-s", "LibertyRecomp:W")
+        records = thread_start_lines(raw)
+        note = raw if raw.startswith("UNAVAILABLE:") else "\n".join(records) + "\n"
+        (args.out / (name + "-thread-starts.txt")).write_text(note)
+
+    if args.memory_pressure:
+        save_thread_starts("before")
     snapshot("before")
+    memory_before = memory_endpoint("before") if args.memory_pressure else None
     audio_start = optional("shell", "date", "+%s").strip()
     tick_raw = optional("shell", "getconf", "CLK_TCK").strip()
     tick_hz = int(tick_raw) if tick_raw.isdecimal() and int(tick_raw) > 0 else None
@@ -373,6 +408,8 @@ def main():
         )
         previous_time, previous_cpu = cpu_start, cpu_before
         previous_thread_time, previous_threads = thread_start, thread_before
+        previous_system = None
+        previous_system_time = None
         with (args.out / "thermal-series.jsonl").open("w") as series:
             while not stop_thermal.is_set():
                 begin = time.monotonic()
@@ -393,6 +430,16 @@ def main():
                         previous_threads, threads, thread_time - previous_thread_time, tick_hz)
                     sample["host_elapsed_end_s"] = round(time.monotonic() - start, 3)
                     previous_thread_time, previous_threads = thread_time, threads
+                if args.memory_pressure:
+                    memory, system_time, status_time = memory_snapshot()
+                    memory["system_elapsed_s"] = round(system_time - start, 3)
+                    memory["process_status_elapsed_s"] = round(status_time - start, 3)
+                    memory["system_delta"] = system_deltas(previous_system, memory["system"])
+                    memory["system_window_seconds"] = (None if previous_system_time is None else
+                                                        system_time - previous_system_time)
+                    previous_system, previous_system_time = memory["system"], system_time
+                    sample["memory_pressure"] = memory
+                    sample["host_elapsed_end_s"] = round(time.monotonic() - start, 3)
                 previous_time, previous_cpu = cpu_time, cpu
                 series.write(json.dumps(sample) + "\n")
                 series.flush()
@@ -422,6 +469,9 @@ def main():
         if thermal_thread is not None:
             thermal_thread.join()
     snapshot("after")
+    memory_after = memory_endpoint("after") if args.memory_pressure else None
+    if args.memory_pressure:
+        save_thread_starts("after")
     final_pid = adb("shell", "pidof", process).strip()
     if final_pid != pid:
         raise SystemExit("Game process changed during measurement; results invalid")
@@ -460,6 +510,16 @@ def main():
     if args.thread_cpu:
         summary["thread_cpu"] = summarize_thread_cpu(
             thread_before, thread_after, thread_end - thread_start, tick_hz)
+    if args.memory_pressure:
+        summary["memory_pressure"] = {
+            "before": {k: memory_before[k] for k in ("system", "process_status_kib")},
+            "after": {k: memory_after[k] for k in ("system", "process_status_kib")},
+            "system_endpoint_delta": system_deltas(memory_before["system"], memory_after["system"]),
+            "note": ("System swap/reclaim/PSI counters include every process, not just the game. "
+                     "Endpoint readings bracket the capture plus diagnostic overhead. "
+                     "Missing fields are unavailable, not zero. Match thread-start records "
+                     "to PID/TID and lifetime; startup lines may have rotated out of logcat."),
+        }
     summary["max_poll_gap_s"] = max_gap
     summary["host_sampling_seconds"] = last_poll - start
     summary["quality_warning"] = (
