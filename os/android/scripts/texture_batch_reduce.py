@@ -47,7 +47,7 @@ def reduce_dictionary(original, budget, min_side=256, max_drops=1, allow_compres
             if len(current) <= budget:
                 best, best_count = current, len(accepted)
     codec = {'mode': 'stored'}
-    if best is None and accepted and allow_compression:
+    if len(accepted) > best_count and allow_compression:
         compact, stats = compact_resource(current)
         attempts.append({'status': 'recompressed', 'bytes': len(compact), **stats})
         if len(compact) <= budget:
