@@ -17,6 +17,8 @@ from texture_img_replace import index, replace, PROTECTED as ARCHIVE_PROTECTED
 
 def reduce_dictionary(original, budget, min_side=256, max_drops=1, allow_compression=True):
     """Try large candidates first; retain the best fitting intermediate result."""
+    # Fixed IMG allocation is only a ceiling; do not increase streaming I/O.
+    budget = min(budget, len(original))
     meta = inspect(original)
     if any(TEXTURE_PROTECTED.search(x['name']) for x in meta['textures']):
         return None, {'status': 'protected_dictionary', 'attempts': []}
@@ -48,11 +50,17 @@ def reduce_dictionary(original, budget, min_side=256, max_drops=1, allow_compres
                 best, best_count = current, len(accepted)
     codec = {'mode': 'stored'}
     if len(accepted) > best_count and allow_compression:
-        compact, stats = compact_resource(current)
-        attempts.append({'status': 'recompressed', 'bytes': len(compact), **stats})
-        if len(compact) <= budget:
-            best, best_count = compact, len(accepted)
-            codec = {'mode': 'hybrid', **stats}
+        try:
+            compact, stats = compact_resource(current)
+        except ValueError as exc:
+            # A failed independent decode must never publish the candidate.
+            # Preserve any earlier verified stored-block reduction.
+            attempts.append({'status': 'compression_rejected', 'reason': str(exc)})
+        else:
+            attempts.append({'status': 'recompressed', 'bytes': len(compact), **stats})
+            if len(compact) <= budget:
+                best, best_count = compact, len(accepted)
+                codec = {'mode': 'hybrid', **stats}
     if best is None:
         return None, {'status': 'no_fitting_reduction', 'attempts': attempts}
     final = inspect(best)
