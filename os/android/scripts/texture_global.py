@@ -6,11 +6,11 @@ archives are rewritten. Deploy is explicit; each replacement is hash checked.
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
-import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
 import shlex
+import shutil
 import subprocess
 from texture_asset_inventory import ANDROID_GAME, remote_inventory, PROTECTED as UI
 from texture_img_replace import PROTECTED
@@ -74,7 +74,13 @@ def process_one(root,path,key,profile):
     dest.parent.mkdir(parents=True,exist_ok=True)
     side,drops=PROFILES[profile]
     if source.suffix.lower()=='.img':
-        report=plan_archive(source,key,side,drops,4096,256*1048576,dest)
+        try:
+            report=plan_archive(source,key,side,drops,4096,256*1048576,dest)
+        except ValueError as exc:
+            # Unsupported archive or rejected publication: keep it unchanged.
+            if dest.exists():
+                raise RuntimeError('rejected archive unexpectedly published') from exc
+            return {'path':path,'status':'unsupported_archive','reason':str(exc),'members':[]}
         members=report['members']
     else:
         if source.stat().st_size>MAX_DECODE:
@@ -106,9 +112,12 @@ def prepare(prefix,root,profile,jobs):
     pull(prefix,ANDROID_GAME+'/aes_key.bin',keyfile)
     key=keyfile.read_bytes()
     if len(key)!=32: raise ValueError('invalid local key')
+    candidates=sorted((path,size) for path,size in remote_inventory(prefix,ANDROID_GAME) if eligible(path))
+    required=2*sum(size for _,size in candidates)+1024**3
+    if shutil.disk_usage(root).free < required:
+        raise ValueError('not enough PC disk space for original and optimized copies')
     records={}
-    for path,size in sorted(remote_inventory(prefix,ANDROID_GAME)):
-        if not eligible(path): continue
+    for path,size in candidates:
         live=ANDROID_GAME+'/'+path
         original=live
         legacy=LEGACY.get(path)
@@ -119,6 +128,7 @@ def prepare(prefix,root,profile,jobs):
                        'original_bytes':(root/'original'/path).stat().st_size}
         print('pulled',path,flush=True)
     failures={}
+    skipped={}
     totals={'files_examined':len(records),'files_optimized':0,'resources_optimized':0,
             'graphics_removed':0,'stored_removed':0,'textures_reductions':0}
     reportdir=root/'reports'
@@ -135,6 +145,8 @@ def prepare(prefix,root,profile,jobs):
             report=reportdir/(path+'.json')
             report.parent.mkdir(parents=True,exist_ok=True)
             write_json(report,r)
+            if r['status'].startswith('unsupported'):
+                skipped[path]=r.get('reason',r['status'])
             dst=root/'optimized'/path
             record=records[path]
             if dst.is_file():
@@ -151,7 +163,7 @@ def prepare(prefix,root,profile,jobs):
                 record['optimized_sha256']=record['original_sha256']
             print(r['status'],path,flush=True)
     changes=[r for r in records.values() if 'optimized_sha256' in r]
-    summary={'profile':profile,**totals,'failures':failures}
+    summary={'profile':profile,**totals,'unsupported_files':skipped,'failures':failures}
     write_json(root/'summary.json',summary)
     write_json(root/'manifest.json',{'schema':1,'changes':changes,'failures':failures})
     print(json.dumps(summary,indent=2))
