@@ -2299,6 +2299,8 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   ShaderOverrideMode shader_override_mode_ = ShaderOverrideMode::kPair;
   ModernShaderFramePolicy modern_shader_frame_;
   uint32_t producer_postfx_half_scene_ = 0;
+  // Command capture is serialized; retain full guest mip chains for radar draws.
+  uint32_t producer_radar_depth_ = 0;
   PostFxScheduler postfx_scheduler_;
   std::shared_ptr<const NativeTextureResource> postfx_filtered_scene_;
   ModernShaderDiagnostics modern_diagnostics_;
