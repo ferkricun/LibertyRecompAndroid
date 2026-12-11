@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Experimental offline XTD mip relocation; never edit input or IMG archives.
 Uses uncompressed LZX blocks solely for format proof. Not a shipping compressor.
-Only explicitly selected, large square, tiled BC textures in validated XTDs.
+Only explicitly selected, large power-of-two tiled BC textures in validated XTDs.
 """
 import argparse
 import json
@@ -33,7 +33,7 @@ def store_lzx(payload):
     return bytes(result)
 
 
-def repack(data, target):
+def repack(data, target, allow_single=False):
     sys_size, gfx_size, frames, order = unpack_resource(data)
     raw = decode_frames(frames, sys_size + gfx_size)
     system, gfx = bytearray(raw[:sys_size]), raw[sys_size:]
@@ -44,19 +44,27 @@ def repack(data, target):
     t = matches[0]
     words = lambda x: [int(v, 16) for v in x['fetch_words']]
     w = words(t)
-    side, levels = t['width'], t['levels']
-    if (side != t['height'] or side not in (256, 512, 1024, 2048) or
-            levels < 3 or levels > side.bit_length() or t['format_id'] not in (18, 19, 20) or
-            not w[0] & 0x80000000 or (w[0] >> 22) & 511 != side // 32 or
+    width, height, levels = t['width'], t['height'], t['levels']
+    single = levels == 1
+    allowed = (128, 256, 512, 1024, 2048)
+    if (width not in allowed or height not in allowed or max(width, height) < 256 or
+            (levels < 3 and not (single and allow_single)) or
+            levels > max(width, height).bit_length() or t['format_id'] not in (18, 19, 20) or
+            not w[0] & 0x80000000 or (w[0] >> 22) & 511 != width // 32 or
             w[1] & 1024 or w[2] >> 26 or (w[5] >> 9) & 3 != 1 or
             (w[4] >> 2) & 15 or (w[4] >> 6) & 15 != levels - 1):
         raise ValueError('unsupported target layout')
     block_bytes = 8 if t['format_id'] == 18 else 16
     start = t['graphics_base_offset']
     old_mip = t['graphics_mip_offset']
-    end = start + (side // 4) ** 2 * block_bytes
-    first_retained_size = (side // 8) ** 2 * block_bytes
-    if any(x % PAGE for x in (start, end, old_mip, first_retained_size)):
+    # BC block rows/columns occupy 32x32-block tiles, including small mips.
+    def storage(w, h):
+        return ((w + 127) // 128) * ((h + 127) // 128) * 1024 * block_bytes
+    end = start + storage(width, height)
+    first_retained_size = storage(width // 2, height // 2)
+    if first_retained_size >= end - start:
+        raise ValueError('tile padding eliminates reduction')
+    if any(x % PAGE for x in (start, end, first_retained_size)) or (not single and old_mip % PAGE):
         raise ValueError('unaligned selected texture storage')
     pointers = {}
     for x in items:
@@ -70,15 +78,23 @@ def repack(data, target):
     # Only remove an entire exclusive span bounded by known adjacent pointers.
     if next((a for a in addresses if a > start), gfx_size) != end:
         raise ValueError('base interval not exclusive and exact')
-    if start <= old_mip < end or old_mip + first_retained_size >= next((a for a in addresses if a > old_mip), gfx_size):
+    if not single and (start <= old_mip < end or old_mip + first_retained_size >= next((a for a in addresses if a > old_mip), gfx_size)):
         raise ValueError('retained mip span not exclusive')
     # Reject unrecognized aligned candidate graphics pointers conservatively.
     for off in range(0, sys_size - 3, 4):
         v = struct.unpack_from('>I', system, off)[0]
         if v >> 28 == 6 and (v & 0x0fffffff) < gfx_size and off not in pointers:
             raise ValueError(f'unrecognized possible graphics reference at {off:#x}')
-    removed = end - start
-    new_gfx = gfx[:start] + gfx[end:]
+    replacement = b''
+    if single:
+        from texture_bc_reduce import halve_bc3
+        if t['format_id'] != 20 or w[5] & 0xfffff800:
+            raise ValueError('single-level experiment requires unpacked BC3')
+        replacement = halve_bc3(gfx[start:end], width, height, (w[1] >> 6) & 3)
+        if len(replacement) != first_retained_size:
+            raise ValueError('unexpected resampled storage size')
+    removed = end - start - len(replacement)
+    new_gfx = gfx[:start] + replacement + gfx[end:]
     def relocate(a):
         if start <= a < end:
             raise ValueError('pointer into deleted interval')
@@ -91,17 +107,21 @@ def repack(data, target):
     base_word = t['fetch_offset'] + 32
     mip_word = t['fetch_offset'] + 48
     for off, address in pointers.items():
+        if off == base_word and single:
+            set_pointer(off, start)
+            continue
         if off == base_word:
             address = old_mip
         elif off == mip_word:
             address = old_mip + first_retained_size
         set_pointer(off, relocate(address))
-    new_side = side // 2
-    struct.pack_into('>HHI', system, t['object_offset'] + 28, new_side, new_side, levels-1)
+    new_width, new_height = width // 2, height // 2
+    new_levels = 1 if single else levels - 1
+    struct.pack_into('>HHI', system, t['object_offset'] + 28, new_width, new_height, new_levels)
     fetch = t['fetch_offset'] + 28
-    struct.pack_into('>I', system, fetch, (w[0] & ~(511 << 22)) | ((new_side // 32) << 22))
-    struct.pack_into('>I', system, fetch + 8, (new_side-1) | ((new_side-1) << 13))
-    struct.pack_into('>I', system, fetch + 16, (w[4] & ~(15 << 6)) | ((levels-2) << 6))
+    struct.pack_into('>I', system, fetch, (w[0] & ~(511 << 22)) | ((max(128, new_width) // 32) << 22))
+    struct.pack_into('>I', system, fetch + 8, (new_width-1) | ((new_height-1) << 13))
+    struct.pack_into('>I', system, fetch + 16, (w[4] & ~(15 << 6)) | ((new_levels-1) << 6))
     flags = struct.unpack_from(order + 'I', data, 8)[0]
     quantum = 1 << (8 + ((flags >> 26) & 15))
     if len(new_gfx) % quantum or not 0 < len(new_gfx) // quantum <= 2047:
@@ -121,10 +141,12 @@ def repack(data, target):
     for old, new in zip(items, new_items):
         if old['name'] != new['name'] or old['hash'] != new['hash']:
             raise ValueError('dictionary identity changed')
-        expected = (new_side, new_side, levels-1) if old is t else (old['width'], old['height'], old['levels'])
+        expected = (new_width, new_height, new_levels) if old is t else (old['width'], old['height'], old['levels'])
         if (new['width'], new['height'], new['levels']) != expected or new['format_id'] != old['format_id']:
             raise ValueError('unexpected texture descriptor change')
-    return result, {'texture': target, 'old_side': side, 'new_side': new_side,
+    return result, {'texture': target, 'old_side': width, 'new_side': new_width,
+                    'old_height': height, 'new_height': new_height,
+                    'method': 'BC3 resample' if single else 'reuse mip',
                     'graphics_before': gfx_size, 'graphics_after': ng, 'removed': removed,
                     'stored_before': len(data), 'stored_after': len(result),
                     'roundtrip': 'exact', 'codec': 'LZX stored blocks, experimental'}
@@ -134,13 +156,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('input', type=Path)
     p.add_argument('--texture', required=True)
+    p.add_argument('--resample-single', action='store_true', help='explicitly allow experimental BC3 resampling')
     p.add_argument('--output', type=Path, help='optional NEW standalone XTD; never an installed asset')
     a = p.parse_args()
     if PROTECTED.search(a.input.name):
         p.error('protected input')
     if a.input.stat().st_size > 64 * 1024 * 1024:
         p.error('input exceeds safety limit')
-    result, report = repack(a.input.read_bytes(), a.texture)
+    result, report = repack(a.input.read_bytes(), a.texture, a.resample_single)
     print(json.dumps(report, indent=2))
     if a.output:
         # No overwrite, including original input, and no archive publication.
