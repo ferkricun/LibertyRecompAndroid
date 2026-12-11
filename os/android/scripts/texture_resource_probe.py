@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only RSC5 and plaintext IMG3 metadata probe for installed GTA IV assets.
+"""Read-only RSC5 and IMG3 metadata probe for installed GTA IV assets.
 
 Format reference: pinned SparkIV/RageLib ResourceHeader and IMG TOC classes.
 The Xbox texture object layout is NOT the PC grcTexturePC layout. No writes,
@@ -7,7 +7,6 @@ resource decompression or mip offsets are inferred here.
 """
 import argparse
 import collections
-import io
 import json
 from pathlib import Path, PurePosixPath
 import shlex
@@ -32,10 +31,43 @@ def rsc_header(data):
         raise ValueError('not RSC5')
     kind, flags = struct.unpack_from(order + 'II', data, 4)
     # RageLib reads the codec marker little endian even on big endian RSC.
-    codec = {b'\x05\xf5': 'LZX', b'\x78\xda': 'zlib'}.get(data[12:14], 'unknown')
+    codec = {b'\x05\xf5': 'LZX', b'\x0f\xf5': 'observed_0ff5_unverified', b'\x78\xda': 'zlib'}.get(data[12:14], 'unknown')
     return {'endian': 'little' if order == '<' else 'big', 'resource_type': kind,
             'flags': f'{flags:08x}', 'codec_marker': data[12:14].hex(), 'codec': codec,
             **sizes(flags)}
+
+
+def transform_img_index(data, key, *, encrypt=False):
+    """SparkIV index transform: 16 AES-256 ECB passes on complete blocks."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    if len(key) != 32:
+        raise ValueError('installed IMG key must be exactly 32 bytes')
+    n = len(data) & ~15
+    body = data[:n]
+    if n:
+        cipher = Cipher(algorithms.AES(key), modes.ECB())
+        for _ in range(16):
+            ctx = cipher.encryptor() if encrypt else cipher.decryptor()
+            body = ctx.update(body) + ctx.finalize()
+    return body + data[n:]
+
+
+def read_img_index(read_prefix, length, key=None):
+    raw_header = read_prefix(20)
+    header = raw_header
+    encrypted = header[:4] not in (b'\x52\x2a\x4e\xa9', b'\xa9\x4e\x2a\x52')
+    if encrypted and key is not None:
+        header = transform_img_index(header, key)
+    _, _, toc = img_header(header, length)
+    raw = read_prefix(20 + toc)
+    if len(raw) != 20 + toc or raw[:20] != raw_header:
+        raise ValueError('truncated or changed IMG index')
+    table = raw[20:]
+    if encrypted:
+        table = transform_img_index(table, key)
+    result = img_entries(header + table, length)
+    result['encrypted_index'] = encrypted
+    return result
 
 
 def img_header(data, length):
@@ -112,6 +144,27 @@ def self_test():
         pass
     else:
         raise AssertionError('ASCII version accepted')
+    # Synthetic fixture; the installation key is never needed for tests.
+    key = bytes(range(32))
+    names = b'city.xtd\0'
+    toc = 16 + len(names)
+    head = struct.pack('<IIIIHH', 0xa94e2a52, 3, 1, toc, 16, 0)
+    table = struct.pack('<IIIHH', flags, 7, 1, 1, 16) + names
+    try:
+        encrypted = transform_img_index(head, key, encrypt=True) + transform_img_index(table, key, encrypt=True)
+    except ImportError:
+        print('AES fixture skipped: cryptography not installed')
+    else:
+        assert encrypted[:16] != head[:16] and encrypted[16:20] == head[16:20]
+        result = read_img_index(lambda n: encrypted[:n], 4096, key)
+        assert result['encrypted_index'] and result['members'][0]['name'] == 'city.xtd'
+        try:
+            read_img_index(lambda n: encrypted[:n], 4096, bytes(32))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('wrong key accepted')
+        print('encrypted IMG synthetic round trip passed')
     print('RSC5/IMG3 metadata self-test passed')
 
 
@@ -124,6 +177,8 @@ def main():
     src.add_argument('--adb', action='store_true')
     p.add_argument('--remote-dir', default=GAME)
     p.add_argument('--serial')
+    p.add_argument('--encrypted-img', action='store_true',
+                   help='read local installed aes_key.bin for IMG index parsing; never report key bytes')
     p.add_argument('--out', type=Path)
     a = p.parse_args()
     if a.self_test:
@@ -146,6 +201,18 @@ def main():
         remote = a.remote_dir.rstrip('/') + '/' + str(path)
         return subprocess.run([*prefix, 'exec-out', 'head -c ' + str(n) + ' ' + shlex.quote(remote)],
                               check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+    key = None
+    if a.encrypted_img:
+        try:
+            import cryptography
+        except ImportError:
+            p.error('--encrypted-img requires the Python cryptography package')
+        try:
+            key = read(PurePosixPath('aes_key.bin'), 33)
+        except (OSError, subprocess.CalledProcessError):
+            p.error('could not read installed aes_key.bin')
+        if len(key) != 32:
+            p.error('installed aes_key.bin must contain exactly 32 bytes')
     resources, archives, errors = [], [], []
     for group in inventory['resources'].values():
         for entry in group:
@@ -153,8 +220,8 @@ def main():
             suffix = path.suffix.lower()
             try:
                 if suffix == '.img':
-                    _, _, toc = img_header(read(path, 20), entry['bytes'])
-                    archives.append({'path': str(path), **img_entries(read(path, 20 + toc), entry['bytes'])})
+                    archive = read_img_index(lambda n: read(path, n), entry['bytes'], key)
+                    archives.append({'path': str(path), **archive})
                 elif suffix not in ('.rpf',):
                     resources.append({'path': str(path), **rsc_header(read(path, 14))})
             except (ValueError, OSError, subprocess.CalledProcessError) as exc:
@@ -165,7 +232,7 @@ def main():
     report = {'schema': 1, 'resources': resources, 'img_archives': archives, 'errors': errors,
               'graphics_bytes_by_type': dict(by_type),
               'limitations': ['Declared graphics bytes are not live memory or texture bytes alone.',
-                              'Encrypted IMG and RPF members are not parsed.',
+                              'Encrypted IMG index parsing is opt-in and not yet device-verified; RPF members are not parsed.',
                               'Big-endian IMG support is a structural probe, not device-verified.',
                               'No Xbox texture object or mip layout parsed. No game data written.']}
     a.out.parent.mkdir(parents=True, exist_ok=True)
