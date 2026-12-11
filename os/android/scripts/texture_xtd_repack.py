@@ -87,10 +87,12 @@ def repack(data, target, allow_single=False):
             raise ValueError(f'unrecognized possible graphics reference at {off:#x}')
     replacement = b''
     if single:
-        from texture_bc_reduce import halve_bc3
-        if t['format_id'] != 20 or w[5] & 0xfffff800:
-            raise ValueError('single-level experiment requires unpacked BC3')
-        replacement = halve_bc3(gfx[start:end], width, height, (w[1] >> 6) & 3)
+        if re.search(r'(?:[_-](?:n|nm|normal|spec|s|mask|bump|gloss|ao))(?:[_.-]|$)', target, re.I):
+            raise ValueError('single-level shader-data texture protected')
+        from texture_bc_reduce import halve_bc
+        if w[5] & 0xfffff800:
+            raise ValueError('single-level experiment requires unpacked BC')
+        replacement = halve_bc(gfx[start:end], width, height, (w[1] >> 6) & 3, t['format_id'])
         if len(replacement) != first_retained_size:
             raise ValueError('unexpected resampled storage size')
     removed = end - start - len(replacement)
@@ -146,7 +148,7 @@ def repack(data, target, allow_single=False):
             raise ValueError('unexpected texture descriptor change')
     return result, {'texture': target, 'old_side': width, 'new_side': new_width,
                     'old_height': height, 'new_height': new_height,
-                    'method': 'BC3 resample' if single else 'reuse mip',
+                    'method': 'BC resample' if single else 'reuse mip',
                     'graphics_before': gfx_size, 'graphics_after': ng, 'removed': removed,
                     'stored_before': len(data), 'stored_after': len(result),
                     'roundtrip': 'exact', 'codec': 'LZX stored blocks, experimental'}
@@ -156,7 +158,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('input', type=Path)
     p.add_argument('--texture', required=True)
-    p.add_argument('--resample-single', action='store_true', help='explicitly allow experimental BC3 resampling')
+    p.add_argument('--resample-single', action='store_true', help='explicitly allow experimental BC resampling')
     p.add_argument('--output', type=Path, help='optional NEW standalone XTD; never an installed asset')
     a = p.parse_args()
     if PROTECTED.search(a.input.name):
