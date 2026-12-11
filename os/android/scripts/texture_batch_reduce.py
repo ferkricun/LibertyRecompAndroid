@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline XTD/IMG reduction planner. Explicit new output only; no installation.
 
-Stored LZX is experimental. Keep only candidates which fit the source allocation;
+Prefer stored LZX when it fits; use verified compression only when needed.
 no texture enlargement, no archive growth, no source overwrites.
 """
 import argparse
@@ -11,10 +11,11 @@ import tempfile
 
 from texture_xtd_probe import inspect, MAX_DECODE
 from texture_xtd_repack import repack, PROTECTED as TEXTURE_PROTECTED
+from texture_lzx_encode import compact_resource
 from texture_img_replace import index, replace, PROTECTED as ARCHIVE_PROTECTED
 
 
-def reduce_dictionary(original, budget, min_side=256, max_drops=1):
+def reduce_dictionary(original, budget, min_side=256, max_drops=1, allow_compression=True):
     """Try large candidates first; retain the best fitting intermediate result."""
     meta = inspect(original)
     if any(TEXTURE_PROTECTED.search(x['name']) for x in meta['textures']):
@@ -45,6 +46,13 @@ def reduce_dictionary(original, budget, min_side=256, max_drops=1):
             # encoding. Keep trying locally, but never publish those steps.
             if len(current) <= budget:
                 best, best_count = current, len(accepted)
+    codec = {'mode': 'stored'}
+    if best is None and accepted and allow_compression:
+        compact, stats = compact_resource(current)
+        attempts.append({'status': 'recompressed', 'bytes': len(compact), **stats})
+        if len(compact) <= budget:
+            best, best_count = compact, len(accepted)
+            codec = {'mode': 'hybrid', **stats}
     if best is None:
         return None, {'status': 'no_fitting_reduction', 'attempts': attempts}
     final = inspect(best)
@@ -53,10 +61,10 @@ def reduce_dictionary(original, budget, min_side=256, max_drops=1):
     return best, {'status': 'candidate', 'attempts': attempts,
                   'reductions': accepted[:best_count], 'graphics_before': meta['graphics_bytes'],
                   'graphics_after': final['graphics_bytes'], 'stored_before': len(original),
-                  'stored_after': len(best), 'budget': budget}
+                  'stored_after': len(best), 'budget': budget, 'codec': codec}
 
 
-def plan_archive(source, key, min_side, max_drops, max_members, stage_limit, output):
+def plan_archive(source, key, min_side, max_drops, max_members, stage_limit, output, allow_compression=True):
     if ARCHIVE_PROTECTED.search(source.name):
         raise ValueError('protected archive')
     if output is not None and (output.exists() or output.resolve() == source.resolve()):
@@ -77,7 +85,7 @@ def plan_archive(source, key, min_side, max_drops, max_members, stage_limit, out
             if len(original) != used:
                 raise ValueError('source member truncated')
             try:
-                changed, report = reduce_dictionary(original, allocated, min_side, max_drops)
+                changed, report = reduce_dictionary(original, allocated, min_side, max_drops, allow_compression)
             except ValueError as exc:
                 reports.append({'member': name, 'status': 'unsupported', 'reason': str(exc)})
                 continue
@@ -106,6 +114,7 @@ def main():
     p.add_argument('--max-drops', type=int, choices=(1, 2), default=1)
     p.add_argument('--max-members', type=int, default=64)
     p.add_argument('--stage-limit-mib', type=int, default=64)
+    p.add_argument('--stored-only', action='store_true', help='disable compressed LZX fallback')
     p.add_argument('--output', type=Path, help='optional NEW IMG or XTD; omit for dry run')
     a = p.parse_args()
     if not 1 <= a.max_members <= 4096 or not 1 <= a.stage_limit_mib <= 256:
@@ -119,12 +128,12 @@ def main():
         if key is not None and len(key) != 32:
             p.error('invalid local key length')
         result = plan_archive(a.input, key, a.min_side, a.max_drops, a.max_members,
-                              a.stage_limit_mib * 1048576, a.output)
+                              a.stage_limit_mib * 1048576, a.output, not a.stored_only)
     elif a.input.suffix.lower() == '.xtd':
         if a.input.stat().st_size > MAX_DECODE:
             p.error('input too large')
         original = a.input.read_bytes()
-        changed, result = reduce_dictionary(original, len(original), a.min_side, a.max_drops)
+        changed, result = reduce_dictionary(original, len(original), a.min_side, a.max_drops, not a.stored_only)
         result['written'] = False
         if changed is not None and a.output:
             with a.output.open('xb') as f:
