@@ -17,7 +17,7 @@ import struct
 MAX_DECODE = 64 * 1024 * 1024
 
 
-def unpack_resource(data):
+def unpack_resource(data, allowed_types=(7,)):
     order = {b'RSC\x05': '<', b'\x05CSR': '>'}.get(data[:4])
     if len(data) < 20 or not order or data[12:16] != b'\x0f\xf5\x12\xef':
         raise ValueError('unsupported RSC5/Xbox LZX header')
@@ -25,8 +25,8 @@ def unpack_resource(data):
     system = (flags & 2047) << (8 + ((flags >> 11) & 15))
     graphics = ((flags >> 15) & 2047) << (8 + ((flags >> 26) & 15))
     total = system + graphics
-    if kind != 7 or not system or not graphics or total > MAX_DECODE:
-        raise ValueError('not a bounded Xbox XTD')
+    if kind not in allowed_types or not system or not graphics or total > MAX_DECODE:
+        raise ValueError('not a bounded supported Xbox resource')
     if struct.unpack_from('>I', data, 16)[0] != len(data) - 20:
         raise ValueError('compressed length mismatch')
     frames, pos, produced = [], 20, 0
@@ -104,7 +104,7 @@ def decode_frames(frames, total):
         free(a)
 
 
-def inspect_dict(system, graphics_size):
+def inspect_dict(system, graphics_size, root=0):
     def u32(off):
         return struct.unpack_from('>I', system, off)[0]
     def ptr(value, size):
@@ -112,14 +112,14 @@ def inspect_dict(system, graphics_size):
         if value >> 28 != 5 or off + size > len(system):
             raise ValueError('invalid system pointer')
         return off
-    if len(system) < 36:
+    if root < 0 or root + 36 > len(system):
         raise ValueError('short dictionary')
-    count, capacity = struct.unpack_from('>HH', system, 28)
-    hash_count, hash_capacity = struct.unpack_from('>HH', system, 20)
+    count, capacity = struct.unpack_from('>HH', system, root + 28)
+    hash_count, hash_capacity = struct.unpack_from('>HH', system, root + 20)
     if not 0 < count <= 4096 or count != hash_count or count > capacity or count > hash_capacity:
         raise ValueError('unsupported dictionary counts')
-    table = ptr(u32(24), 4 * count)
-    hashes = ptr(u32(16), 4 * count)
+    table = ptr(u32(root + 24), 4 * count)
+    hashes = ptr(u32(root + 16), 4 * count)
     items = []
     for i in range(count):
         obj = ptr(u32(table + 4*i), 64)
