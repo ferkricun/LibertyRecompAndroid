@@ -4803,6 +4803,13 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
         (marker.event != RenderPhaseEvent::kBegin && marker.event != RenderPhaseEvent::kEnd)) {
       return reject(header.type, "render-phase-range");
     }
+    if (marker.phase == RenderPhase::kRadarMap) {
+      if (marker.event == RenderPhaseEvent::kBegin) {
+        ++producer_radar_depth_;
+      } else if (producer_radar_depth_) {
+        --producer_radar_depth_;
+      }
+    }
   }
 
   native_command.type = header.type;
@@ -4874,6 +4881,8 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
     producer_initialized_constant_device_.store(0, std::memory_order_relaxed);
   }
   if (header.type == CommandType::kPresent) {
+    // A missing end marker must not leak radar policy into the next frame.
+    producer_radar_depth_ = 0;
     const auto& present = *static_cast<const PresentCommand*>(command);
     MarkFrameTimeline(present.submitted_frame, kTimelineGuestPresent);
     const auto frontbuffer_fetch =
@@ -5668,7 +5677,8 @@ Gta4NativeGraphicsSystem::CaptureTextureResource(uint32_t handle,
   if (slot.handle == handle && slot.epoch == epoch && slot.fetch == fetch_words &&
       stage < kShaderTextureCount) {
     if (auto cached = slot.resource.lock()) {
-      if (texture_resources_epoch_.load(std::memory_order_acquire) == epoch) {
+      if ((!producer_radar_depth_ || !cached->first_retained_mip) &&
+          texture_resources_epoch_.load(std::memory_order_acquire) == epoch) {
         return cached;
       }
     }
@@ -6000,8 +6010,10 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
         // sampler and mip-range words of a texture fetch while retaining the
         // same resolved image object. Descriptor identity must follow the GPU
         // image's shape; the draw's current fetch still supplies sampler state.
-        if (cache_font_identity_matches && (cache_reusable_vector_font || cache_gpu_image_matches ||
-                                            (cache_fetch_matches && !cache_entry_dirty))) {
+        if (cache_font_identity_matches &&
+            (!producer_radar_depth_ || !resource->first_retained_mip) &&
+            (cache_reusable_vector_font || cache_gpu_image_matches ||
+             (cache_fetch_matches && !cache_entry_dirty))) {
           cacheable = !virtual_handle && !stock_font_shape && !vector_font_id;
           return resource;
         }
@@ -6043,7 +6055,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
   // must not change quality without a new generation. This is not a LOD bias.
   static const uint32_t requested_mip_drop = REXCVAR_GET(gta4_native_texture_mip_drop);
   const bool mip_drop_eligible = REX_PLATFORM_ANDROID && !virtual_handle &&
-      !stock_font_shape && !vector_font_id && !vector_font_candidate &&
+      !producer_radar_depth_ && !stock_font_shape && !vector_font_id && !vector_font_candidate &&
       info.dimension == xenos::DataDimension::k2DOrStacked && !info.is_stacked &&
       info.is_tiled && info.memory.mip_address != 0 &&
       (base_format == xenos::TextureFormat::k_DXT1 ||
@@ -6453,6 +6465,16 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
   resource->info = info;
   resource->origin = NativeTextureOrigin::kGuestSnapshot;
   resource->first_retained_mip = mip_drop;
+  if (producer_radar_depth_ && existing != texture_resources_.end() &&
+      existing->second && existing->second->first_retained_mip) {
+    static uint64_t radar_promotions = 0;  // registry mutex held
+    const uint64_t count = ++radar_promotions;
+    if (count <= 32 || !(count % 128)) {
+      REXLOG_INFO("gta4-native-mip-drop: radar-promoted={} handle={:08X} guest={}x{} previous-drop={}",
+                  count, handle, info.width + 1, info.height + 1,
+                  existing->second->first_retained_mip);
+    }
+  }
   resource->virtual_lifetime = virtual_guest_lifetime;
   resource->vector_font_id = vector_font_id;
   if (vector_font) {
