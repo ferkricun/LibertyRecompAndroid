@@ -25,21 +25,21 @@ def reduce_dictionary(original, budget, min_side=256, max_drops=1, allow_compres
     attempts, accepted = [], []
     for item in candidates:
         name = item['name']
-        side = item['width']
-        if side != item['height'] or side < min_side or item['levels'] < 3 or item['format_id'] not in (18, 19, 20):
+        width, height = item['width'], item['height']
+        if max(width, height) < min_side or min(width, height) < 128 or item['levels'] < 3 or item['format_id'] not in (18, 19, 20):
             continue
         for _ in range(max_drops):
-            if side < min_side:
+            if max(width, height) < min_side or min(width, height) < 128:
                 break
             try:
                 changed, info = repack(current, name)
             except ValueError as exc:
                 attempts.append({'texture': name, 'status': 'unsupported', 'reason': str(exc)})
                 break
-            if info['new_side'] != side // 2 or info['graphics_after'] >= info['graphics_before']:
+            if (info['new_side'], info['new_height']) != (width // 2, height // 2) or info['graphics_after'] >= info['graphics_before']:
                 raise RuntimeError('repack returned inconsistent reduction')
             current = changed
-            side = info['new_side']
+            width, height = info['new_side'], info['new_height']
             accepted.append(info)
             attempts.append({'texture': name, 'status': 'reduced', 'bytes': len(current)})
             # Some first steps are larger than the source after stored LZX
