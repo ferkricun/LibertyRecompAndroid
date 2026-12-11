@@ -67,12 +67,14 @@ def remote_inventory(prefix, root):
 
 
 def magic(header):
-    # Report signature only. No unverified assumptions about RSC flags or sizes.
-    if header[:4] in (b"RSC5", b"5CSR", b"RSC7", b"7CSR",
-                     b"RPF2", b"2FPR", b"RPF3", b"3FPR", b"IMG3", b"3GMI"):
-        return header[:4].decode("ascii")
-    return "unknown"
-
+    # Resource versions are binary bytes, not ASCII digits. IMG uses a
+    # numeric identifier; version 3 is stored in the following word.
+    return {b"RSC\x05": "RSC5-le", b"\x05CSR": "RSC5-be",
+            b"RSC\x07": "RSC7-le", b"\x07CSR": "RSC7-be",
+            b"RPF2": "RPF2", b"2FPR": "2FPR",
+            b"RPF3": "RPF3", b"3FPR": "3FPR",
+            b"\x52\x2a\x4e\xa9": "IMG-le",
+            b"\xa9\x4e\x2a\x52": "IMG-be"}.get(header[:4], "unknown")
 
 def report(entries, read_header, sample_count):
     files = sorted(entries)
@@ -119,10 +121,10 @@ def report(entries, read_header, sample_count):
 def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        data = {"xbox360/textures/radar_tile.xtd": b"RSC5" + bytes(12),
-                "xbox360/textures/building.xtd": b"5CSR" + bytes(12),
-                "xbox360/models/car.xft": b"RSC5" + bytes(12),
-                "xbox360/models/city.img": b"IMG3" + bytes(12),
+        data = {"xbox360/textures/radar_tile.xtd": b"RSC\x05" + bytes(12),
+                "xbox360/textures/building.xtd": b"\x05CSR" + bytes(12),
+                "xbox360/models/car.xft": b"RSC\x05" + bytes(12),
+                "xbox360/models/city.img": b"\x52\x2a\x4e\xa9" + bytes(12),
                 "common/file.txt": b"sample"}
         for name, value in data.items():
             p = root / name
@@ -135,7 +137,7 @@ def self_test():
         assert result["categories"]["dictionary_inspect"]["count"] == 1
         assert result["categories"]["opaque_archive"]["count"] == 1
         assert result["logical_file_bytes"] == sum(map(len, data.values()))
-        assert {s["magic"] for s in result["header_samples"]} == {"RSC5", "5CSR", "IMG3"}
+        assert {s["magic"] for s in result["header_samples"]} == {"RSC5-le", "RSC5-be", "IMG-le"}
         assert classify("xbox360/textures/HUD. XTD".replace(" ", "")) == "preserve_by_name"
         assert classify("radar.img") == "opaque_archive"
         assert magic(b"abcd") == "unknown"
